@@ -5,8 +5,11 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Blood 0.0.28
         run: |
           base=https://github.com/anomalyco/blood/releases/download/v0.0.28
@@ -20,4 +23,7 @@ jobs:
       - name: Try it, Docker Hub and cgroup v2 included
         run: |
           sudo bash try.sh
-          ! grep -E "FAILED|^FAIL" try-log.txt
+          ! grep -E "FAILED|^FAIL|^SKIPPED" try-log.txt || exit 1
+          # Without this line the suite did not get to its end.
+          grep -E "^[0-9]+ passed, 0 failed" try-log.txt
+          grep "^cgroup: cgroup2fs" try-log.txt
