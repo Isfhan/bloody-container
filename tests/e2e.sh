@@ -1,6 +1,6 @@
 #!/bin/bash
 # End-to-end tests. Needs root, curl, python3 and a static busybox. Usage: tests/e2e.sh ./bctl [BUSYBOX]
-V=$(realpath "${1:?which bctl binary?}"); BB=$(realpath "${2:-/bin/busybox}"); HERE=$(dirname "$(realpath "$0")")
+V=$(realpath -e "${1:?which bctl binary?}") || exit 1; BB=$(realpath "${2:-/bin/busybox}"); HERE=$(dirname "$(realpath "$0")")
 W=$(mktemp -d); export BLOODY_ROOT=$W/root; ok=0; bad=0
 finish() { for c in $($V ps -a | tail -n +2 | awk '{print $1}'); do $V rm -f $c >/dev/null; done; [ -n "$D" ] && kill $D 2>/dev/null; rm -rf "$W"; }
 trap finish EXIT

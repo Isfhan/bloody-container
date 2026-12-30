@@ -1,7 +1,7 @@
 #!/bin/bash
 # End-to-end tests of networks with names, healthchecks and compose. Needs root, curl, python3 and a
 # static busybox. Usage: tests/compose.sh ./bctl [BUSYBOX]
-V=$(realpath "${1:?which bctl binary?}"); BB=$(realpath "${2:-/bin/busybox}")
+V=$(realpath -e "${1:?which bctl binary?}") || exit 1; BB=$(realpath "${2:-/bin/busybox}")
 W=$(mktemp -d); export BLOODY_ROOT=$W/root; ok=0; bad=0
 finish() { [ -n "$D" ] && kill $D 2>/dev/null; for c in $($V ps -aq); do $V rm -f $c >/dev/null; done; $V network prune -f >/dev/null; rm -rf "$W"; }
 trap finish EXIT

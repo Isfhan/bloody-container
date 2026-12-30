@@ -1,7 +1,7 @@
 #!/bin/bash
 # Tests of login, push, private pulls and the newer parts of build, against a registry of our own on
 # this machine. Needs root, curl, python3 and a static busybox. Usage: tests/registry.sh ./bctl [BUSYBOX]
-V=$(realpath "${1:?which bctl binary?}"); BB=$(realpath "${2:-/bin/busybox}"); HERE=$(dirname "$(realpath "$0")")
+V=$(realpath -e "${1:?which bctl binary?}") || exit 1; BB=$(realpath "${2:-/bin/busybox}"); HERE=$(dirname "$(realpath "$0")")
 W=$(mktemp -d); export BLOODY_ROOT=$W/root; ok=0; bad=0; P=18190; R=127.0.0.1:$P; PASS='s3cret:p&ss w0rd%'
 finish() { for c in $($V ps -a | tail -n +2 | awk '{print $1}'); do $V rm -f $c >/dev/null; done; for p in $D $G; do kill $p 2>/dev/null; done; rm -rf "$W"; }
 trap finish EXIT

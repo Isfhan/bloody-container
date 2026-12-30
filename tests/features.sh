@@ -1,6 +1,6 @@
 #!/bin/bash
 # End-to-end tests of volumes, copying, clean-up, restarts and terminals. Needs what e2e.sh needs. Usage: tests/features.sh ./bctl
-V=$(realpath "${1:?which bctl binary?}"); HERE=$(dirname "$(realpath "$0")"); W=$(mktemp -d); export BLOODY_ROOT=$W/root; ok=0; bad=0
+V=$(realpath -e "${1:?which bctl binary?}") || exit 1; HERE=$(dirname "$(realpath "$0")"); W=$(mktemp -d); export BLOODY_ROOT=$W/root; ok=0; bad=0
 finish() { for c in $($V ps -aq); do $V rm -f $c >/dev/null; done; [ -n "$D" ] && kill $D; rm -rf "$W"; }; trap finish EXIT
 is() { if [ "$2" == "$3" ]; then ok=$((ok+1)); else bad=$((bad+1)); echo "FAIL $1"; echo "  want: $3"; echo "  got:  $2"; fi; }
 has() { if [[ "$2" == *"$3"* ]]; then ok=$((ok+1)); else bad=$((bad+1)); echo "FAIL $1"; echo "  want: ...$3..."; echo "  got:  $2"; fi; }
