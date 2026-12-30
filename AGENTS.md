@@ -12,6 +12,7 @@ sudo tests/e2e.sh ./bctl "$(command -v busybox)"   # end-to-end tests; needs a s
 sudo tests/features.sh ./bctl                   # volumes, copying, clean-up, restarts, terminals
 sudo tests/registry.sh ./bctl "$(command -v busybox)"   # logins, pushing, builds
 sudo tests/compose.sh ./bctl "$(command -v busybox)"    # networks, health checks, compose files
+sudo tests/images.sh ./bctl "$(command -v busybox)"     # damaged and hostile archives, full disks, Dockerfiles
 sudo bash try.sh                                 # all of it, with Docker Hub; writes try-log.txt
 ```
 
