@@ -1,0 +1,102 @@
+/// Terminals: the pseudo-terminal a container gets with `-t`, and passing signals on.
+namespace bloody
+
+const TCGETS: u64 = 0x5401
+const TCSETS: u64 = 0x5402
+const TIOCSCTTY: u64 = 0x540e
+const TIOCGWINSZ: u64 = 0x5413
+const TIOCSWINSZ: u64 = 0x5414
+const TIOCGPTN: u64 = 0x8004_5430
+const TIOCSPTLCK: u64 = 0x4004_5431
+
+/// Which of `fds` have something to read (or have closed). Waits until one does; -1 is skipped.
+pub fn poll_in(fds: Vec<i32>) -> Vec<bool> needs { Kernel } {
+    let set: Vec<u64> = []
+    for fd in fds { set.push((fd.to_i64() & 0xffff_ffff).to_u64() | (1u64 << 32)) }
+    let n = set.len()
+    let r = try Kernel.poll(mut set.items.slice_mut(0, n), n, -1)
+    let out: Vec<bool> = []
+    for i in 0..n { out.push(r.is_ok() && fds[i] >= 0 && (set[i] >> 48) != 0) }
+    out
+}
+
+/// Turns HUP, INT, QUIT, TERM and WINCH into readable events. Call it after the container's
+/// process exists, so that it does not inherit the blocked signals.
+pub fn catch_signals() -> i32 needs { Kernel } {
+    let mask: Vec<u64> = Vec.filled(16, 0)
+    for sig in [1u64, 2, 3, 15, 28] { mask[0] = mask[0] | (1u64 << (sig - 1)) }
+    let _ = try Kernel.sigprocmask(0, mask.view_of(), 0)
+    Kernel.signalfd(-1, mask.view_of(), O_CLOEXEC) ?? -1
+}
+
+pub fn next_signal(fd: i32) -> Option<i32> needs { Kernel } {
+    let info: Vec<u8> = Vec.filled(128, 0)
+    let n = read_some(fd, mut info.items.slice_mut(0, 128)) ?? 0
+    if n == 128 { .Some(info[0].to_i32()) } else { .None }
+}
+
+/// The two ends of a pseudo-terminal.
+@derive(Copy)
+pub struct Console { pub outer: i32, pub inner: i32 }
+
+pub fn Console.open() -> Console needs { Kernel } fails { Oops } {
+    let outer = Kernel.open(z("/dev/ptmx"), O_RDWR | O_CLOEXEC | 256, 0u32) catch { e => fail sys_oops("open a terminal", e) }
+    let word: Vec<u8> = Vec.filled(8, 0)
+    let _ = Kernel.ioctl(outer, TIOCSPTLCK, mut word.items.slice_mut(0, 8)) catch { e => fail sys_oops("unlock the terminal", e) }
+    let _ = Kernel.ioctl(outer, TIOCGPTN, mut word.items.slice_mut(0, 8)) catch { e => fail sys_oops("name the terminal", e) }
+    let n = word[0].to_u64() + word[1].to_u64() * 256
+    let inner = Kernel.open(z("/dev/pts/$n"), O_RDWR | O_CLOEXEC | 256, 0u32) catch { e => fail sys_oops("open /dev/pts/$n", e) }
+    let c = Console { outer, inner }
+    c.fit()
+    c
+}
+
+/// Gives the inner terminal the size of ours.
+fn Console.fit(c: Console) needs { Kernel } {
+    let size: Vec<u8> = Vec.filled(8, 0)
+    if (try Kernel.ioctl(0, TIOCGWINSZ, mut size.items.slice_mut(0, 8))).is_ok() { let _ = try Kernel.ioctl(c.outer, TIOCSWINSZ, mut size.items.slice_mut(0, 8)) }
+}
+
+/// In the child: makes the inner end this process's controlling terminal and standard streams.
+pub fn Console.take_over(c: Console) needs { Kernel } fails { Oops } {
+    let _ = Kernel.setsid() catch { e => fail sys_oops("setsid", e) }
+    let none: Vec<u8> = Vec.filled(8, 0)
+    let _ = Kernel.ioctl(c.inner, TIOCSCTTY, mut none.items.slice_mut(0, 8)) catch { e => fail sys_oops("take the terminal", e) }
+    for fd in 0..3i32 { let _ = Kernel.dup2(c.inner, fd) catch { e => fail sys_oops("dup2", e) } }
+}
+
+/// Passes bytes between our terminal and the container's until the container closes its end.
+/// Ours is raw meanwhile, so Ctrl-C and the rest reach the program inside.
+pub fn Console.relay(c: Console, signals: i32, pid: i32) needs { Kernel } {
+    let old: Vec<u8> = Vec.filled(64, 0)
+    let ours = (try Kernel.ioctl(0, TCGETS, mut old.items.slice_mut(0, 64))).is_ok()
+    if ours {
+        let raw = old.clone()
+        // What cfmakeraw does to c_iflag, c_oflag and c_lflag, and reads of one byte or more.
+        raw[0] = raw[0] & 0x14; raw[1] = raw[1] & 0xfa
+        raw[4] = raw[4] & 0xfe
+        raw[12] = raw[12] & 0xb4; raw[13] = raw[13] & 0x7f
+        raw[17 + 6] = 1; raw[17 + 5] = 0
+        let _ = try Kernel.ioctl(0, TCSETS, mut raw.items.slice_mut(0, 64))
+    }
+    let fds: Vec<i32> = [c.outer, 0, signals]
+    let buf: Vec<u8> = Vec.filled(16384, 0)
+    while true {
+        let ready = poll_in(fds)
+        if ready[2] {
+            if next_signal(signals) is .Some(sig) { if sig == 28 { c.fit() } else { let _ = try Kernel.kill(pid, sig) } }
+        }
+        if ready[0] {
+            // Reading fails once the last process inside has closed the terminal.
+            let n = read_some(c.outer, mut buf.items.slice_mut(0, buf.len())) ?? 0
+            if n == 0 { break }
+            let _ = try write_all(1, buf.view_of()[0..n])
+        }
+        if ready[1] {
+            let n = read_some(0, mut buf.items.slice_mut(0, buf.len())) ?? 0
+            if n == 0 { fds[1] = -1 } else { let _ = try write_all(c.outer, buf.view_of()[0..n]) }
+        }
+    }
+    if ours { let _ = try Kernel.ioctl(0, TCSETS, mut old.items.slice_mut(0, 64)) }
+    shut(c.outer)
+}

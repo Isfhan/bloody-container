@@ -1,0 +1,165 @@
+/// Pulling images from a registry over the OCI distribution protocol.
+namespace bloody
+
+@derive(Eq, Show)
+struct Ref { host: str, repo: str, tag: str }
+
+/// "alpine" means docker.io/library/alpine:latest. `tag` may be a digest.
+fn parse_ref(name: str) -> Ref fails { Oops } {
+    let rest = name.clone()
+    let tag = "latest"
+    if (try rest.find("@")) is .Ok(at) { tag = rest[at + 1..rest.len()].clone(); rest = rest[0..at].clone() }
+    else {
+        let full = full_name(rest)
+        let i = full.len()
+        while i > 0 && full.byte(i - 1) != ':' { i -= 1 }
+        tag = full[i..full.len()].clone()
+        rest = full[0..i - 1].clone()
+    }
+    let host = "docker.io"
+    if (try rest.find("/")) is .Ok(s) {
+        let first = rest[0..s].clone()
+        if first.contains(".") || first.contains(":") || first == "localhost" { host = first; rest = rest[s + 1..rest.len()].clone() }
+    }
+    if host == "docker.io" { host = "registry-1.docker.io"; if !rest.contains("/") { rest = "library/$rest" } }
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '/' || c == '-' || c == '_' || c == '.') { fail Oops { msg: "bad image name: $name" } }
+    }
+    if rest.is_empty() || tag.is_empty() { fail Oops { msg: "bad image name: $name" } }
+    Ref { host, repo: rest, tag }
+}
+
+@derive(std.Json)
+struct Platform { architecture: str = "", os: str = "" }
+@derive(std.Json)
+struct Piece { digest: str, size: u64 = 0, platform: Option<Platform> = .None }
+/// An image manifest, or an index that points at one for each platform.
+@derive(std.Json)
+struct Manifest { config: Option<Piece> = .None, layers: Option<Vec<Piece>> = .None, manifests: Option<Vec<Piece>> = .None }
+@derive(std.Json)
+struct Token { token: Option<str> = .None, access_token: Option<str> = .None }
+
+/// The value of `key` in `Bearer realm="...",service="..."`.
+fn challenge(header: str, key: str) -> Option<str> {
+    let from = (header.find("$key=\"") ?? return .None) + key.len() + 2
+    let to = header.find_from("\"", from) ?? return .None
+    .Some(header[from..to].clone())
+}
+
+struct Session { r: Ref, token: str }
+
+fn is_local(host: str) -> bool { host.starts_with("localhost") || host.starts_with("127.") }
+
+/// GETs `url` into the file `to`, following redirects, and returns the SHA-256 of the body.
+/// Logs in when the registry first asks for it.
+fn fetch(mut s: Session, url: str, accept: str, to: str, max: u64) -> str needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    let at = url.clone()
+    let hops: u64 = 0
+    let asked = false
+    let home = "${if is_local(s.r.host) { "http" } else { "https" }}://${s.r.host}/"
+    while hops < 6 {
+        let req = http.ClientRequest.get(at).with_timeout(http.ClientTimeout { connect_ms: 15_000, headers_ms: 30_000, idle_ms: 60_000, total_ms: 0 })
+        if !accept.is_empty() { req = (move req).with_header("Accept", accept) catch { _ => fail Oops { msg: "bad header" } } }
+        // The token is for the registry, not for wherever it redirects to.
+        if !s.token.is_empty() && at.starts_with(home) { req = (move req).with_bearer(s.token) catch { _ => fail Oops { msg: "bad token" } } }
+        // Clear text only to this machine; a private registry elsewhere needs TLS.
+        let conf = http.StreamConfig { allow_http: is_local(s.r.host), allow_private_ips: s.r.host != "registry-1.docker.io", max_body_bytes: .Some(max) }
+        let st = http.HttpStream.open(req, conf) catch { e => fail Oops { msg: "cannot reach ${s.r.host}: $e" } }
+        defer http.HttpStream.close(move st)
+        let status = st.status()
+        if status == 401 && !asked {
+            asked = true
+            log_in(mut s, st.header("www-authenticate") ?? "")?
+            continue
+        }
+        if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
+            let next = st.header("location") ?? fail Oops { msg: "${s.r.host} redirected to nowhere" }
+            at = if next.starts_with("/") { "${home[0..home.len() - 1].clone()}$next" } else { next }
+            hops += 1
+            continue
+        }
+        if status == 401 || status == 403 || status == 404 { fail Oops { msg: "${s.r.host} has no public image ${s.r.repo}:${s.r.tag} (HTTP $status)" } }
+        if status != 200 { fail Oops { msg: "${s.r.host} answered HTTP $status for $at" } }
+        let fd = open_write(to)?
+        defer shut(fd)
+        let h = std.crypto.Sha256.new()
+        while true {
+            let piece = st.next_chunk() catch { e => fail Oops { msg: "download from ${s.r.host}: $e" } }
+            let .Some(b) = piece else { break }
+            h.update(b.view_of())
+            write_all(fd, b.view_of())?
+        }
+        return std.enc.hex_str(h.finish())
+    }
+    fail Oops { msg: "${s.r.host} redirects too much" }
+}
+
+/// Answers a registry's challenge with an anonymous token.
+fn log_in(mut s: Session, header: str) needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    let realm = challenge(header, "realm") ?? fail Oops { msg: "${s.r.host} wants a kind of login Bloody Container does not have" }
+    if !realm.starts_with("https://") && !is_local(s.r.host) { fail Oops { msg: "${s.r.host} wants a login over clear text" } }
+    let url = "$realm?service=${challenge(header, "service") ?? ""}&scope=repository:${s.r.repo}:pull"
+    let conf = http.StreamConfig { allow_http: is_local(s.r.host), allow_private_ips: s.r.host != "registry-1.docker.io", max_body_bytes: .Some(1 << 20) }
+    let st = http.HttpStream.open(http.ClientRequest.get(url), conf) catch { e => fail Oops { msg: "cannot reach $realm: $e" } }
+    defer http.HttpStream.close(move st)
+    let text = st.read_all_text() catch { e => fail Oops { msg: "login at $realm: $e" } }
+    let t = from_json<Token>(text, "login at $realm")?
+    s.token = t.token.clone() ?? (t.access_token.clone() ?? "")
+}
+
+fn get_checked(mut s: Session, url: str, accept: str, want: str, to: str, max: u64) needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    let got = fetch(mut s, url, accept, to, max)?
+    if got != bare_digest(want) { fail Oops { msg: "${s.r.host} sent the wrong bytes for $want (they hash to $got)" } }
+}
+
+const ACCEPT: str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+
+/// Pulls an image and returns its ID. Everything fetched by digest is checked against it.
+pub fn pull(name: str) -> str needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    let s = Session { r: parse_ref(name)?, token: "" }
+    let tmp = temp_dir()?
+    defer remove_tree(tmp)
+    let base = "${if is_local(s.r.host) { "http" } else { "https" }}://${s.r.host}/v2/${s.r.repo}"
+    let got = fetch(mut s, "$base/manifests/${s.r.tag}", ACCEPT, "$tmp/manifest", 1 << 23)?
+    if s.r.tag.starts_with("sha256:") && "sha256:$got" != s.r.tag { fail Oops { msg: "the manifest does not match ${s.r.tag}" } }
+    let m = from_json<Manifest>(read_file("$tmp/manifest")?, "manifest")?
+    if m.manifests is .Some(list) {
+        let pick: Option<str> = .None
+        for p in list { if p.platform is .Some(f) { if f.os == "linux" && f.architecture == "amd64" && pick.is_none() { pick = .Some(p.digest.clone()) } } }
+        let d = pick ?? fail Oops { msg: "$name has no linux/amd64 image" }
+        get_checked(mut s, "$base/manifests/$d", ACCEPT, d, "$tmp/manifest", 1 << 23)?
+        m = from_json<Manifest>(read_file("$tmp/manifest")?, "manifest")?
+    }
+    let config = m.config.clone() ?? fail Oops { msg: "$name is not a container image" }
+    let layers = m.layers.clone() ?? []
+    get_checked(mut s, "$base/blobs/${config.digest}", "", config.digest, "$tmp/config", 1 << 23)?
+    let text = read_file("$tmp/config")?
+    let want = parse_config(text)?.rootfs.diff_ids
+    if want.len() != layers.len() { fail Oops { msg: "$name lists ${layers.len()} layers, but its config ${want.len()}" } }
+    for i in 0..layers.len() {
+        let id = bare_digest(want[i])
+        if is_digest(id) && exists("${root()}/layers/$id") { continue }
+        std.sys.Stdio.eprintln("${layers[i].digest[7..19]}: ${human(layers[i].size)}")
+        get_checked(mut s, "$base/blobs/${layers[i].digest}", "", layers[i].digest, "$tmp/layer", std.num.max(layers[i].size, 1 << 20))?
+        let made = add_layer("$tmp/layer")?
+        if made != id { fail Oops { msg: "layer ${layers[i].digest} unpacks to $made, but the image says $id" } }
+    }
+    let id = add_image(text)?
+    set_tag(name, id)?
+    id
+}
+
+test "image references" {
+    assert parse_ref("alpine")? == Ref { host: "registry-1.docker.io", repo: "library/alpine", tag: "latest" }
+    assert parse_ref("ghcr.io/a/b:1.2")? == Ref { host: "ghcr.io", repo: "a/b", tag: "1.2" }
+    assert parse_ref("localhost:5000/x")? == Ref { host: "localhost:5000", repo: "x", tag: "latest" }
+    assert parse_ref("a/b@sha256:00")? == Ref { host: "registry-1.docker.io", repo: "a/b", tag: "sha256:00" }
+    assert (try parse_ref("a/../../b?c")).is_err()
+}
+
+test "a login challenge" {
+    let h = r#"Bearer realm="https://auth.docker.io/token",service="registry.docker.io""#
+    assert challenge(h, "realm") == .Some("https://auth.docker.io/token") && challenge(h, "service") == .Some("registry.docker.io")
+    assert challenge(h, "scope") == .None
+}

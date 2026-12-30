@@ -1,0 +1,252 @@
+/// Container networking: a bridge, one veth pair per container and NAT. Links, addresses and
+/// routes are set over netlink; packet filtering runs `iptables`, as Docker does.
+namespace bloody
+
+pub const BRIDGE: str = "bloody0"
+pub const GATEWAY: str = "10.83.0.1"
+pub const SUBNET: str = "10.83.0.0/16"
+
+const RTM_NEWLINK: u16 = 16
+const RTM_NEWADDR: u16 = 20
+const RTM_NEWROUTE: u16 = 24
+
+/// One netlink request being built. Attributes nest, so `open` remembers where to write a length.
+struct Msg { b: Vec<u8> }
+
+fn u16_le(mut b: Vec<u8>, v: u16) { b.push((v & 255).to_u8()); b.push((v >> 8).to_u8()) }
+fn u32_le(mut b: Vec<u8>, v: u32) { u16_le(mut b, (v & 65535).to_u16()); u16_le(mut b, (v >> 16).to_u16()) }
+
+fn Msg.new(kind: u16, flags: u16) -> Msg {
+    let b: Vec<u8> = []
+    u32_le(mut b, 0); u16_le(mut b, kind); u16_le(mut b, flags | 5); u32_le(mut b, 1); u32_le(mut b, 0)
+    Msg { b }
+}
+
+/// `struct ifinfomsg`
+fn Msg.link(mut m: Msg, index: u32, up: bool) {
+    let flag: u32 = if up { 1 } else { 0 }
+    u32_le(mut m.b, 0); u32_le(mut m.b, index); u32_le(mut m.b, flag); u32_le(mut m.b, flag)
+}
+
+fn Msg.open(mut m: Msg, kind: u16) -> u64 { let at = m.b.len(); u16_le(mut m.b, 0); u16_le(mut m.b, kind); at }
+
+fn Msg.close(mut m: Msg, at: u64) {
+    let n = m.b.len() - at
+    m.b[at] = (n & 255).to_u8()
+    m.b[at + 1] = (n >> 8).to_u8()
+    while m.b.len() % 4 != 0 { m.b.push(0) }
+}
+
+fn Msg.text(mut m: Msg, kind: u16, s: str) { let at = m.open(kind); for c in z(s) { m.b.push(c) }; m.close(at) }
+fn Msg.num(mut m: Msg, kind: u16, v: u32) { let at = m.open(kind); u32_le(mut m.b, v); m.close(at) }
+fn Msg.raw(mut m: Msg, kind: u16, v: [u8]) { let at = m.open(kind); for c in v { m.b.push(c) }; m.close(at) }
+
+fn Msg.send(mut m: Msg, what: str) needs { Kernel } fails { Oops } {
+    let n = m.b.len()
+    m.b[0] = (n & 255).to_u8()
+    m.b[1] = (n >> 8).to_u8()
+    let fd = Kernel.socket(16, 524291, 0) catch { e => fail sys_oops("netlink", e) }
+    defer shut(fd)
+    let _ = Kernel.send(fd, m.b.view_of(), 0) catch { e => fail sys_oops("netlink", e) }
+    let r: Vec<u8> = Vec.filled(8192, 0)
+    let _ = Kernel.recv(fd, mut r.items.slice_mut(0, 8192), 0) catch { e => fail sys_oops("netlink", e) }
+    // The answer is NLMSG_ERROR (2), whose first word is a negative errno, or zero for success.
+    let word = r[16].to_u32() | (r[17].to_u32() << 8) | (r[18].to_u32() << 16) | (r[19].to_u32() << 24)
+    if r[4] == 2 && word != 0 { fail sys_oops(what, std.os.Errno { code: ((word ^ 0xffff_ffff) + 1).to_i32() }) }
+}
+
+pub fn ip_bytes(ip: str) -> Vec<u8> fails { Oops } {
+    let out: Vec<u8> = []
+    for part in ip.split(".") {
+        let n = std.num.parse_u64(part) ?? 256
+        if n > 255 { fail Oops { msg: "bad address: $ip" } }
+        out.push(n.to_u8())
+    }
+    if out.len() != 4 { fail Oops { msg: "bad address: $ip" } }
+    out
+}
+
+fn index_of(name: str) -> u32 needs { Kernel } { Kernel.if_index(z(name)) }
+
+fn link_up(name: str) needs { Kernel } fails { Oops } {
+    let m = Msg.new(RTM_NEWLINK, 0)
+    m.link(index_of(name), true)
+    m.send("bring up $name")?
+}
+
+fn add_address(name: str, ip: str, prefix: u8) needs { Kernel } fails { Oops } {
+    let m = Msg.new(RTM_NEWADDR, 0x600)
+    m.b.push(2); m.b.push(prefix); m.b.push(0); m.b.push(0)
+    u32_le(mut m.b, index_of(name))
+    m.raw(2, ip_bytes(ip)?)
+    m.raw(1, ip_bytes(ip)?)
+    m.send("give $name the address $ip")?
+}
+
+fn iptables(args: Vec<str>) -> bool needs { std.sys.Host } {
+    let cmd = std.sys.command("iptables")
+    std.sys.arg(mut cmd, "-w")
+    for a in args { std.sys.arg(mut cmd, a) }
+    let r: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    r.is_some()
+}
+
+/// Adds a rule unless it is there already.
+fn rule(table: str, chain: str, args: str) needs { std.sys.Host } fails { Oops } {
+    let check: Vec<str> = ["-t", table.clone(), "-C", chain.clone()]
+    let add: Vec<str> = ["-t", table.clone(), "-A", chain.clone()]
+    for a in args.split(" ") { check.push(a.clone()); add.push(a.clone()) }
+    if iptables(check) { return }
+    if !iptables(add) { fail Oops { msg: "iptables refused: -t $table -A $chain $args" } }
+}
+
+fn unrule(table: str, chain: str, args: str) needs { std.sys.Host } {
+    let del: Vec<str> = ["-t", table.clone(), "-D", chain.clone()]
+    for a in args.split(" ") { del.push(a.clone()) }
+    let _ = iptables(del)
+}
+
+fn set_sysctl(path: str, v: str) needs { Kernel } {
+    let fd = Kernel.open(z(path), O_WRONLY | O_CLOEXEC, 0u32) ?? return
+    let _ = try write_all(fd, std.bytes.of_str(v))
+    shut(fd)
+}
+
+/// Makes the bridge and its NAT rules if they are not there. Call it inside `locked`.
+pub fn ensure_bridge() needs { Kernel, std.sys.Host } fails { Oops } {
+    if index_of(BRIDGE) == 0 {
+        let m = Msg.new(RTM_NEWLINK, 0x600)
+        m.link(0, true)
+        m.text(3, BRIDGE)
+        let info = m.open(18)
+        m.text(1, "bridge")
+        m.close(info)
+        m.send("create bridge $BRIDGE")?
+        add_address(BRIDGE, GATEWAY, 16)?
+    }
+    set_sysctl("/proc/sys/net/ipv4/ip_forward", "1")
+    // Lets a port published on this machine be reached through 127.0.0.1.
+    set_sysctl("/proc/sys/net/ipv4/conf/$BRIDGE/route_localnet", "1")
+    rule("nat", "POSTROUTING", "-s $SUBNET ! -o $BRIDGE -j MASQUERADE")?
+    rule("nat", "POSTROUTING", "-s 127.0.0.0/8 -o $BRIDGE -j MASQUERADE")?
+    rule("filter", "FORWARD", "-i $BRIDGE -j ACCEPT")?
+    rule("filter", "FORWARD", "-o $BRIDGE -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")?
+    // route_localnet would also let a container reach services on the host's loopback
+    // (CVE-2020-8558), so drop what did not come through a published port.
+    rule("filter", "INPUT", "-i $BRIDGE -d 127.0.0.0/8 -m conntrack ! --ctstate RELATED,ESTABLISHED,DNAT -j DROP")?
+}
+
+/// The host's end of container `id`'s cable. Interface names hold 15 bytes at most.
+fn host_end(id: str) -> str { "ve${id[0..10]}" }
+
+/// Runs a cable from the bridge into process `pid`'s network namespace, where it is `eth0`.
+pub fn plug_in(id: str, pid: i32) needs { Kernel } fails { Oops } {
+    let m = Msg.new(RTM_NEWLINK, 0x600)
+    m.link(0, true)
+    m.text(3, host_end(id))
+    m.num(10, index_of(BRIDGE))
+    let info = m.open(18)
+    m.text(1, "veth")
+    let data = m.open(2)
+    let peer = m.open(1)
+    m.link(0, false)
+    m.text(3, "eth0")
+    m.num(19, pid.to_u32())
+    m.close(peer)
+    m.close(data)
+    m.close(info)
+    m.send("connect the container to $BRIDGE")?
+}
+
+pub fn loopback_up() needs { Kernel } fails { Oops } { link_up("lo")? }
+
+/// Run inside the container's network namespace once `plug_in` is done.
+pub fn configure_inside(ip: str) needs { Kernel } fails { Oops } {
+    add_address("eth0", ip, 16)?
+    link_up("eth0")?
+    let m = Msg.new(RTM_NEWROUTE, 0x600)
+    // struct rtmsg: IPv4, main table, boot protocol, global scope, unicast.
+    for v in [2u8, 0, 0, 0, 254, 3, 0, 1, 0, 0, 0, 0] { m.b.push(v) }
+    m.raw(5, ip_bytes(GATEWAY)?)
+    m.send("add the default route")?
+}
+
+/// A `-p` port: `[HOST_IP:]HOST:CONTAINER[/udp]`.
+@derive(std.Json, Eq, Show)
+pub struct Port { pub host_ip: str = "", pub host: u16, pub inside: u16, pub proto: str = "tcp" }
+
+pub fn parse_port(s: str) -> Port fails { Oops } {
+    let bad = Oops { msg: "bad port mapping: $s (want HOST:CONTAINER)" }
+    let proto = "tcp"
+    let rest = s.clone()
+    if s.ends_with("/udp") { proto = "udp"; rest = s[0..s.len() - 4].clone() }
+    if s.ends_with("/tcp") { rest = s[0..s.len() - 4].clone() }
+    let parts = rest.split(":")
+    if parts.len() < 2 || parts.len() > 3 { fail bad }
+    let ip: str = if parts.len() == 3 { parts[0].clone() } else { "" }
+    if !ip.is_empty() { let _ = ip_bytes(ip)? }
+    let h = std.num.parse_u64(parts[parts.len() - 2]) ?? 0
+    let c = std.num.parse_u64(parts[parts.len() - 1]) ?? 0
+    if h == 0 || h > 65535 || c == 0 || c > 65535 { fail bad }
+    Port { host_ip: if ip == "0.0.0.0" { "" } else { ip }, host: h.to_u16(), inside: c.to_u16(), proto }
+}
+
+fn port_rules(p: Port, ip: str) -> Vec<(str, str, str)> {
+    let to: str = if p.host_ip.is_empty() { "-m addrtype --dst-type LOCAL" } else { "-d ${p.host_ip}" }
+    let nat = "$to -p ${p.proto} --dport ${p.host} -j DNAT --to-destination $ip:${p.inside}"
+    [
+        ("nat", "PREROUTING", nat.clone()),
+        ("nat", "OUTPUT", nat),
+        ("filter", "FORWARD", "-d $ip -o $BRIDGE -p ${p.proto} --dport ${p.inside} -j ACCEPT"),
+    ]
+}
+
+pub fn publish(ports: Vec<Port>, ip: str) needs { std.sys.Host } fails { Oops } {
+    for p in ports { for r in port_rules(p, ip) { rule(r.0, r.1, r.2)? } }
+}
+
+/// Holds a published port open on the host for as long as the container runs. The firewall rules
+/// carry the traffic, so nothing is ever accepted here, but holding the port makes a clash an
+/// error, and shows WSL that the port should be reachable from Windows as localhost.
+pub fn hold_ports(ports: Vec<Port>) needs { Kernel } fails { Oops } {
+    for p in ports {
+        let udp = p.proto == "udp"
+        // SOCK_CLOEXEC, so that no program inherits it.
+        let fd = Kernel.socket(2, (if udp { 2 } else { 1 }) | O_CLOEXEC, 0) catch { e => fail sys_oops("socket", e) }
+        let on: [i32; 1] = [1]
+        if !udp { let _ = try Kernel.setsockopt(fd, 1, 2, on, 4) }
+        // struct sockaddr_in: family, port and address, the last two big-endian.
+        let a: Vec<u8> = [2, 0, (p.host >> 8).to_u8(), (p.host & 255).to_u8()]
+        for b in ip_bytes(if p.host_ip.is_empty() { "0.0.0.0" } else { p.host_ip.clone() })? { a.push(b) }
+        while a.len() < 16 { a.push(0) }
+        let _ = Kernel.bind(fd, a.view_of(), 16) catch { e => fail sys_oops("publish port ${p.host}", e) }
+        if !udp { let _ = Kernel.listen(fd, 1) catch { e => fail sys_oops("publish port ${p.host}", e) } }
+    }
+}
+
+pub fn unpublish(ports: Vec<Port>, ip: str) needs { std.sys.Host } {
+    for p in ports { for r in port_rules(p, ip) { unrule(r.0, r.1, r.2) } }
+}
+
+/// The lowest free address on the bridge. Call it inside `locked`.
+pub fn free_ip(used: Vec<str>) -> str fails { Oops } {
+    for hi in 0..256u64 {
+        for lo in 0..256u64 {
+            if (hi == 0 && lo < 2) || (hi == 255 && lo == 255) { continue }
+            let ip = "10.83.$hi.$lo"
+            if !used.contains(ip) { return ip }
+        }
+    }
+    fail Oops { msg: "no free address on $BRIDGE" }
+}
+
+test "port mappings" {
+    assert parse_port("8080:80")? == Port { host: 8080, inside: 80 }
+    assert parse_port("127.0.0.1:53:53/udp")? == Port { host_ip: "127.0.0.1", host: 53, inside: 53, proto: "udp" }
+    assert (try parse_port("80")).is_err() && (try parse_port("0:80")).is_err() && (try parse_port("1:70000")).is_err()
+}
+
+test "addresses are handed out lowest first" {
+    assert free_ip([])? == "10.83.0.2"
+    assert free_ip(["10.83.0.2", "10.83.0.3"])? == "10.83.0.4"
+}

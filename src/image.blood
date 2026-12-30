@@ -1,0 +1,252 @@
+/// Images: their configs, their names, and reading and writing `docker save` archives.
+namespace bloody
+
+@derive(std.Json, Eq)
+pub struct Nothing {}
+
+/// The part of an image config that says how to run it (OCI image-spec `config`).
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct RunConfig {
+    @std.Json(omit_empty: true) pub user: Option<str> = .None
+    @std.Json(omit_empty: true) pub exposed_ports: Option<Map<str, Nothing>> = .None
+    @std.Json(omit_empty: true) pub env: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub entrypoint: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub cmd: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub working_dir: Option<str> = .None
+    @std.Json(omit_empty: true) pub labels: Option<Map<str, str>> = .None
+    @std.Json(omit_empty: true) pub stop_signal: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct RootFs { pub r#type: str = "layers", pub diff_ids: Vec<str> = [] }
+
+@derive(std.Json)
+pub struct History {
+    pub created: Option<str> = .None
+    @std.Json(omit_empty: true) pub created_by: Option<str> = .None
+    pub empty_layer: bool = false
+}
+
+@derive(std.Json)
+pub struct ImageConfig {
+    pub architecture: str = "amd64"
+    pub os: str = "linux"
+    pub created: Option<str> = .None
+    pub config: Option<RunConfig> = .None
+    pub rootfs: RootFs
+    pub history: Option<Vec<History>> = .None
+}
+
+pub struct Image { pub id: str, pub config: ImageConfig }
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+struct SavedImage { config: str, repo_tags: Option<Vec<str>> = .None, layers: Vec<str> }
+
+pub fn bare_digest(d: str) -> str { if d.starts_with("sha256:") { d[7..d.len()].clone() } else { d.clone() } }
+
+/// Whether `s` is a full SHA-256 in hex. Digests become directory names, so nothing else may pass.
+pub fn is_digest(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..64 { let c = s.byte(i); if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false } }
+    true
+}
+
+/// "alpine" is "alpine:latest"; a registry's port is not a tag.
+pub fn full_name(name: str) -> str {
+    let slash: u64 = 0
+    for i in 0..name.len() { if name.byte(i) == '/' { slash = i } }
+    if name[slash..name.len()].contains(":") { name.clone() } else { "$name:latest" }
+}
+
+pub fn load_tags() -> Map<str, str> needs { Kernel, std.sys.Host } fails { Oops } {
+    let path = "${root()}/tags.json"
+    if !exists(path) { return Map.new() }
+    from_json<Map<str, str>>(read_file(path)?, path)?
+}
+
+pub fn set_tag(name: str, id: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    locked() {
+        let tags = load_tags()?
+        tags.insert(full_name(name), id.clone())
+        write_file("${root()}/tags.json", std.json.encode(tags))?
+    }?
+}
+
+pub fn parse_config(text: str) -> ImageConfig fails { Oops } {
+    from_json<ImageConfig>(text, "image config")?
+}
+
+/// Stores a config whose layers are already in the store, and returns the image ID.
+pub fn add_image(config: str) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    let c = parse_config(config)?
+    for d in c.rootfs.diff_ids {
+        let id = bare_digest(d)
+        if !is_digest(id) || !exists("${root()}/layers/$id") { fail Oops { msg: "image needs layer $d, which is not here" } }
+    }
+    let id = sha256_hex(std.bytes.of_str(config))
+    mkdirs("${root()}/images/$id", 448)?
+    write_file("${root()}/images/$id/config.json", config)?
+    id
+}
+
+pub fn image_by_id(id: str) -> Image needs { std.sys.Host } fails { Oops } {
+    Image { id: id.clone(), config: parse_config(read_file("${root()}/images/$id/config.json")?)? }
+}
+
+/// Finds an image by name, by ID or by a unique start of its ID.
+pub fn find_image(name: str) -> Option<Image> needs { Kernel, std.sys.Host } fails { Oops } {
+    if load_tags()?.lookup(full_name(name)) is .Some(id) { return .Some(image_by_id(id)?) }
+    let want = bare_digest(name)
+    let hit: Option<str> = .None
+    if want.len() >= 4 {
+        for id in image_ids()? {
+            if id.starts_with(want) {
+                if hit.is_some() { fail Oops { msg: "$name matches more than one image" } }
+                hit = .Some(id.clone())
+            }
+        }
+    }
+    if hit is .Some(id) { .Some(image_by_id(id)?) } else { .None }
+}
+
+pub fn need_image(name: str) -> Image needs { Kernel, std.sys.Host } fails { Oops } {
+    let .Some(img) = find_image(name)? else { fail Oops { msg: "no such image: $name" } }
+    img
+}
+
+pub fn list_dir(path: str) -> Vec<str> needs { Kernel, std.sys.Host } fails { Oops } {
+    let out: Vec<str> = []
+    if !exists(path) { return out }
+    for e in std.sys.Fs.list(path) catch { e => fail io_oops(e) } { out.push(e.name.clone()) }
+    out.sort()
+    out
+}
+
+pub fn image_ids() -> Vec<str> needs { Kernel, std.sys.Host } fails { Oops } { list_dir("${root()}/images")? }
+
+pub fn names_of(id: str, tags: Map<str, str>) -> Vec<str> {
+    let out: Vec<str> = []
+    tags.for_each { name, at => if at == id { out.push(name.clone()) } }
+    out.sort()
+    out
+}
+
+/// Bytes of the image's layer tars. Layers shared with other images count in full.
+pub fn image_size(img: Image) -> u64 needs { Kernel, std.sys.Host } {
+    let sum: u64 = 0
+    for d in img.config.rootfs.diff_ids {
+        if lstat("${root()}/layers/${bare_digest(d)}/layer.tar") is .Some(m) { sum += m.size }
+    }
+    sum
+}
+
+/// Reads a `docker save` archive (or this engine's) and returns the names it held.
+pub fn load_archive(path: str) -> Vec<str> needs { Kernel, std.sys.Host } fails { Oops } {
+    let tmp = temp_dir()?
+    defer remove_tree(tmp)
+    unpack(path, tmp, false)?
+    let list = from_json<Vec<SavedImage>>(read_file("$tmp/manifest.json")?, "manifest.json")?
+    let said: Vec<str> = []
+    for img in list {
+        let text = read_file("$tmp${clean_name(img.config)?}")?
+        let want = parse_config(text)?.rootfs.diff_ids
+        if want.len() != img.layers.len() { fail Oops { msg: "archive lists ${img.layers.len()} layers, its config ${want.len()}" } }
+        for i in 0..want.len() {
+            if exists("${root()}/layers/${bare_digest(want[i])}") && is_digest(bare_digest(want[i])) { continue }
+            let blob = "$tmp${clean_name(img.layers[i])?}"
+            if lstat(blob) is .Some(m) { if !m.is_file() { fail Oops { msg: "layer ${img.layers[i]} is not a plain file" } } }
+            let got = add_layer(blob)?
+            if got != bare_digest(want[i]) { fail Oops { msg: "layer hash is $got, but the image says ${want[i]}" } }
+        }
+        let id = add_image(text)?
+        let names = img.repo_tags.clone() ?? []
+        for name in names { set_tag(name, id)?; said.push(name.clone()) }
+        if names.len() == 0 { said.push("sha256:$id") }
+    }
+    said
+}
+
+/// Writes images as an archive that `docker load` reads.
+pub fn save_archive(names: Vec<str>, to: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    let list: Vec<SavedImage> = []
+    let fd = open_write(to)?
+    let w = tar.Writer.new()
+    let out: Vec<u8> = []
+    let done: Set<str> = Set.new()
+    for name in names {
+        let img = need_image(name)?
+        let config = std.bytes.of_str(read_file("${root()}/images/${img.id}/config.json")?)
+        if done.insert(img.id.clone()) {
+            w.write_entry(tar.Header.file("${img.id}.json", config.len()), config, mut out) catch { e => fail Oops { msg: "tar: $e" } }
+        }
+        let layers: Vec<str> = []
+        for d in img.config.rootfs.diff_ids {
+            let id = bare_digest(d)
+            layers.push("$id.tar")
+            if !done.insert(id.clone()) { continue }
+            let path = "${root()}/layers/$id/layer.tar"
+            let .Some(m) = lstat(path) else { fail Oops { msg: "layer $id is missing" } }
+            w.begin_entry(tar.Header.file("$id.tar", m.size), mut out) catch { e => fail Oops { msg: "tar: $e" } }
+            let src = open_read(path)?
+            let buf: Vec<u8> = Vec.filled(1 << 18, 0)
+            while true {
+                let n = read_some(src, mut buf.items.slice_mut(0, buf.len()))?
+                if n == 0 { break }
+                w.write_data(buf.view_of()[0..n], mut out) catch { e => fail Oops { msg: "tar: $e" } }
+                write_all(fd, out.view_of())?
+                out.clear()
+            }
+            shut(src)
+            w.end_entry(mut out) catch { e => fail Oops { msg: "tar: $e" } }
+        }
+        let tags: Vec<str> = if img.id.starts_with(bare_digest(name)) { [] } else { [full_name(name)] }
+        list.push(SavedImage { config: "${img.id}.json", repo_tags: .Some(tags), layers })
+    }
+    let text = std.bytes.of_str(std.json.encode(list))
+    w.write_entry(tar.Header.file("manifest.json", text.len()), text, mut out) catch { e => fail Oops { msg: "tar: $e" } }
+    w.finish(mut out) catch { e => fail Oops { msg: "tar: $e" } }
+    write_all(fd, out.view_of())?
+    shut(fd)
+}
+
+/// Removes one name; the image goes with its last name, and layers go with their last image.
+pub fn remove_image(name: str) -> Vec<str> needs { Kernel, std.sys.Host } fails { Oops } {
+    let img = need_image(name)?
+    for c in all_containers()? {
+        if c.spec.image_id == img.id { fail Oops { msg: "container ${c.spec.name} uses image $name; remove it first" } }
+    }
+    let said: Vec<str> = []
+    locked() {
+        let tags = load_tags()?
+        if tags.contains(full_name(name)) {
+            tags.remove(full_name(name))
+            said.push("Untagged: ${full_name(name)}")
+        } else {
+            for n in names_of(img.id, tags) { tags.remove(n); said.push("Untagged: $n") }
+        }
+        write_file("${root()}/tags.json", std.json.encode(tags))?
+        if names_of(img.id, tags).len() == 0 {
+            remove_tree("${root()}/images/${img.id}")
+            said.push("Deleted: sha256:${img.id}")
+            let used: Set<str> = Set.new()
+            for id in image_ids()? { for d in image_by_id(id)?.config.rootfs.diff_ids { used.insert(bare_digest(d)) } }
+            for id in list_dir("${root()}/layers")? { if !used.contains(id) { remove_tree("${root()}/layers/$id") } }
+        }
+    }?
+    said
+}
+
+test "names and digests" {
+    assert full_name("alpine") == "alpine:latest"
+    assert full_name("localhost:5000/a") == "localhost:5000/a:latest"
+    assert full_name("a/b:1") == "a/b:1"
+    assert !is_digest("../../etc") && is_digest(sha256_hex(b"x"))
+}
+
+test "an image config survives nulls and unknown keys" {
+    let c = parse_config(r#"{"architecture":"amd64","os":"linux","config":{"Env":null,"Cmd":["sh"],"Healthcheck":{"Test":[]}},"rootfs":{"type":"layers","diff_ids":["sha256:aa"]}}"#)?
+    assert (c.config.clone() ?? RunConfig {}).cmd == .Some(["sh"])
+    assert c.rootfs.diff_ids.len() == 1
+}

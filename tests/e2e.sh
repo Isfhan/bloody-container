@@ -1,0 +1,113 @@
+#!/bin/bash
+# End-to-end tests. Needs root, curl, python3 and a static busybox. Usage: tests/e2e.sh ./bloody [BUSYBOX]
+V=$(realpath "${1:?which bloody binary?}"); BB=$(realpath "${2:-/bin/busybox}"); HERE=$(dirname "$(realpath "$0")")
+W=$(mktemp -d); export BLOODY_ROOT=$W/root; ok=0; bad=0
+finish() { for c in $($V ps -a | tail -n +2 | awk '{print $1}'); do $V rm -f $c >/dev/null; done; [ -n "$D" ] && kill $D 2>/dev/null; rm -rf "$W"; }
+trap finish EXIT
+is() { if [ "$2" == "$3" ]; then ok=$((ok+1)); else bad=$((bad+1)); echo "FAIL $1"; echo "  want: $3"; echo "  got:  $2"; fi; }
+has() { if [[ "$2" == *"$3"* ]]; then ok=$((ok+1)); else bad=$((bad+1)); echo "FAIL $1"; echo "  want: ...$3..."; echo "  got:  $2"; fi; }
+run() { $V run --rm "$@" 2>&1; }
+
+mkdir "$W/base"; cp "$BB" "$W/base/busybox"; cat > "$W/base/Dockerfile" <<'D'
+FROM scratch
+COPY busybox /bin/busybox
+RUN ["/bin/busybox", "--install", "-s", "/bin"]
+RUN mkdir -p /etc /tmp /root && echo root:x:0:0:root:/root:/bin/sh > /etc/passwd && echo app:x:1000:1000::/home:/bin/sh >> /etc/passwd && echo app:x:1000: > /etc/group
+CMD ["sh"]
+D
+$V build -t t "$W/base" >/dev/null 2>&1; is "build from scratch" $? 0
+
+# Processes and exit codes
+is "output" "$(run t echo hi)" hi
+run t sh -c 'exit 42'; is "exit code" $? 42
+run t nosuch >/dev/null; is "missing command" $? 127
+is "is PID 1" "$(run t sh -c 'echo $$')" 1
+is "sees only itself" "$(run t sh -c 'set -- /proc/[0-9]*; echo $#')" 1
+is "user by name" "$(run -u app t id -u)" 1000
+is "environment" "$(run -e A=1 -e 'B=x y' t sh -c 'echo $A $B')" "1 x y"
+is "working directory" "$(run -w /made/here t pwd)" /made/here
+is "host name" "$(run --hostname boat t hostname)" boat
+is "stdin" "$(echo piped | run -i t cat)" piped
+
+# Confinement
+is "capabilities" "$(run t awk '/CapEff/{print $2}' /proc/self/status)" 00000000a80425fb
+is "no capabilities for a user" "$(run -u app t awk '/CapEff/{print $2}' /proc/self/status)" 0000000000000000
+is "dropped capabilities" "$(run --cap-drop ALL t awk '/CapBnd/{print $2}' /proc/self/status)" 0000000000000000
+is "system-call filter" "$(run t awk '/^Seccomp:/{print $2}' /proc/self/status)" 2
+has "no mounting" "$(run --cap-add SYS_ADMIN t mount -t tmpfs x /tmp)" "denied"
+has "no new namespaces" "$(run t unshare -U true)" "not permitted"
+has "kernel settings are read-only" "$(run t sh -c 'echo 1 > /proc/sys/kernel/panic')" "Read-only"
+is "keys are hidden" "$(run t sh -c 'cat /proc/keys /proc/timer_list | wc -c')" 0
+has "a device node is inert" "$(run t sh -c 'mknod /tmp/d c 1 5 && head -c1 /tmp/d')" "denied"
+is "no inherited descriptors" "$(exec 7</etc/passwd; run t ls /proc/self/fd | tr '\n' ' ')" "0 1 2 3 "
+has "read-only root" "$(run --read-only t touch /x)" "Read-only"
+is "changes stay in the container" "$(run t touch /x; run t ls /x)" "ls: /x: No such file or directory"
+
+# Limits
+run -m 24m t dd if=/dev/zero of=/dev/null bs=64M count=1 >/dev/null; is "memory limit kills" $? 137
+has "process limit" "$(run --pids-limit 6 t sh -c 'for i in 1 2 3 4 5 6 7 8; do sleep 1 & done; wait')" "can't fork"
+
+# Volumes
+echo secret > "$W/f"; mkdir "$W/d"
+is "file volume" "$(run -v "$W/f:/in/f:ro" t cat /in/f)" secret
+has "read-only volume" "$(run -v "$W/f:/in/f:ro" t sh -c 'echo x > /in/f')" "Read-only"
+run -v "$W/d:/d" t sh -c 'echo out > /d/o'; is "writable volume" "$(cat "$W/d/o")" out
+run -v keep:/k t touch /k/a; is "named volume" "$(run -v keep:/k t ls /k)" a
+
+# Network
+python3 -m http.server 18081 --bind 127.0.0.1 >/dev/null 2>&1 & BUSY=$!; sleep 0.7
+has "a port in use is refused" "$(run -p 18081:80 t true)" "address in use"; kill $BUSY
+$V run -d --name web -p 18080:80 t sh -c 'mkdir /w; echo page > /w/index.html; httpd -f -p 80 -h /w' >/dev/null; sleep 0.5
+is "published port on loopback" "$(curl -s --noproxy '*' http://127.0.0.1:18080/)" page
+is "a published port is seen listening" "$(awk '$4=="0A" && $2 ~ /:46A0$/' /proc/net/tcp | wc -l)" 1
+A=$(hostname -I | awk '{print $1}'); is "published port on the host's address" "$(curl -s --noproxy '*' http://$A:18080/)" page
+IP=$($V inspect web | sed -n 's/.*"IPAddress": "\(.*\)".*/\1/p')
+is "container to container" "$(run t wget -qO- http://$IP/)" page
+is "--net none has only loopback" "$(run --net none t ls /sys/class/net)" lo
+is "own loopback works" "$(run --net none t ping -c1 -W1 127.0.0.1 | grep -c '1 packets received')" 1
+
+# Lifecycle
+has "ps" "$($V ps)" web
+$V exec web sh -c 'exit 3'; is "exec exit code" $? 3
+is "exec joins the container" "$($V exec web hostname)" "$($V exec web cat /etc/hostname)"
+has "a taken name is refused" "$($V run -d --name web t true 2>&1)" "taken"
+has "rm refuses a running container" "$($V rm web 2>&1)" "running"
+$V stop -t 1 web >/dev/null; has "stopped" "$($V ps -a)" "Exited (137)"
+$V start web >/dev/null; sleep 0.5; is "restarted, port and all" "$(curl -s --noproxy '*' http://127.0.0.1:18080/)" page
+$V rm -f web >/dev/null; is "port rules are gone" "$(iptables-save | grep -c 18080)" 0
+C=$($V run -d t sh -c 'echo one; echo two >&2; sleep 0.3; echo three'); is "logs follow to the end" "$($V logs -f $C 2>&1)" $'one\ntwo\nthree'
+is "wait" "$($V wait $C)" 0
+C=$($V run -d t sleep 60); S=$(sed 's/.*"shim":\([0-9]*\).*/\1/' "$BLOODY_ROOT/containers/$C/state.json"); P=$(sed 's/.*"pid":\([0-9]*\).*/\1/' "$BLOODY_ROOT/containers/$C/state.json")
+kill -9 $S; sleep 0.3; has "a killed shim takes its container along" "$($V ps -a)" "Exited (137)"; is "nothing left behind" "$(ps -o stat= -p $P | grep -vc Z)" 0
+for i in $(seq 12); do $V run -d --name p$i t sleep 5 >/dev/null & done; wait
+is "12 at once, 12 addresses" "$(for i in $(seq 12); do $V inspect p$i; done | grep '"IPAddress"' | sort -u | wc -l)" 12
+for i in $(seq 12); do $V rm -f p$i >/dev/null & done; wait
+
+# Terminal and signals
+is "a terminal of its own" "$(script -qec "$V run --rm -it t sh -c 'test -t 0 && test -t 1 && stty size && echo tty'" /dev/null </dev/null | tr -d '\r' | tail -1)" tty
+( $V run --name sig t sh -c 'trap "echo caught; exit 5" TERM; while :; do sleep 0.1; done' > "$W/sig"; echo $? >> "$W/sig" ) & sleep 0.6; pkill -TERM -f "run --name sig"; wait $!
+is "TERM is passed on" "$(tr '\n' ' ' < "$W/sig")" "caught 5 "
+
+# Hostile images
+rm -rf /tmp/victim /tmp/pwned-*; mkdir /tmp/victim; mkdir "$W/h"; python3 "$HERE/hostile.py" "$W/h" "$BB"
+for h in dotdot absolute vialink vialink2 hardlink etclink proclink devlink oldlink liar; do
+  $V load "$W/h/$h.tar" >/dev/null 2>&1 && $V run --rm $h >/dev/null 2>&1
+  is "hostile image $h touches nothing here" "$(ls /tmp/victim /tmp | grep -c pwned; ls /tmp/victim | wc -l)" $'0\n0'
+done
+has "a lying image is refused" "$($V load "$W/h/liar.tar" 2>&1)" "but the image says"
+rmdir /tmp/victim
+
+# The docker command, if there is one
+if command -v docker >/dev/null; then
+  $V daemon -H "$W/s" 2>/dev/null & D=$!; sleep 0.5; K="docker -H unix://$W/s"
+  is "docker run" "$($K run --rm t sh -c 'echo a; exit 0')" a
+  $K run --rm t sh -c 'exit 9'; is "docker run exit code" $? 9
+  $K run --rm t nosuch >/dev/null 2>&1; is "docker run, missing command" $? 127
+  $K run -d --name k t sleep 30 >/dev/null; is "docker exec" "$($K exec k echo in)" in
+  has "docker ps" "$($K ps)" " k"; $K rm -f k >/dev/null
+  is "socket is root's alone" "$(stat -c %a "$W/s")" 600
+fi
+for c in $($V ps -a | tail -n +2 | awk '{print $1}'); do $V rm -f $c >/dev/null; done
+is "no container directories left" "$(ls "$BLOODY_ROOT/containers" | wc -l)" 0
+is "layers go with the last image" "$($V rmi $($V images | tail -n +2 | awk '{print $1}') >/dev/null 2>&1; ls "$BLOODY_ROOT/layers" | wc -l)" 0
+echo "$ok passed, $bad failed"; [ $bad -eq 0 ]

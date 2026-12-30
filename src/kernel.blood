@@ -1,0 +1,269 @@
+/// The Linux calls a container engine needs, bound straight to libc, and small wrappers that
+/// turn an `errno` into a message. There is no C source in this package.
+namespace bloody
+
+/// Any failure Bloody Container reports to its user.
+@derive(Eq)
+pub struct Oops {
+    pub msg: str
+    /// The exit status the command line reports: 125 is a failure of the engine itself.
+    pub code: u8 = 125
+}
+
+impl std.Show for Oops { fn show(x: Self, mut s: str) { s.push(x.msg) } }
+
+/// Raw libc entry points. `@ptr` slices cross as bare pointers, so text must end in NUL: see `z`.
+pub extern service Kernel {
+    fn unshare(flags: i32) -> i32 fails { std.os.Errno } = "unshare"
+    fn fork() -> i32 fails { std.os.Errno } = "fork"
+    /// `clone(2)` with a NULL stack: a `fork` that also makes new namespaces.
+    fn clone(nr: i64, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
+    fn setns(fd: i32, kind: i32) -> i32 fails { std.os.Errno } = "setns"
+    fn pivot_root(nr: i64, @ptr new_root: [u8], @ptr put_old: [u8]) -> i64 fails { std.os.Errno } = "syscall"
+    fn capset(nr: i64, @ptr header: [u32], @ptr data: [u32]) -> i64 fails { std.os.Errno } = "syscall"
+    fn close_range(nr: i64, first: u64, last: u64, flags: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn exit_now(code: i32) = "_exit"
+    fn getpid() -> i32 = "getpid"
+    fn setsid() -> i32 fails { std.os.Errno } = "setsid"
+    fn kill(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill"
+    fn prctl(op: i32, a: u64, b: u64, c: u64, d: u64) -> i32 fails { std.os.Errno } = "prctl"
+    fn mount(@ptr src: [u8], @ptr dst: [u8], @ptr fs: [u8], flags: u64, @ptr data: [u8]) -> i32 fails { std.os.Errno } = "mount"
+    fn umount(@ptr path: [u8], flags: i32) -> i32 fails { std.os.Errno } = "umount2"
+    fn chroot(@ptr path: [u8]) -> i32 fails { std.os.Errno } = "chroot"
+    fn chdir(@ptr path: [u8]) -> i32 fails { std.os.Errno } = "chdir"
+    fn sethostname(@ptr name: [u8], len: std.ffi.CSize) -> i32 fails { std.os.Errno } = "sethostname"
+    fn setgroups(n: std.ffi.CSize, @ptr groups: [u32]) -> i32 fails { std.os.Errno } = "setgroups"
+    fn setgid(gid: u32) -> i32 fails { std.os.Errno } = "setgid"
+    fn setuid(uid: u32) -> i32 fails { std.os.Errno } = "setuid"
+    fn open(@ptr path: [u8], flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open"
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close"
+    fn read(fd: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read"
+    fn write(fd: i32, from: [u8]) -> i64 fails { std.os.Errno } = "write"
+    fn lseek(fd: i32, off: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek"
+    fn pipe2(@ptr mut fds: [i32], flags: i32) -> i32 fails { std.os.Errno } = "pipe2"
+    fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2"
+    /// Each `pollfd` is one little-endian word: fd, events << 32, revents << 48.
+    fn poll(@ptr mut fds: [u64], n: u64, timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll"
+    fn mkdir(@ptr path: [u8], mode: u32) -> i32 fails { std.os.Errno } = "mkdir"
+    fn mknod(@ptr path: [u8], mode: u32, dev: u64) -> i32 fails { std.os.Errno } = "mknod"
+    fn symlink(@ptr target: [u8], @ptr path: [u8]) -> i32 fails { std.os.Errno } = "symlink"
+    fn link(@ptr from: [u8], @ptr to: [u8]) -> i32 fails { std.os.Errno } = "link"
+    fn unlink(@ptr path: [u8]) -> i32 fails { std.os.Errno } = "unlink"
+    fn rmdir(@ptr path: [u8]) -> i32 fails { std.os.Errno } = "rmdir"
+    fn readlink(@ptr path: [u8], mut into: [u8]) -> i64 fails { std.os.Errno } = "readlink"
+    fn lchown(@ptr path: [u8], uid: u32, gid: u32) -> i32 fails { std.os.Errno } = "lchown"
+    fn chmod(@ptr path: [u8], mode: u32) -> i32 fails { std.os.Errno } = "chmod"
+    fn umask(mode: u32) -> u32 = "umask"
+    fn utimensat(dir: i32, @ptr path: [u8], @ptr times: [i64], flags: i32) -> i32 fails { std.os.Errno } = "utimensat"
+    /// x86-64 `struct stat` as 18 words; see `Meta`.
+    fn lstat(@ptr path: [u8], @ptr mut st: [u64]) -> i32 fails { std.os.Errno } = "lstat"
+    fn setxattr(@ptr path: [u8], @ptr name: [u8], value: [u8], flags: i32) -> i32 fails { std.os.Errno } = "setxattr"
+    fn lgetxattr(@ptr path: [u8], @ptr name: [u8], mut into: [u8]) -> i64 fails { std.os.Errno } = "lgetxattr"
+    fn socket(domain: i32, kind: i32, proto: i32) -> i32 fails { std.os.Errno } = "socket"
+    fn bind(fd: i32, @ptr addr: [u8], len: u32) -> i32 fails { std.os.Errno } = "bind"
+    fn listen(fd: i32, backlog: i32) -> i32 fails { std.os.Errno } = "listen"
+    fn setsockopt(fd: i32, level: i32, name: i32, @ptr value: [i32], len: u32) -> i32 fails { std.os.Errno } = "setsockopt"
+    fn send(fd: i32, from: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send"
+    fn recv(fd: i32, mut into: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv"
+    fn if_index(@ptr name: [u8]) -> u32 = "if_nametoindex"
+    fn ioctl(fd: i32, request: u64, @ptr mut arg: [u8]) -> i32 fails { std.os.Errno } = "ioctl"
+    fn sigprocmask(how: i32, @ptr set: [u64], old: u64) -> i32 fails { std.os.Errno } = "sigprocmask"
+    fn signalfd(fd: i32, @ptr set: [u64], flags: i32) -> i32 fails { std.os.Errno } = "signalfd"
+    fn malloc(n: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "malloc"
+    fn memcpy(to: std.ffi.MutPtr<u8>, @ptr from: [u8], n: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "memcpy"
+    fn isatty(fd: i32) -> i32 = "isatty"
+}
+
+pub const MS_RDONLY: u64 = 1
+pub const MS_NOSUID: u64 = 2
+pub const MS_NODEV: u64 = 4
+pub const MS_NOEXEC: u64 = 8
+pub const MS_REMOUNT: u64 = 32
+pub const MS_BIND: u64 = 4096
+pub const MS_REC: u64 = 16384
+pub const MS_PRIVATE: u64 = 262144
+pub const MS_STRICTATIME: u64 = 16777216
+pub const MNT_DETACH: i32 = 2
+
+pub const O_WRONLY: i32 = 1
+pub const O_RDWR: i32 = 2
+pub const O_CREAT: i32 = 64
+pub const O_TRUNC: i32 = 512
+pub const O_APPEND: i32 = 1024
+pub const O_NOFOLLOW: i32 = 131072
+pub const O_CLOEXEC: i32 = 524288
+
+pub const NEW_NS: u64 = 0x0002_0000
+pub const NEW_CGROUP: u64 = 0x0200_0000
+pub const NEW_UTS: u64 = 0x0400_0000
+pub const NEW_IPC: u64 = 0x0800_0000
+pub const NEW_PID: u64 = 0x2000_0000
+pub const NEW_NET: u64 = 0x4000_0000
+
+pub const SIGKILL: i32 = 9
+pub const SIGTERM: i32 = 15
+pub const SIGCHLD: u64 = 17
+
+/// `s` with the NUL that C needs. Text that already holds one ends there, as it would in C.
+pub fn z(s: str) -> Vec<u8> {
+    let v = std.bytes.of_str(s)
+    for i in 0..v.len() { if v[i] == 0 { v.truncate(i); break } }
+    v.push(0)
+    v
+}
+
+pub fn errno_text(code: i32) -> str {
+    match code {
+        1 => "operation not permitted", 2 => "no such file or directory", 3 => "no such process",
+        5 => "input/output error", 8 => "exec format error", 11 => "try again", 12 => "out of memory",
+        13 => "permission denied", 16 => "device or resource busy", 17 => "file exists",
+        20 => "not a directory", 21 => "is a directory", 22 => "invalid argument", 26 => "text file busy",
+        28 => "no space left on device", 30 => "read-only file system", 32 => "broken pipe",
+        38 => "not supported by this kernel", 39 => "directory not empty", 40 => "too many symbolic links",
+        95 => "not supported", 98 => "address in use", 99 => "address not available",
+        111 => "connection refused",
+        _ => "errno $code",
+    }
+}
+
+pub fn sys_oops(what: str, e: std.os.Errno) -> Oops { Oops { msg: "$what: ${errno_text(e.code)}" } }
+pub fn io_oops(e: std.sys.IoError) -> Oops { Oops { msg: "$e" } }
+
+pub fn do_mount(src: str, dst: str, fs: str, flags: u64, data: str) needs { Kernel } fails { Oops } {
+    let _ = Kernel.mount(z(src), z(dst), z(fs), flags, z(data)) catch { e => fail sys_oops("mount $fs on $dst", e) }
+}
+
+/// `mkdir -p`, for a path this process trusts.
+pub fn mkdirs(path: str, mode: u32) needs { Kernel } fails { Oops } {
+    let at = ""
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        if !at.is_empty() || path.starts_with("/") { at.push("/") }
+        at.push(part)
+        let _ = Kernel.mkdir(z(at), mode) catch {
+            std.os.Errno { code } if code == 17 => 0i32,
+            e => fail sys_oops("mkdir $at", e),
+        }
+    }
+}
+
+/// Creates `path` empty if nothing is there, so that something can be mounted on it.
+pub fn touch(path: str) needs { Kernel } fails { Oops } {
+    let fd = Kernel.open(z(path), O_CREAT | O_WRONLY | O_CLOEXEC, 420u32) catch { e => fail sys_oops("create $path", e) }
+    let _ = try Kernel.close(fd)
+}
+
+pub fn write_all(fd: i32, bytes: [u8]) needs { Kernel } fails { Oops } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let n = Kernel.write(fd, bytes[at..bytes.len()]) catch {
+            std.os.Errno { code } if code == 4 => 0i64,
+            e => fail sys_oops("write", e),
+        }
+        at += n.to_u64()
+    }
+}
+
+/// Reads up to `into.len()` bytes; 0 at end of file.
+pub fn read_some(fd: i32, mut into: [u8]) -> u64 needs { Kernel } fails { Oops } {
+    while true {
+        let n: i64 = Kernel.read(fd, mut into) catch {
+            std.os.Errno { code } if code == 4 => -1i64,
+            e => fail sys_oops("read", e),
+        }
+        if n >= 0 { return n.to_u64() }
+    }
+    0
+}
+
+/// Everything left on `fd`, up to `max` bytes.
+pub fn read_rest(fd: i32, max: u64) -> Vec<u8> needs { Kernel } fails { Oops } {
+    let out: Vec<u8> = []
+    let buf: Vec<u8> = Vec.filled(65536, 0)
+    while out.len() < max {
+        let n = read_some(fd, mut buf.items.slice_mut(0, buf.len()))?
+        if n == 0 { break }
+        for i in 0..n { out.push(buf[i]) }
+    }
+    out
+}
+
+pub fn shut(fd: i32) needs { Kernel } { let _ = try Kernel.close(fd) }
+
+pub fn make_pipe() -> (i32, i32) needs { Kernel } fails { Oops } {
+    let fds: Vec<i32> = [0, 0]
+    let _ = Kernel.pipe2(mut fds.items.slice_mut(0, 2), O_CLOEXEC) catch { e => fail sys_oops("pipe", e) }
+    (fds[0], fds[1])
+}
+
+/// The exit status a shell would report for a `waitpid` word.
+pub fn exit_code_of(status: i32) -> i32 {
+    if (status & 127) == 0 { (status >> 8) & 255 } else { 128 + (status & 127) }
+}
+
+pub fn wait_for(pid: i32) -> i32 needs { Kernel } fails { Oops } {
+    let st: i32 = 0
+    while true {
+        let r: i32 = Kernel.waitpid(pid, mut st, 0) catch {
+            std.os.Errno { code } if code == 4 => 0i32,
+            e => fail sys_oops("wait", e),
+        }
+        if r == pid { return exit_code_of(st) }
+    }
+    0
+}
+
+pub fn do_fork() -> i32 needs { Kernel } fails { Oops } {
+    Kernel.fork() catch { e => fail sys_oops("fork", e) }
+}
+
+/// Runs `body` in a forked child and raises its message here if it fails. A child that chroots
+/// or changes namespaces cannot disturb this process.
+pub fn in_child(body: () -> Result<str, Oops>) -> str needs { Kernel } fails { Oops } {
+    let (r, w) = make_pipe()?
+    let pid = do_fork()?
+    if pid == 0 {
+        shut(r)
+        let code: i32 = 0
+        let said: str = match body() { .Ok(v) => v, .Err(e) => { code = 1; e.msg.clone() } }
+        try { write_all(w, std.bytes.of_str(said))? } catch { _ => { code = 1 } }
+        Kernel.exit_now(code)
+    }
+    shut(w)
+    let said = std.text.from_utf8(read_rest(r, 1 << 20)?) ?? "unreadable reply"
+    shut(r)
+    let code = wait_for(pid)?
+    if code == 0 { return said }
+    fail Oops { msg: if said.is_empty() { "helper process died with status $code" } else { said } }
+}
+
+/// What `lstat` says about one path.
+@derive(Copy)
+pub struct Meta {
+    pub mode: u32, pub uid: u32, pub gid: u32, pub ino: u64, pub nlink: u64
+    pub rdev: u64, pub size: u64, pub mtime: i64, pub mtime_ns: u32
+}
+
+pub fn Meta.is_dir(m: Meta) -> bool { (m.mode & 61440) == 16384 }
+pub fn Meta.is_link(m: Meta) -> bool { (m.mode & 61440) == 40960 }
+pub fn Meta.is_file(m: Meta) -> bool { (m.mode & 61440) == 32768 }
+/// overlayfs marks a deleted name with a character device 0:0.
+pub fn Meta.is_whiteout(m: Meta) -> bool { (m.mode & 61440) == 8192 && m.rdev == 0 }
+
+pub fn lstat(path: str) -> Option<Meta> needs { Kernel } {
+    let st: Vec<u64> = Vec.filled(18, 0)
+    let r = try Kernel.lstat(z(path), mut st.items.slice_mut(0, 18))
+    if r.is_err() { return .None }
+    .Some(Meta {
+        mode: (st[3] & 0xffff_ffff).to_u32(), uid: (st[3] >> 32).to_u32(), gid: (st[4] & 0xffff_ffff).to_u32(),
+        ino: st[1], nlink: st[2], rdev: st[5], size: st[6], mtime: st[11].to_i64(), mtime_ns: st[12].to_u32(),
+    })
+}
+
+pub fn read_link(path: str) -> str needs { Kernel } fails { Oops } {
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    let n = Kernel.readlink(z(path), mut buf.items.slice_mut(0, 4096)) catch { e => fail sys_oops("readlink $path", e) }
+    buf.truncate(n.to_u64())
+    std.text.from_utf8(buf) catch { _ => fail Oops { msg: "$path: link target is not UTF-8" } }
+}

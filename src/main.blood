@@ -1,0 +1,319 @@
+/// The `bloody` command.
+namespace bloody
+
+const USAGE: str = """
+Bloody Container, a container engine written in Blood
+
+  bloody pull NAME                          get an image from a registry
+  bloody load FILE.tar | save -o FILE NAME  read or write a docker save archive
+  bloody build [-t NAME] [-f FILE] DIR      build an image from a Dockerfile
+  bloody images | rmi NAME...               list or remove images
+  bloody run [OPTIONS] IMAGE [CMD...]       create and start a container
+  bloody create [OPTIONS] IMAGE [CMD...]    create one without starting it
+  bloody start | stop | restart | rm [-f] NAME...
+  bloody kill [-s SIGNAL] NAME...
+  bloody ps [-a] | logs [-f] NAME | inspect NAME | stats
+  bloody exec [-u USER] [-w DIR] [-e K=V] NAME CMD...
+  bloody wait NAME...
+  bloody daemon [-H SOCKET]                 serve the Docker API
+
+Options for run and create:
+  -d  --rm  -i  -t  --name N  -e K=V  -v /HOST:/IN[:ro]  -p HOST:IN[/udp]  -w DIR  -u USER
+  -m 512m  --cpus 1.5  --pids-limit N  --net bridge|none|host  --hostname H  --entrypoint CMD
+  --read-only  --privileged  --cap-add C  --cap-drop C  --security-opt no-new-privileges
+  -l K=V
+"""
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, Kernel, std.sys.ProcSys, http.DnsLookup, tls.Unaudited, http.tls.Live } {
+        try { command(std.os.args())?.to_u8() } catch {
+            Oops { msg, code } => { std.sys.Stdio.eprintln("bloody: $msg"); code }
+        }
+    }
+}
+
+fn say(line: str) needs { std.sys.Host } fails { Oops } {
+    std.sys.Stdio.write_out("$line\n") catch { e => fail io_oops(e) }
+}
+
+/// Walks the words of a command line.
+struct Args { words: Vec<str>, at: u64 }
+
+fn Args.new(words: Vec<str>) -> Args { Args { words: words.clone(), at: 1 } }
+
+/// The next option, with `--name=x` split in two; `None` at the first word that is not one.
+fn Args.option(mut a: Args) -> Option<str> {
+    if a.at >= a.words.len() { return .None }
+    let w = a.words[a.at].clone()
+    if w == "--" { a.at += 1; return .None }
+    if !w.starts_with("-") || w == "-" { return .None }
+    if w.starts_with("--") {
+        let cut = w.find("=") ?? w.len()
+        if cut < w.len() {
+            a.words[a.at] = w[cut + 1..w.len()].clone()
+            return .Some(w[0..cut].clone())
+        }
+    } else if w.len() > 2 {
+        // -it is -i -t, and -p80:80 is -p 80:80.
+        let first = w[0..2].clone()
+        let takes_value = "evpwumlfsoHc".contains(w[1..2])
+        a.words[a.at] = if takes_value { w[2..w.len()].clone() } else { "-${w[2..w.len()].clone()}" }
+        return .Some(first)
+    }
+    a.at += 1
+    .Some(w)
+}
+
+fn Args.value(mut a: Args, name: str) -> str fails { Oops } {
+    if a.at >= a.words.len() { fail Oops { msg: "$name needs a value" } }
+    a.at += 1
+    a.words[a.at - 1].clone()
+}
+
+fn Args.rest(a: Args) -> Vec<str> { a.words.slice(a.at, a.words.len()) }
+
+fn Args.some(a: Args, what: str) -> Vec<str> fails { Oops } {
+    let r = a.rest()
+    if r.len() == 0 { fail Oops { msg: "which $what?" } }
+    r
+}
+
+fn unknown(opt: str) -> Oops { Oops { msg: "unknown option: $opt" } }
+
+fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Oops } {
+    if argv.len() == 0 { std.sys.Stdio.eprintln(USAGE); return 0 }
+    let a = Args.new(argv)
+    match argv[0] {
+        "help" | "-h" | "--help" => { say(USAGE)?; return 0 }
+        "version" | "--version" => { say("bloody 0.1.0")?; return 0 }
+        _ => {}
+    }
+    if (std.os.current_euid() ?? 1) != 0 { fail Oops { msg: "must run as root; rootless containers are not supported yet" } }
+    match argv[0] {
+        "run" => return cmd_run(mut a, true)?,
+        "create" => return cmd_run(mut a, false)?,
+        "exec" => return cmd_exec(mut a)?,
+        "pull" => for n in a.some("image")? { say(pull(n)?)? },
+        "load" => {
+            while a.option() is .Some(o) { if o != "-i" && o != "--input" { fail unknown(o) } }
+            for f in a.some("archive")? { for n in load_archive(f)? { say("Loaded image: $n")? } }
+        }
+        "save" => {
+            let to = ""
+            while a.option() is .Some(o) { match o { "-o" | "--output" => { to = a.value(o)? }, _ => fail unknown(o) } }
+            if to.is_empty() { fail Oops { msg: "save needs -o FILE" } }
+            save_archive(a.some("image")?, to)?
+        }
+        "build" => {
+            let tag = ""
+            let file = ""
+            let args: Vec<str> = []
+            let fresh = false
+            while a.option() is .Some(o) {
+                match o {
+                    "-t" | "--tag" => { tag = a.value(o)? }
+                    "-f" | "--file" => { file = a.value(o)? }
+                    "--build-arg" => args.push(a.value(o)?),
+                    "--no-cache" => { fresh = true }
+                    _ => fail unknown(o),
+                }
+            }
+            let dir = a.some("directory")?[0].clone()
+            let id = build(dir, if file.is_empty() { "$dir/Dockerfile" } else { file }, args, fresh)?
+            if !tag.is_empty() { set_tag(tag, id)? }
+            say("sha256:$id")?
+        }
+        "images" => cmd_images()?,
+        "rmi" => for n in a.some("image")? { for l in remove_image(n)? { say(l)? } },
+        "ps" => {
+            let all = false
+            while a.option() is .Some(o) { match o { "-a" | "--all" => { all = true }, _ => fail unknown(o) } }
+            cmd_ps(all)?
+        }
+        "start" => for n in a.some("container")? { start_detached(find_container(n)?.spec.id)?; say(n)? },
+        "stop" | "restart" => {
+            let secs: u64 = 10
+            while a.option() is .Some(o) { match o { "-t" | "--time" | "--timeout" => { secs = std.num.parse_u64(a.value(o)?) ?? 10 }, _ => fail unknown(o) } }
+            for n in a.some("container")? {
+                let id = stop_container(n, secs)?
+                if argv[0] == "restart" { start_detached(id)? }
+                say(n)?
+            }
+        }
+        "kill" => {
+            let sig = SIGKILL
+            while a.option() is .Some(o) { match o { "-s" | "--signal" => { sig = parse_signal(a.value(o)?)? }, _ => fail unknown(o) } }
+            for n in a.some("container")? { signal_container(find_container(n)?, sig)?; say(n)? }
+        }
+        "rm" => {
+            let force = false
+            while a.option() is .Some(o) { match o { "-f" | "--force" => { force = true }, _ => fail unknown(o) } }
+            for n in a.some("container")? { let _ = remove_container(n, force)?; say(n)? }
+        }
+        "logs" => {
+            let follow = false
+            while a.option() is .Some(o) { match o { "-f" | "--follow" => { follow = true }, _ => fail unknown(o) } }
+            read_logs(find_container(a.some("container")?[0])?.spec.id, follow, false, { l =>
+                let _ = try write_all(if l.stream == "stderr" { 2 } else { 1 }, std.bytes.of_str(l.log))
+            })?
+        }
+        "wait" => for n in a.some("container")? { say("${wait_exit(find_container(n)?.spec.id, 0)? ?? 0}")? },
+        "inspect" => for n in a.some("container")? {
+            let r = try find_container(n)
+            if r is .Ok(c) { say(pretty(container_json(c)))? } else { say(pretty(image_json(need_image(n)?)?))? }
+        },
+        "stats" => {
+            say("${pad("NAME", 24)}${pad("MEMORY", 14)}LIMIT")?
+            for c in all_containers()? {
+                if c.state.status != "running" { continue }
+                let max = c.spec.limits.memory
+                say("${pad(c.spec.name, 24)}${pad(human(memory_used(c.spec.id)), 14)}${if max == 0 { "none" } else { human(max) }}")?
+            }
+        }
+        "daemon" => {
+            let at = "/run/bloody.sock"
+            while a.option() is .Some(o) { match o { "-H" | "--host" => { at = a.value(o)? }, _ => fail unknown(o) } }
+            serve(if at.starts_with("unix://") { at[7..at.len()].clone() } else { at })?
+        }
+        _ => fail Oops { msg: "unknown command: ${argv[0]} (try bloody help)" },
+    }
+    0
+}
+
+pub fn pretty(json: str) -> str { std.json.format_pretty(json) ?? json.clone() }
+
+fn cmd_run(mut a: Args, start: bool) -> i32 needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Oops } {
+    let r = Request { image: "" }
+    let detach = false
+    while a.option() is .Some(o) {
+        match o {
+            "-d" | "--detach" => { detach = true }
+            "--rm" => { r.auto_remove = true }
+            "-i" | "-t" | "--interactive" | "--tty" => { r.interactive = true }
+            "--name" => { r.name = a.value(o)? }
+            "-e" | "--env" => r.env.push(a.value(o)?),
+            "-v" | "--volume" => r.binds.push(parse_bind(a.value(o)?)?),
+            "-p" | "--publish" => r.ports.push(parse_port(a.value(o)?)?),
+            "-w" | "--workdir" => { r.cwd = a.value(o)? }
+            "-u" | "--user" => { r.user = a.value(o)? }
+            "-m" | "--memory" => { r.limits.memory = parse_size(a.value(o)?)? }
+            "--cpus" => { r.limits.milli_cpus = parse_cpus(a.value(o)?)? }
+            "--pids-limit" => {
+                let v = a.value(o)?
+                r.limits.pids = std.num.parse_u64(v) ?? 0
+                if r.limits.pids == 0 { fail Oops { msg: "bad process limit: $v" } }
+            }
+            "--net" | "--network" => { r.net = a.value(o)? }
+            "-h" | "--hostname" => { r.hostname = a.value(o)? }
+            "--entrypoint" => { let v = a.value(o)?; r.entrypoint = .Some(if v.is_empty() { [] } else { [v] }) }
+            "--read-only" => { r.read_only = true }
+            "--privileged" => { r.privileged = true }
+            "--cap-add" => r.cap_add.push(a.value(o)?),
+            "--cap-drop" => r.cap_drop.push(a.value(o)?),
+            "--security-opt" => {
+                let v = a.value(o)?
+                if !v.starts_with("no-new-privileges") { fail Oops { msg: "unsupported security option: $v" } }
+                r.no_new_privs = true
+            }
+            "-l" | "--label" => {
+                let v = a.value(o)?
+                let cut = v.find("=") ?? v.len()
+                r.labels.insert(v[0..cut].clone(), if cut < v.len() { v[cut + 1..v.len()].clone() } else { "" })
+            }
+            _ => fail unknown(o),
+        }
+    }
+    let words = a.some("image")?
+    r.image = words[0].clone()
+    r.argv = words.slice(1, words.len())
+    if detach { r.interactive = false }
+    if find_image(r.image)?.is_none() { std.sys.Stdio.eprintln("${full_name(r.image)} is not here; pulling it"); let _ = pull(r.image)? }
+    let id = create(r)?
+    if !start { say(id)?; return 0 }
+    if detach {
+        let went = try start_detached(id)
+        if went is .Err(e) { if r.auto_remove { remove_tree(home_of(id)) }; fail Oops { msg: e.msg.clone() } }
+        say(id)?
+        return 0
+    }
+    start_here(id)?
+}
+
+fn cmd_exec(mut a: Args) -> i32 needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
+    let user = ""
+    let cwd = ""
+    let tty = false
+    let env: Vec<str> = []
+    while a.option() is .Some(o) {
+        match o {
+            "-i" | "--interactive" => {}
+            "-t" | "--tty" => { tty = true }
+            "-u" | "--user" => { user = a.value(o)? }
+            "-w" | "--workdir" => { cwd = a.value(o)? }
+            "-e" | "--env" => env.push(a.value(o)?),
+            _ => fail unknown(o),
+        }
+    }
+    let words = a.some("container")?
+    if words.len() < 2 { fail Oops { msg: "exec needs a command" } }
+    exec_in(words[0], words.slice(1, words.len()), user, cwd, env, tty)?
+}
+
+pub fn human(n: u64) -> str {
+    if n >= 1_000_000_000 { "${n / 1_000_000_000}.${n / 100_000_000 % 10}GB" }
+    else if n >= 1_000_000 { "${n / 1_000_000}.${n / 100_000 % 10}MB" }
+    else if n >= 1000 { "${n / 1000}.${n / 100 % 10}kB" }
+    else { "${n}B" }
+}
+
+fn pad(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width { out.push(" ") }
+    if s.len() >= width { out.push(" ") }
+    out
+}
+
+pub fn ago(ns: i64) -> str needs { std.sys.Host } {
+    let s = std.num.max((std.time.wall_ns() - ns) / 1_000_000_000, 0)
+    if s < 60 { "$s seconds" } else if s < 3600 { "${s / 60} minutes" } else if s < 86400 { "${s / 3600} hours" } else { "${s / 86400} days" }
+}
+
+pub fn status_text(c: Container) -> str needs { std.sys.Host } {
+    match c.state.status {
+        "running" => "Up ${ago(c.state.started)}",
+        "exited" => "Exited (${c.state.exit_code}) ${ago(c.state.finished)} ago",
+        _ => "Created",
+    }
+}
+
+fn cmd_images() needs { Kernel, std.sys.Host } fails { Oops } {
+    say("${pad("NAME", 36)}${pad("IMAGE ID", 14)}${pad("LAYERS", 8)}SIZE")?
+    let tags = load_tags()?
+    for id in image_ids()? {
+        let img = image_by_id(id)?
+        let names = names_of(id, tags)
+        if names.len() == 0 { names.push("<none>") }
+        for n in names { say("${pad(n, 36)}${pad(id[0..12].clone(), 14)}${pad("${img.config.rootfs.diff_ids.len()}", 8)}${human(image_size(img))}")? }
+    }
+}
+
+fn cmd_ps(all: bool) needs { Kernel, std.sys.Host } fails { Oops } {
+    say("${pad("CONTAINER ID", 14)}${pad("IMAGE", 20)}${pad("COMMAND", 24)}${pad("STATUS", 28)}${pad("PORTS", 18)}NAME")?
+    for c in all_containers()? {
+        if !all && c.state.status != "running" { continue }
+        let cmd = std.text.join(c.spec.argv, " ").replace("\n", " ")
+        if cmd.len() > 22 { cmd = "${cmd[0..cmd.floor_char_boundary(19)].clone()}..." }
+        let ports: Vec<str> = []
+        for p in c.spec.ports { ports.push("${p.host}->${p.inside}/${p.proto}") }
+        say("${pad(c.spec.id[0..12].clone(), 14)}${pad(c.spec.image, 20)}${pad(cmd, 24)}${pad(status_text(c), 28)}${pad(std.text.join(ports, ", "), 18)}${c.spec.name}")?
+    }
+}
+
+test "options" {
+    let a = Args.new(["run", "-it", "--name=x", "-p8:9", "-e", "A=b", "img", "-c", "ls"])
+    assert a.option() == .Some("-i") && a.option() == .Some("-t")
+    assert a.option() == .Some("--name") && a.value("--name")? == "x"
+    assert a.option() == .Some("-p") && a.value("-p")? == "8:9"
+    assert a.option() == .Some("-e") && a.value("-e")? == "A=b"
+    assert a.option() == .None && a.rest() == ["img", "-c", "ls"]
+}

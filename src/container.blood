@@ -1,0 +1,349 @@
+/// Containers as records on disk: what to run (`Spec`) and how it is going (`State`).
+namespace bloody
+
+@derive(std.Json, Eq, Show)
+pub struct Bind { pub from: str, pub to: str, pub read_only: bool = false }
+
+@derive(std.Json)
+pub struct Spec {
+    pub id: str
+    pub name: str
+    pub image: str
+    pub image_id: str
+    /// Lowest first.
+    pub layers: Vec<str>
+    pub argv: Vec<str>
+    pub env: Vec<str> = []
+    pub cwd: str = "/"
+    pub user: str = ""
+    pub hostname: str = ""
+    pub limits: Limits = Limits {}
+    /// "bridge", "none" or "host".
+    pub net: str = "bridge"
+    pub ports: Vec<Port> = []
+    pub binds: Vec<Bind> = []
+    pub read_only: bool = false
+    pub privileged: bool = false
+    pub no_new_privs: bool = false
+    pub auto_remove: bool = false
+    /// The process gets the caller's own terminal or stdin, not a pipe to the log.
+    pub interactive: bool = false
+    pub caps: u64 = 0xa804_25fb
+    pub stop_signal: i32 = 15
+    pub labels: Map<str, str> = Map.new()
+    pub created: i64 = 0
+}
+
+@derive(std.Json)
+pub struct State {
+    /// "created", "running" or "exited".
+    pub status: str = "created"
+    pub pid: i32 = 0
+    pub shim: i32 = 0
+    /// When the shim started, in the kernel's ticks: tells it from a later process with its PID.
+    pub shim_born: u64 = 0
+    pub exit_code: i32 = 0
+    pub oom_killed: bool = false
+    pub ip: str = ""
+    pub started: i64 = 0
+    pub finished: i64 = 0
+}
+
+pub struct Container { pub spec: Spec, pub state: State }
+
+pub fn home_of(id: str) -> str needs { std.sys.Host } { "${root()}/containers/$id" }
+
+pub fn save_state(id: str, s: State) needs { std.sys.Host } fails { Oops } {
+    write_file("${home_of(id)}/state.json", std.json.encode(s))?
+}
+
+/// The start time of a live process, or 0 if there is none. A zombie is not alive.
+pub fn born(pid: i32) -> u64 needs { std.sys.Host } {
+    let text = read_file("/proc/$pid/stat") ?? return 0
+    // The second field is the program's name in parentheses and may hold anything.
+    let i = text.len()
+    while i > 0 && text.byte(i - 1) != ')' { i -= 1 }
+    let f = text[i..text.len()].trim().clone().split(" ")
+    if f.len() < 20 || f[0] == "Z" || f[0] == "X" { return 0 }
+    std.num.parse_u64(f[19]) ?? 0
+}
+
+/// Reads a container. One marked running whose shim is gone (a crash, a reboot) is over.
+pub fn read_container(id: str) -> Container needs { Kernel, std.sys.Host } fails { Oops } {
+    let home = home_of(id)
+    let spec = from_json<Spec>(read_file("$home/spec.json")?, "$home/spec.json")?
+    let state = from_json<State>(read_file("$home/state.json")?, "$home/state.json")?
+    if state.status == "running" && born(state.shim) != state.shim_born {
+        // The shim writes its last state just before it goes, so look once more.
+        let again = from_json<State>(read_file("$home/state.json")?, "state")?
+        if again.status == "running" { again.status = "exited"; again.exit_code = 137; again.pid = 0 }
+        state = again
+    }
+    Container { spec, state }
+}
+
+pub fn all_containers() -> Vec<Container> needs { Kernel, std.sys.Host } fails { Oops } {
+    let out: Vec<Container> = []
+    for id in list_dir("${root()}/containers")? {
+        // Another process may be removing one right now.
+        if (try read_container(id)) is .Ok(c) { out.push(c.clone()) }
+    }
+    out.sort_by { a, b => b.spec.created.cmp(a.spec.created) }
+    out
+}
+
+pub fn find_container(name: str) -> Container needs { Kernel, std.sys.Host } fails { Oops } {
+    let hit: Vec<Container> = []
+    for c in all_containers()? {
+        if c.spec.id == name || c.spec.name == name { return c.clone() }
+        if !name.is_empty() && c.spec.id.starts_with(name) { hit.push(c.clone()) }
+    }
+    if hit.len() > 1 { fail Oops { msg: "$name matches more than one container" } }
+    if hit.len() == 0 { fail Oops { msg: "no such container: $name" } }
+    hit[0].clone()
+}
+
+/// What `run` and `create` take, before the image has its say.
+pub struct Request {
+    pub image: str
+    pub name: str = ""
+    pub argv: Vec<str> = []
+    pub entrypoint: Option<Vec<str>> = .None
+    pub env: Vec<str> = []
+    pub cwd: str = ""
+    pub user: str = ""
+    pub hostname: str = ""
+    pub limits: Limits = Limits {}
+    pub net: str = "bridge"
+    pub ports: Vec<Port> = []
+    pub binds: Vec<Bind> = []
+    pub read_only: bool = false
+    pub privileged: bool = false
+    pub no_new_privs: bool = false
+    pub auto_remove: bool = false
+    pub interactive: bool = false
+    pub cap_add: Vec<str> = []
+    pub cap_drop: Vec<str> = []
+    pub labels: Map<str, str> = Map.new()
+}
+
+/// Sets `KEY=value` in `env`, replacing an earlier value of KEY.
+pub fn set_env(mut env: Vec<str>, pair: str) {
+    let cut = pair.find("=") ?? pair.len()
+    let key = "${pair[0..cut].clone()}="
+    for i in 0..env.len() { if env[i].starts_with(key) { env[i] = pair.clone(); return } }
+    env.push(pair.clone())
+}
+
+pub fn env_value(env: Vec<str>, key: str) -> Option<str> {
+    for e in env { if e.starts_with("$key=") { return .Some(e[key.len() + 1..e.len()].clone()) } }
+    .None
+}
+
+fn valid_name(s: str) -> bool {
+    if s.is_empty() || s.len() > 128 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if !word && (i == 0 || !(c == '_' || c == '.' || c == '-')) { return false }
+    }
+    true
+}
+
+pub fn parse_bind(s: str) -> Bind fails { Oops } {
+    let p = s.split(":")
+    if p.len() < 2 || p.len() > 3 || !p[1].starts_with("/") || p[0].is_empty() { fail Oops { msg: "bad volume: $s (want /HOST:/CONTAINER[:ro])" } }
+    let ro = p.len() == 3 && p[2].split(",").contains("ro")
+    Bind { from: p[0].clone(), to: std.path.normalize(p[1]), read_only: ro }
+}
+
+/// Where a volume lives on this machine: a path, or a named volume that is made on first use.
+fn bind_source(from: str) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    if from.starts_with("/") {
+        if !exists(from) { mkdirs(from, 493)? }
+        return std.sys.Fs.resolve(from) catch { e => fail io_oops(e) }
+    }
+    if !valid_name(from) { fail Oops { msg: "bad volume name: $from" } }
+    let dir = "${root()}/volumes/$from"
+    mkdirs(dir, 493)?
+    std.sys.Fs.resolve(dir) catch { e => fail io_oops(e) }
+}
+
+fn signal_number(name: str) -> i32 {
+    let bare: str = if name.starts_with("SIG") { name[3..name.len()].clone() } else { name.clone() }
+    match bare {
+        "HUP" => 1, "INT" => 2, "QUIT" => 3, "KILL" => 9, "USR1" => 10, "USR2" => 12, "TERM" => 15,
+        "STOP" => 19, "CONT" => 18, "WINCH" => 28,
+        _ => (std.num.parse_u64(bare) ?? 0).to_i32(),
+    }
+}
+
+pub fn parse_signal(name: str) -> i32 fails { Oops } {
+    let n = signal_number(name)
+    if n < 1 || n > 64 { fail Oops { msg: "unknown signal: $name" } }
+    n
+}
+
+/// Records a new container and returns its ID.
+pub fn create(r: Request) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    let img = need_image(r.image)?
+    create_from(r, img)?
+}
+
+pub fn create_from(r: Request, img: Image) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    let c = img.config.config.clone() ?? RunConfig {}
+    let id = random_hex(32)?
+    // A new entrypoint also drops the image's command, as in Docker.
+    let argv: Vec<str> = r.entrypoint.clone() ?? (c.entrypoint.clone() ?? [])
+    let tail: Vec<str> = if r.argv.len() > 0 { r.argv.clone() } else if r.entrypoint.is_some() { [] } else { c.cmd.clone() ?? [] }
+    for a in tail { argv.push(a.clone()) }
+    if argv.len() == 0 { fail Oops { msg: "no command given, and the image has none" } }
+    let hostname: str = if r.hostname.is_empty() { id[0..12].clone() } else { r.hostname.clone() }
+    let env: Vec<str> = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOSTNAME=$hostname"]
+    for e in c.env.clone() ?? [] { set_env(mut env, e) }
+    for e in r.env { if e.contains("=") { set_env(mut env, e) } else if std.sys.Env.var(e) is .Some(v) { set_env(mut env, "$e=$v") } }
+    if r.net != "bridge" && r.net != "none" && r.net != "host" { fail Oops { msg: "unknown network: ${r.net} (want bridge, none or host)" } }
+    if r.ports.len() > 0 && r.net != "bridge" { fail Oops { msg: "ports can be published only on the bridge network" } }
+    let binds: Vec<Bind> = []
+    for b in r.binds { binds.push(Bind { from: bind_source(b.from)?, to: b.to.clone(), read_only: b.read_only }) }
+    let labels = c.labels.clone() ?? Map.new()
+    r.labels.for_each { k, v => labels.insert(k.clone(), v.clone()) }
+    let cwd: str = if !r.cwd.is_empty() { r.cwd.clone() } else { c.working_dir.clone() ?? "" }
+    let layers: Vec<str> = []
+    for d in img.config.rootfs.diff_ids { layers.push(bare_digest(d)) }
+    let spec = Spec {
+        id: id.clone(), name: r.name.clone(), image: r.image.clone(), image_id: img.id.clone(), layers,
+        argv, env, cwd: std.path.normalize("/$cwd"), user: if r.user.is_empty() { c.user.clone() ?? "" } else { r.user.clone() },
+        hostname, limits: r.limits.clone(), net: r.net.clone(), ports: r.ports.clone(), binds,
+        read_only: r.read_only, privileged: r.privileged, no_new_privs: r.no_new_privs,
+        auto_remove: r.auto_remove, interactive: r.interactive,
+        caps: cap_mask(r.privileged, r.cap_add, r.cap_drop)?,
+        stop_signal: if (c.stop_signal.clone() ?? "").is_empty() { SIGTERM } else { parse_signal(c.stop_signal.clone() ?? "")? },
+        labels, created: std.time.wall_ns(),
+    }
+    locked() {
+        if spec.name.is_empty() { spec.name = "bloody_${id[0..8]}" }
+        if !valid_name(spec.name) { fail Oops { msg: "bad container name: ${spec.name}" } }
+        for other in all_containers()? { if other.spec.name == spec.name { fail Oops { msg: "the name ${spec.name} is taken by container ${other.spec.id[0..12]}" } } }
+        let home = home_of(id)
+        for d in ["upper", "work", "merged"] { mkdirs("$home/$d", 493)? }
+        write_file("$home/hostname", "${spec.hostname}\n")?
+        write_file("$home/hosts", "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n")?
+        write_file("$home/resolv.conf", resolv_conf(read_file("/etc/resolv.conf") ?? "", spec.net))?
+        write_file("$home/log.json", "")?
+        write_file("$home/state.json", std.json.encode(State {}))?
+        write_file("$home/spec.json", std.json.encode(spec))?
+    }?
+    id
+}
+
+/// The host's resolvers, minus any on its loopback, which a bridged container cannot reach.
+fn resolv_conf(host: str, net: str) -> str {
+    if net == "host" { return host.clone() }
+    let out = ""
+    let any = false
+    for line in host.lines() {
+        if line.starts_with("nameserver") {
+            if line.contains(" 127.") || line.contains("::1") { continue }
+            any = true
+        }
+        out.push(line)
+        out.push("\n")
+    }
+    if !any { out.push("nameserver 8.8.8.8\nnameserver 8.8.4.4\n") }
+    out
+}
+
+pub fn remove_container(name: str, force: bool) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    let c = find_container(name)?
+    if c.state.status == "running" {
+        if !force { fail Oops { msg: "container ${c.spec.name} is running; stop it first or use -f" } }
+        signal_container(c, SIGKILL)?
+        let _ = wait_exit(c.spec.id, 10_000)?
+    }
+    drop_cgroup(c.spec.id)
+    std.sys.Fs.remove_tree(home_of(c.spec.id)) catch { e => if exists(home_of(c.spec.id)) { fail io_oops(e) } }
+    c.spec.id.clone()
+}
+
+pub fn signal_container(c: Container, sig: i32) needs { Kernel } fails { Oops } {
+    if c.state.status != "running" || c.state.pid <= 1 { fail Oops { msg: "container ${c.spec.name} is not running" } }
+    let _ = Kernel.kill(c.state.pid, sig) catch { e => fail sys_oops("signal ${c.spec.name}", e) }
+}
+
+/// Waits for a container to stop and returns its exit code, or `None` after `ms` milliseconds
+/// (0 waits for ever). A container that has been removed counts as stopped.
+pub fn wait_exit(id: str, ms: u64) -> Option<i32> needs { Kernel, std.sys.Host } fails { Oops } {
+    let waited: u64 = 0
+    let last: i32 = 0
+    while true {
+        if !exists("${home_of(id)}/state.json") { return .Some(last) }
+        let .Ok(c) = try read_container(id) else { continue }
+        last = c.state.exit_code
+        if c.state.status == "exited" { return .Some(last) }
+        if ms > 0 && waited >= ms { return .None }
+        std.time.sleep(std.time.millis(20))
+        waited += 20
+    }
+    .None
+}
+
+/// Asks nicely, then after `secs` seconds does not ask.
+pub fn stop_container(name: str, secs: u64) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    let c = find_container(name)?
+    if c.state.status != "running" { return c.spec.id.clone() }
+    signal_container(c, c.spec.stop_signal)?
+    if secs == 0 || wait_exit(c.spec.id, secs * 1000)?.is_none() {
+        let _ = try signal_container(c, SIGKILL)
+        let _ = wait_exit(c.spec.id, 10_000)?
+    }
+    c.spec.id.clone()
+}
+
+@derive(std.Json)
+pub struct LogLine { pub log: str, pub stream: str, pub time: str }
+
+/// Passes each logged line to `each`; with `follow`, goes on until the container stops.
+pub fn read_logs(id: str, follow: bool, only_new: bool, each: LogLine -> () from { each } fails E) needs { Kernel, std.sys.Host } fails { Oops, E } {
+    let fd = open_read("${home_of(id)}/log.json")?
+    defer shut(fd)
+    if only_new { let _ = try Kernel.lseek(fd, 0, 2) }
+    let held = std.bytes.Bytes.new()
+    let buf: Vec<u8> = Vec.filled(65536, 0)
+    let over = false
+    while true {
+        let n = read_some(fd, mut buf.items.slice_mut(0, buf.len()))?
+        for i in 0..n {
+            if buf[i] != '\n' { held.push_byte(buf[i]); continue }
+            let line = std.json.decode_bytes<LogLine>(held.view_of()) catch { e => fail Oops { msg: "log: ${e.format()}" } }
+            held.clear()
+            each(line)?
+        }
+        if n == 0 {
+            if over || !follow { break }
+            // Read once more after seeing it stop: the last lines may have come in between.
+            let c = try read_container(id)
+            if c is .Ok(v) { over = v.state.status == "exited" } else { over = true }
+            if !over { std.time.sleep(std.time.millis(30)) }
+        }
+    }
+}
+
+test "a new value replaces the old one" {
+    let env: Vec<str> = ["PATH=/bin", "PATHS=x"]
+    set_env(mut env, "PATH=/usr/bin")
+    assert env == ["PATH=/usr/bin", "PATHS=x"]
+    assert env_value(env, "PATHS") == .Some("x")
+}
+
+test "volumes and names" {
+    assert parse_bind("/a:/b:ro")? == Bind { from: "/a", to: "/b", read_only: true }
+    assert parse_bind("data:/b/../c")? == Bind { from: "data", to: "/c" }
+    assert (try parse_bind("/a")).is_err() && (try parse_bind("/a:b")).is_err()
+    assert valid_name("web-1") && !valid_name("../x") && !valid_name("-x") && !valid_name("")
+}
+
+test "a loopback resolver is replaced" {
+    assert resolv_conf("nameserver 127.0.0.53\nsearch lan\n", "bridge") == "search lan\nnameserver 8.8.8.8\nnameserver 8.8.4.4\n"
+    assert resolv_conf("nameserver 1.1.1.1\n", "bridge") == "nameserver 1.1.1.1\n"
+}

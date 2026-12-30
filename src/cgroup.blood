@@ -1,0 +1,105 @@
+/// Resource limits through control groups, version 2 or the older version 1.
+namespace bloody
+
+const CG: str = "/sys/fs/cgroup"
+const V1: [str; 4] = ["memory", "cpu", "pids", "freezer"]
+
+@derive(std.Json, Eq, Show)
+pub struct Limits {
+    /// Bytes; 0 is no limit.
+    pub memory: u64 = 0
+    /// Thousandths of a CPU; 0 is no limit.
+    pub milli_cpus: u64 = 0
+    pub pids: u64 = 0
+}
+
+pub fn is_v2() -> bool needs { Kernel } { exists("$CG/cgroup.controllers") }
+
+fn put(path: str, v: str) needs { Kernel } fails { Oops } {
+    let fd = Kernel.open(z(path), O_WRONLY | O_CLOEXEC, 0u32) catch { e => fail sys_oops("open $path", e) }
+    let r = try write_all(fd, std.bytes.of_str(v))
+    shut(fd)
+    if r is .Err(e) { fail Oops { msg: "$path = $v: ${e.msg}" } }
+}
+
+fn cg_dirs(id: str) -> Vec<str> needs { Kernel } {
+    if is_v2() { return ["$CG/bloody/$id"] }
+    let out: Vec<str> = []
+    for c in V1 { if exists("$CG/$c") { out.push("$CG/$c/bloody/$id") } }
+    out
+}
+
+/// Makes the container's group and sets its limits. A limit that cannot be set is an error:
+/// running without it would be a surprise.
+pub fn make_cgroup(id: str, l: Limits) needs { Kernel } fails { Oops } {
+    if is_v2() {
+        mkdirs("$CG/bloody", 493)?
+        for c in ["memory", "cpu", "pids"] {
+            let _ = try put("$CG/cgroup.subtree_control", "+$c")
+            let _ = try put("$CG/bloody/cgroup.subtree_control", "+$c")
+        }
+    }
+    let dirs = cg_dirs(id)
+    for d in dirs { mkdirs(d, 493)? }
+    if is_v2() {
+        let d = dirs[0]
+        if l.memory > 0 { put("$d/memory.max", "${l.memory}")?; let _ = try put("$d/memory.swap.max", "0") }
+        if l.milli_cpus > 0 { put("$d/cpu.max", "${l.milli_cpus * 100} 100000")? }
+        if l.pids > 0 { put("$d/pids.max", "${l.pids}")? }
+    } else {
+        if l.memory > 0 {
+            put("$CG/memory/bloody/$id/memory.limit_in_bytes", "${l.memory}")?
+            let _ = try put("$CG/memory/bloody/$id/memory.memsw.limit_in_bytes", "${l.memory}")
+        }
+        if l.milli_cpus > 0 {
+            put("$CG/cpu/bloody/$id/cpu.cfs_period_us", "100000")?
+            put("$CG/cpu/bloody/$id/cpu.cfs_quota_us", "${l.milli_cpus * 100}")?
+        }
+        if l.pids > 0 { put("$CG/pids/bloody/$id/pids.max", "${l.pids}")? }
+    }
+}
+
+pub fn join_cgroup(id: str, pid: i32) needs { Kernel } fails { Oops } {
+    for d in cg_dirs(id) { put("$d/cgroup.procs", "$pid")? }
+}
+
+/// Whether the kernel killed something in this group for running out of memory.
+pub fn was_oom_killed(id: str) -> bool needs { Kernel, std.sys.Host } {
+    let path: str = if is_v2() { "$CG/bloody/$id/memory.events" } else { "$CG/memory/bloody/$id/memory.oom_control" }
+    let text = read_file(path) ?? ""
+    for line in text.lines() { if line.starts_with("oom_kill ") && line != "oom_kill 0" { return true } }
+    false
+}
+
+pub fn memory_used(id: str) -> u64 needs { Kernel, std.sys.Host } {
+    let path: str = if is_v2() { "$CG/bloody/$id/memory.current" } else { "$CG/memory/bloody/$id/memory.usage_in_bytes" }
+    let text = read_file(path) ?? "0"
+    std.num.parse_u64(text.trim()) ?? 0
+}
+
+pub fn drop_cgroup(id: str) needs { Kernel } { for d in cg_dirs(id) { let _ = try Kernel.rmdir(z(d)) } }
+
+/// "512m" is 536870912.
+pub fn parse_size(s: str) -> u64 fails { Oops } {
+    let bad = Oops { msg: "bad size: $s (want a number with b, k, m or g)" }
+    if s.is_empty() { fail bad }
+    let low = std.text.ascii_lower_str(s)
+    let unit: u64 = match low.byte(low.len() - 1) { 'k' => 1024, 'm' => 1 << 20, 'g' => 1 << 30, _ => 1 }
+    let digits: str = if unit > 1 || low.ends_with("b") { low[0..low.len() - 1].clone() } else { low.clone() }
+    let n = std.num.parse_u64(digits) ?? 0
+    if n == 0 || n > (1u64 << 50) / unit { fail bad }
+    n * unit
+}
+
+/// "1.5" is 1500.
+pub fn parse_cpus(s: str) -> u64 fails { Oops } {
+    let f = std.num.parse_f64(s) ?? 0.0
+    if !(f >= 0.01 && f <= 4096.0) { fail Oops { msg: "bad CPU count: $s" } }
+    (f * 1000.0 + 0.5).to_u64()
+}
+
+test "sizes and CPUs" {
+    assert parse_size("512m")? == 536870912 && parse_size("1G")? == 1 << 30 && parse_size("100")? == 100
+    assert (try parse_size("m")).is_err() && (try parse_size("-1")).is_err()
+    assert parse_cpus("1.5")? == 1500 && (try parse_cpus("0")).is_err()
+}

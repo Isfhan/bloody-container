@@ -1,0 +1,342 @@
+/// Everything Bloody Container keeps on disk:
+///
+///     layers/<sha256>/layer.tar   the layer exactly as it was hashed
+///     layers/<sha256>/fs/         the same layer unpacked, ready to be an overlayfs lower directory
+///     images/<sha256>/config.json the image config, byte for byte; its hash is the image ID
+///     tags.json                   "name:tag" to image ID
+///     containers/<id>/            spec.json, state.json, log.json, upper/, work/, merged/
+namespace bloody
+
+pub fn root() -> str needs { std.sys.Host } { std.sys.Env.var("BLOODY_ROOT") ?? "/var/lib/bloody" }
+
+pub fn open_read(path: str) -> i32 needs { Kernel } fails { Oops } {
+    Kernel.open(z(path), O_CLOEXEC, 0u32) catch { e => fail sys_oops("open $path", e) }
+}
+
+pub fn open_write(path: str) -> i32 needs { Kernel } fails { Oops } {
+    Kernel.open(z(path), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 420u32) catch { e => fail sys_oops("create $path", e) }
+}
+
+pub fn read_file(path: str) -> str needs { std.sys.Host } fails { Oops } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { path, kind } => fail Oops { msg: "$path: $kind" },
+        std.Malformed { .. } => fail Oops { msg: "$path is not UTF-8" },
+    }
+}
+
+/// Replaces `path` in one step, so a reader sees the old text or the new, never half.
+pub fn write_file(path: str, text: str) needs { std.sys.Host } fails { Oops } {
+    std.sys.Fs.write_atomic(path, text) catch { e => fail io_oops(e) }
+}
+
+/// Decodes JSON text, naming `what` if it is not as expected.
+pub fn from_json<T: std.Json>(text: str, what: str) -> T fails { Oops } {
+    std.json.decode<T>(text) catch { e => fail Oops { msg: "$what: ${e.format()}" } }
+}
+
+pub fn exists(path: str) -> bool needs { Kernel } { lstat(path).is_some() }
+
+pub fn random_hex(bytes: u64) -> str needs { std.sys.Host } fails { Oops } {
+    std.enc.hex_str(std.sys.Random.bytes(bytes) catch { e => fail sys_oops("random", e) })
+}
+
+pub fn temp_dir() -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    let dir = "${root()}/tmp/${random_hex(8)?}"
+    mkdirs(dir, 448)?
+    dir
+}
+
+pub fn remove_tree(path: str) needs { std.sys.Host } { std.sys.Fs.remove_tree(path) ?? () }
+
+/// Runs `body` while no other Bloody Container process is inside `locked`.
+pub fn locked<R>(body: () -> R from { body } fails E) -> R needs { Kernel, std.sys.Host } fails { Oops, E } {
+    mkdirs(root(), 448)?
+    let fd = std.sys.Fs.open("${root()}/lock", .ReadWriteCreate) catch { e => fail io_oops(e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd, .Exclusive) catch { e => fail io_oops(e) }
+    body()?
+}
+
+/// SHA-256 of a file, in hex.
+pub fn hash_file(path: str) -> str needs { Kernel } fails { Oops } {
+    let fd = open_read(path)?
+    let h = std.crypto.Sha256.new()
+    let buf: Vec<u8> = Vec.filled(1 << 18, 0)
+    while true {
+        let n = read_some(fd, mut buf.items.slice_mut(0, buf.len()))?
+        if n == 0 { break }
+        h.update(buf.view_of()[0..n])
+    }
+    shut(fd)
+    std.enc.hex_str(h.finish())
+}
+
+pub fn sha256_hex(bytes: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(bytes)) }
+
+fn is_gzip(path: str) -> bool needs { Kernel } fails { Oops } {
+    let fd = open_read(path)?
+    let b: Vec<u8> = Vec.filled(4, 0)
+    let n = read_some(fd, mut b.items.slice_mut(0, 4))?
+    shut(fd)
+    if n == 4 && b[0] == 0x28 && b[1] == 0xb5 && b[2] == 0x2f && b[3] == 0xfd {
+        fail Oops { msg: "zstd-compressed layers are not supported yet" }
+    }
+    n >= 2 && b[0] == 0x1f && b[1] == 0x8b
+}
+
+fn gunzip(from: str, to: str) needs { Kernel } fails { Oops } {
+    let src = open_read(from)?
+    let dst = open_write(to)?
+    let dec = std.compress.gzip.Decoder.new()
+    let buf: Vec<u8> = Vec.filled(1 << 17, 0)
+    let out: Vec<u8> = []
+    while true {
+        let n = read_some(src, mut buf.items.slice_mut(0, buf.len()))?
+        if n == 0 { break }
+        let at: u64 = 0
+        while at < n {
+            let (used, made) = dec.push_bounded(buf.view_of()[at..n], 1 << 20, mut out) catch { e => fail Oops { msg: "layer is not valid gzip: $e" } }
+            write_all(dst, out.view_of())?
+            out.clear()
+            at += used
+            if used == 0 && made == 0 { break }
+        }
+    }
+    let _ = dec.finish(mut out) catch { e => fail Oops { msg: "layer is not valid gzip: $e" } }
+    write_all(dst, out.view_of())?
+    shut(src)
+    shut(dst)
+}
+
+/// Adds the layer in the file `blob` (tar or tar.gz) to the store and returns its diff ID: the
+/// SHA-256 of the uncompressed tar. Takes the file away.
+pub fn add_layer(blob: str) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    let tmp = temp_dir()?
+    defer remove_tree(tmp)
+    let plain: str = if is_gzip(blob)? { "$tmp/layer.tar" } else { blob.clone() }
+    if plain != blob { gunzip(blob, plain)? }
+    let id = hash_file(plain)?
+    let home = "${root()}/layers/$id"
+    if exists(home) { return id }
+    mkdirs("$tmp/new/fs", 493)?
+    unpack(plain, "$tmp/new/fs", true)?
+    if plain == blob {
+        std.sys.Fs.copy_file(plain, "$tmp/new/layer.tar") catch { e => fail io_oops(e) }
+    } else {
+        std.sys.Fs.rename(plain, "$tmp/new/layer.tar") catch { e => fail io_oops(e) }
+    }
+    mkdirs("${root()}/layers", 448)?
+    // A racing process may have added the same layer first; its copy is as good.
+    std.sys.Fs.rename("$tmp/new", home) catch { e => if !exists(home) { fail io_oops(e) } }
+    id
+}
+
+/// Unpacks the tar file `path` into `dir` from a child that has made `dir` its root, so that no
+/// name or link in the archive can reach outside it. With `layer`, `.wh.` entries become
+/// overlayfs whiteouts.
+pub fn unpack(path: str, dir: str, layer: bool) needs { Kernel } fails { Oops } {
+    let fd = open_read(path)?
+    let r = try in_child() { try unpack_here(fd, dir, layer) }
+    shut(fd)
+    let _ = r?
+}
+
+struct DirTime { path: str, mtime: i64, ns: u32 }
+
+fn clean_name(name: str) -> str fails { Oops } {
+    let out = "/"
+    for part in name.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." { fail Oops { msg: "archive entry leaves its root: $name" } }
+        if out.len() > 1 { out.push("/") }
+        out.push(part)
+    }
+    out
+}
+
+fn split_name(path: str) -> (str, str) {
+    let i = path.len()
+    while i > 0 && path.byte(i - 1) != '/' { i -= 1 }
+    let dir: str = if i <= 1 { "/" } else { path[0..i - 1].clone() }
+    (dir, path[i..path.len()].clone())
+}
+
+fn clear_place(path: str) needs { Kernel } {
+    let .Some(m) = lstat(path) else { return }
+    if m.is_dir() { let _ = try Kernel.rmdir(z(path)) } else { let _ = try Kernel.unlink(z(path)) }
+}
+
+fn set_owner(path: str, h: tar.Header) needs { Kernel } fails { Oops } {
+    let _ = Kernel.lchown(z(path), h.uid.to_u32(), h.gid.to_u32()) catch { e => fail sys_oops("chown $path", e) }
+    if h.kind is .Symlink { return }
+    // After chown, which clears the setuid and setgid bits.
+    let _ = Kernel.chmod(z(path), h.mode & 4095) catch { e => fail sys_oops("chmod $path", e) }
+}
+
+fn set_time(path: str, sec: i64, ns: u32) needs { Kernel } {
+    let t: [i64; 4] = [sec, ns.to_i64(), sec, ns.to_i64()]
+    let _ = try Kernel.utimensat(-100, z(path), t, 256)
+}
+
+fn unpack_here(fd: i32, dir: str, layer: bool) -> str needs { Kernel } fails { Oops } {
+    let _ = Kernel.chroot(z(dir)) catch { e => fail sys_oops("chroot $dir", e) }
+    let _ = Kernel.chdir(z("/")) catch { e => fail sys_oops("chdir", e) }
+    let _ = Kernel.umask(0)
+    let r = tar.Reader.with_options(tar.Options { validate_paths: false, skip_root_entry: false, max_pax_records: 4096, max_pax_bytes: 1 << 20 })
+    let buf: Vec<u8> = Vec.filled(1 << 18, 0)
+    let times: Vec<DirTime> = []
+    let out: i32 = -1
+    let now_path = ""
+    let now_mtime: i64 = 0
+    let now_ns: u32 = 0
+    while true {
+        let n = read_some(fd, mut buf.items.slice_mut(0, buf.len()))?
+        if n == 0 { break }
+        r.push(buf.view_of()[0..n])
+        while true {
+            let step = r.next() catch { e => fail Oops { msg: "bad archive: $e" } }
+            match move step {
+                .Entry(h) => {
+                    let path = clean_name(h.path)?
+                    let (parent, leaf) = split_name(path)
+                    mkdirs(parent, 493)?
+                    now_path = ""
+                    if layer && leaf == ".wh..wh..opq" {
+                        let _ = Kernel.setxattr(z(parent), z("trusted.overlay.opaque"), b"y", 0) catch { e => fail sys_oops("mark $parent opaque", e) }
+                    } else if layer && leaf.starts_with(".wh.") {
+                        let hidden = leaf[4..leaf.len()].clone()
+                        let gone = std.path.join(parent, hidden)
+                        clear_place(gone)
+                        let _ = Kernel.mknod(z(gone), 8192, 0) catch { e => fail sys_oops("whiteout $gone", e) }
+                    } else {
+                        match h.kind {
+                            .Directory => {
+                                let have = lstat(path)
+                                let ok = if have is .Some(m) { m.is_dir() } else { false }
+                                if !ok {
+                                    clear_place(path)
+                                    let _ = Kernel.mkdir(z(path), 493) catch { e => fail sys_oops("mkdir $path", e) }
+                                }
+                                set_owner(path, h)?
+                                times.push(DirTime { path: path.clone(), mtime: h.mtime, ns: h.mtime_nsec })
+                            }
+                            .Regular => {
+                                clear_place(path)
+                                out = Kernel.open(z(path), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 384u32) catch { e => fail sys_oops("create $path", e) }
+                                set_owner(path, h)?
+                                now_path = path.clone()
+                                now_mtime = h.mtime
+                                now_ns = h.mtime_nsec
+                            }
+                            .Symlink => {
+                                clear_place(path)
+                                let _ = Kernel.symlink(z(h.link), z(path)) catch { e => fail sys_oops("symlink $path", e) }
+                                set_owner(path, h)?
+                                set_time(path, h.mtime, h.mtime_nsec)
+                            }
+                            .Hardlink => {
+                                clear_place(path)
+                                let first = clean_name(h.link)?
+                                let _ = Kernel.link(z(first), z(path)) catch { e => fail sys_oops("link $path", e) }
+                            }
+                        }
+                    }
+                }
+                .Data { at, len } => { if out >= 0 { write_all(out, r.buffer()[at..at + len])? } }
+                .EntryEnd => {
+                    if out >= 0 { shut(out); out = -1; set_time(now_path, now_mtime, now_ns) }
+                }
+                .NeedMore | .End => break,
+            }
+        }
+    }
+    r.expect_end() catch { e => fail Oops { msg: "bad archive: $e" } }
+    // Last, because filling a directory changes its time.
+    for t in times { set_time(t.path, t.mtime, t.ns) }
+    ""
+}
+
+/// Writes the changes in the overlayfs upper directory `dir` to `to` as a layer tar.
+pub fn pack_layer(dir: str, to: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    let fd = open_write(to)?
+    let w = tar.Writer.with_options(tar.Options { validate_paths: false })
+    let out: Vec<u8> = []
+    let seen: Map<u64, str> = Map.new()
+    pack_dir(dir, "", fd, mut w, mut out, mut seen)?
+    w.finish(mut out) catch { e => fail Oops { msg: "tar: $e" } }
+    write_all(fd, out.view_of())?
+    shut(fd)
+}
+
+/// Names the runtime itself puts in a container's root as mount points.
+fn is_ours(rel: str, m: Meta) -> bool {
+    match rel {
+        "dev" | "proc" | "sys" | ".old" => m.is_dir(),
+        "etc/hosts" | "etc/hostname" | "etc/resolv.conf" => m.size == 0,
+        _ => false,
+    }
+}
+
+fn pack_dir(dir: str, rel: str, fd: i32, mut w: tar.Writer, mut out: Vec<u8>, mut seen: Map<u64, str>) needs { Kernel, std.sys.Host } fails { Oops } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(dir) catch { e => fail io_oops(e) } { names.push(e.name.clone()) }
+    names.sort()
+    for name in names {
+        let path = "$dir/$name"
+        let inner: str = if rel.is_empty() { name.clone() } else { "$rel/$name" }
+        let .Some(m) = lstat(path) else { fail Oops { msg: "$path vanished" } }
+        if is_ours(inner, m) { continue }
+        let h = tar.Header { path: inner.clone(), mode: m.mode & 4095, uid: m.uid.to_u64(), gid: m.gid.to_u64(), mtime: m.mtime, mtime_nsec: m.mtime_ns }
+        if m.is_whiteout() {
+            let gone: str = if rel.is_empty() { ".wh.$name" } else { "$rel/.wh.$name" }
+            put_entry(mut w, tar.Header.file(gone, 0), mut out)?
+        } else if m.is_dir() {
+            h.kind = .Directory
+            put_entry(mut w, h, mut out)?
+            let flag: Vec<u8> = Vec.filled(1, 0)
+            let n = Kernel.lgetxattr(z(path), z("trusted.overlay.opaque"), mut flag.items.slice_mut(0, 1)) ?? 0i64
+            if n == 1 && flag[0] == 'y' { put_entry(mut w, tar.Header.file("$inner/.wh..wh..opq", 0), mut out)? }
+            pack_dir(path, inner, fd, mut w, mut out, mut seen)?
+        } else if m.is_link() {
+            h.kind = .Symlink
+            h.link = read_link(path)?
+            put_entry(mut w, h, mut out)?
+        } else if m.is_file() {
+            if m.nlink > 1 {
+                if seen.lookup(m.ino) is .Some(first) {
+                    h.kind = .Hardlink
+                    h.link = first.clone()
+                    put_entry(mut w, h, mut out)?
+                    continue
+                }
+                seen.insert(m.ino, inner.clone())
+            }
+            h.size = m.size
+            w.begin_entry(h, mut out) catch { e => fail Oops { msg: "tar $inner: $e" } }
+            let src = open_read(path)?
+            let buf: Vec<u8> = Vec.filled(1 << 17, 0)
+            while true {
+                let n = read_some(src, mut buf.items.slice_mut(0, buf.len()))?
+                if n == 0 { break }
+                w.write_data(buf.view_of()[0..n], mut out) catch { e => fail Oops { msg: "tar $inner: $e" } }
+                write_all(fd, out.view_of())?
+                out.clear()
+            }
+            shut(src)
+            w.end_entry(mut out) catch { e => fail Oops { msg: "tar $inner: $e" } }
+        }
+        // Sockets, fifos and devices are left out, as tar has no portable use for them here.
+        if out.len() > 1 << 16 { write_all(fd, out.view_of())?; out.clear() }
+    }
+}
+
+fn put_entry(mut w: tar.Writer, h: tar.Header, mut out: Vec<u8>) fails { Oops } {
+    w.write_entry(h, b"", mut out) catch { e => fail Oops { msg: "tar ${h.path}: $e" } }
+}
+
+test "archive names cannot climb out" {
+    assert clean_name("./a//b/./c")? == "/a/b/c"
+    assert clean_name("/")? == "/"
+    assert (try clean_name("a/../../etc/passwd")).is_err()
+    assert split_name("/a/b") == ("/a", "b") && split_name("/a") == ("/", "a")
+}

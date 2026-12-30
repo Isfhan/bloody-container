@@ -1,0 +1,190 @@
+/// What keeps a contained process contained once it has its namespaces: capabilities, the
+/// system-call filter and hidden kernel files. Defaults follow Docker's.
+namespace bloody
+
+/// Docker's 14 default capabilities as a bit mask (`CapEff: 00000000a80425fb`).
+pub const DEFAULT_CAPS: u64 = 0xa804_25fb
+
+const CAP_NAMES: [str; 41] = [
+    "CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID", "SETPCAP",
+    "LINUX_IMMUTABLE", "NET_BIND_SERVICE", "NET_BROADCAST", "NET_ADMIN", "NET_RAW", "IPC_LOCK", "IPC_OWNER",
+    "SYS_MODULE", "SYS_RAWIO", "SYS_CHROOT", "SYS_PTRACE", "SYS_PACCT", "SYS_ADMIN", "SYS_BOOT", "SYS_NICE",
+    "SYS_RESOURCE", "SYS_TIME", "SYS_TTY_CONFIG", "MKNOD", "LEASE", "AUDIT_WRITE", "AUDIT_CONTROL", "SETFCAP",
+    "MAC_OVERRIDE", "MAC_ADMIN", "SYSLOG", "WAKE_ALARM", "BLOCK_SUSPEND", "AUDIT_READ", "PERFMON", "BPF",
+    "CHECKPOINT_RESTORE",
+]
+
+pub fn cap_bit(name: str) -> u64 fails { Oops } {
+    let want = std.text.ascii_upper_str(name)
+    let bare: str = if want.starts_with("CAP_") { want[4..want.len()].clone() } else { want.clone() }
+    if bare == "ALL" { return (1u64 << 41) - 1 }
+    for i in 0..CAP_NAMES.len() { if CAP_NAMES[i] == bare { return 1u64 << i } }
+    fail Oops { msg: "unknown capability: $name" }
+}
+
+pub fn cap_mask(privileged: bool, add: Vec<str>, drop: Vec<str>) -> u64 fails { Oops } {
+    let mask: u64 = if privileged { cap_bit("ALL")? } else { DEFAULT_CAPS }
+    // `--cap-drop ALL --cap-add X` keeps X, as in Docker.
+    for c in drop { mask = mask & (cap_bit(c)? ^ std.u64.MAX) }
+    for c in add { mask = mask | cap_bit(c)? }
+    mask
+}
+
+/// Removes every capability outside `mask` from the bounding set, for good.
+pub fn bound_caps(mask: u64) needs { Kernel } {
+    for i in 0..CAP_NAMES.len() {
+        if (mask >> i) & 1 == 0 { let _ = try Kernel.prctl(24, i, 0u64, 0u64, 0u64) }
+    }
+}
+
+/// Sets the effective and permitted sets to `mask` and empties the inheritable set.
+pub fn set_caps(mask: u64) needs { Kernel } fails { Oops } {
+    let lo = (mask & 0xffff_ffff).to_u32()
+    let hi = (mask >> 32).to_u32()
+    let header: [u32; 2] = [0x2008_0522, 0]
+    let data: [u32; 6] = [lo, lo, 0, hi, hi, 0]
+    let _ = Kernel.capset(126, header, data) catch { e => fail sys_oops("set capabilities", e) }
+}
+
+/// Inclusive ranges of the x86-64 system calls Docker's default profile allows with the default
+/// capabilities, whatever their arguments (300 calls). Generated from moby/profiles default.json.
+const ALLOWED: [u32; 62] = [
+    0, 40, 42, 55, 57, 102, 104, 133, 137, 138, 140, 152, 154, 154, 157, 162, 186, 211, 213, 226, 228, 235,
+    240, 245, 247, 247, 251, 255, 257, 271, 273, 278, 280, 297, 299, 299, 301, 303, 305, 307, 309, 311,
+    314, 319, 322, 322, 324, 334, 424, 424, 434, 434, 436, 437, 439, 439, 441, 441, 444, 449, 451, 458,
+]
+
+const RET_ALLOW: u32 = 0x7fff_0000
+const RET_EPERM: u32 = 0x0005_0001
+const RET_ENOSYS: u32 = 0x0005_0026
+const RET_KILL: u32 = 0x8000_0000
+
+fn op(mut p: std.bytes.Bytes, code: u16, jt: u8, jf: u8, k: u32) {
+    p.push_u16_le(code); p.push_byte(jt); p.push_byte(jf); p.push_u32_le(k)
+}
+
+/// The filter as classic BPF: eight bytes an instruction.
+pub fn seccomp_program() -> std.bytes.Bytes {
+    let ld: u16 = 0x20
+    let jeq: u16 = 0x15
+    let jge: u16 = 0x35
+    let jgt: u16 = 0x25
+    let jset: u16 = 0x45
+    let ret: u16 = 0x06
+    let p = std.bytes.Bytes.new()
+    // Another architecture's numbers would mean other calls, so refuse it outright.
+    op(mut p, ld, 0, 0, 4)
+    op(mut p, jeq, 1, 0, 0xc000_003e)
+    op(mut p, ret, 0, 0, RET_KILL)
+    op(mut p, ld, 0, 0, 0)
+    // x32 calls carry bit 30.
+    op(mut p, jge, 0, 1, 0x4000_0000)
+    op(mut p, ret, 0, 0, RET_EPERM)
+    // clone3's flags sit in memory that a filter cannot read; ENOSYS makes libc use clone.
+    op(mut p, jeq, 0, 1, 435)
+    op(mut p, ret, 0, 0, RET_ENOSYS)
+    // clone, unless it asks for a new namespace.
+    op(mut p, jeq, 0, 4, 56)
+    op(mut p, ld, 0, 0, 16)
+    op(mut p, jset, 0, 1, 0x7e02_0000)
+    op(mut p, ret, 0, 0, RET_EPERM)
+    op(mut p, ret, 0, 0, RET_ALLOW)
+    // socket, except AF_ALG (38), AF_VSOCK (40) and families Docker leaves out.
+    op(mut p, jeq, 0, 5, 41)
+    op(mut p, ld, 0, 0, 16)
+    op(mut p, jeq, 2, 0, 38)
+    op(mut p, jeq, 1, 0, 40)
+    op(mut p, ret, 0, 0, RET_ALLOW)
+    op(mut p, ret, 0, 0, RET_EPERM)
+    // personality, for the five values that cannot weaken anything.
+    op(mut p, jeq, 0, 8, 135)
+    op(mut p, ld, 0, 0, 16)
+    op(mut p, jeq, 5, 0, 0)
+    op(mut p, jeq, 4, 0, 8)
+    op(mut p, jeq, 3, 0, 0x0002_0000)
+    op(mut p, jeq, 2, 0, 0x0002_0008)
+    op(mut p, jeq, 1, 0, 0xffff_ffff)
+    op(mut p, ret, 0, 0, RET_EPERM)
+    op(mut p, ret, 0, 0, RET_ALLOW)
+    let i: u64 = 0
+    while i < ALLOWED.len() {
+        op(mut p, jge, 0, 2, ALLOWED[i])
+        op(mut p, jgt, 1, 0, ALLOWED[i + 1])
+        op(mut p, ret, 0, 0, RET_ALLOW)
+        i += 2
+    }
+    op(mut p, ret, 0, 0, RET_EPERM)
+    p
+}
+
+/// Installs the filter for this process and everything it starts. Needs `CAP_SYS_ADMIN`.
+pub fn install_seccomp() needs { Kernel } fails { Oops } {
+    let code = seccomp_program()
+    let mem = Kernel.malloc(std.ffi.CSize.from_u64(code.len()))
+    let _ = Kernel.memcpy(mem, code.view_of(), std.ffi.CSize.from_u64(code.len()))
+    let prog = std.bytes.Bytes.new()
+    prog.push_u16_le((code.len() / 8).to_u16())
+    prog.push_u16_le(0); prog.push_u32_le(0)
+    prog.push_u64_le(mem.raw())
+    let head = Kernel.malloc(std.ffi.CSize.from_u64(16))
+    let _ = Kernel.memcpy(head, prog.view_of(), std.ffi.CSize.from_u64(16))
+    let _ = Kernel.prctl(22, 2u64, head.raw(), 0u64, 0u64) catch { e => fail sys_oops("install the system-call filter", e) }
+}
+
+/// Kernel files a container has no business reading, and trees it may read but not write.
+const MASKED: [str; 11] = [
+    "/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys", "/proc/latency_stats",
+    "/proc/sched_debug", "/proc/scsi", "/proc/timer_list", "/proc/timer_stats", "/sys/firmware",
+]
+const READONLY: [str; 5] = ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"]
+
+pub fn hide_kernel_files() needs { Kernel } fails { Oops } {
+    for p in MASKED {
+        let .Some(m) = lstat(p) else { continue }
+        if m.is_dir() { do_mount("tmpfs", p, "tmpfs", MS_RDONLY, "size=4k")? } else { do_mount("/dev/null", p, "", MS_BIND, "")? }
+    }
+    for p in READONLY {
+        if lstat(p).is_none() { continue }
+        do_mount(p, p, "", MS_BIND | MS_REC, "")?
+        do_mount(p, p, "", MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, "")?
+    }
+}
+
+test "default capabilities are Docker's" {
+    assert cap_mask(false, [], [])? == 0xa80425fb
+    assert cap_mask(false, ["NET_ADMIN"], ["ALL"])? == 1u64 << 12
+    assert (cap_mask(false, [], ["cap_net_raw"])? >> 13) & 1 == 0
+}
+
+/// Runs the filter the way the kernel would.
+fn verdict(nr: u32, arg0: u32) -> u32 {
+    let b = seccomp_program()
+    let v = b.view_of()
+    let pc: u64 = 0
+    let acc: u32 = 0
+    while pc * 8 < v.len() {
+        let at = pc * 8
+        let code = v[at].to_u32() | (v[at + 1].to_u32() << 8)
+        let k = v[at + 4].to_u32() | (v[at + 5].to_u32() << 8) | (v[at + 6].to_u32() << 16) | (v[at + 7].to_u32() << 24)
+        if code == 0x06 { return k }
+        if code == 0x20 {
+            acc = match k { 0 => nr, 4 => 0xc000_003e, 16 => arg0, _ => 0 }
+            pc += 1
+        } else {
+            let hit = match code { 0x15 => acc == k, 0x35 => acc >= k, 0x25 => acc > k, _ => (acc & k) != 0 }
+            pc += 1 + (if hit { v[at + 2] } else { v[at + 3] }).to_u64()
+        }
+    }
+    0
+}
+
+test "the filter allows ordinary calls and refuses dangerous ones" {
+    for nr in [0u32, 1, 59, 60, 257, 334, 435 - 1, 458] { assert verdict(nr, 0) == RET_ALLOW }
+    // mount, pivot_root, reboot, init_module, kexec_load, bpf, unshare, keyctl
+    for nr in [165u32, 155, 169, 175, 246, 321, 272, 250] { assert verdict(nr, 0) == RET_EPERM }
+    assert verdict(435, 0) == RET_ENOSYS
+    assert verdict(56, 17) == RET_ALLOW
+    assert verdict(56, 0x1000_0000) == RET_EPERM
+    assert verdict(41, 2) == RET_ALLOW && verdict(41, 38) == RET_EPERM && verdict(41, 40) == RET_EPERM
+    assert verdict(135, 0) == RET_ALLOW && verdict(135, 0x0040_0000) == RET_EPERM
+}

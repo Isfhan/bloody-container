@@ -1,0 +1,461 @@
+/// Building images from a Dockerfile, one layer per step, with a cache.
+namespace bloody
+
+@derive(Eq, Show)
+struct Step { op: str, flags: Map<str, str>, args: str, line: u64 }
+
+/// Splits a Dockerfile into instructions: joins continued lines and drops comments.
+fn parse_dockerfile(text: str) -> Vec<Step> fails { Oops } {
+    let out: Vec<Step> = []
+    let held = ""
+    let first: u64 = 0
+    let n: u64 = 0
+    for raw in text.lines() {
+        n += 1
+        let line = raw.trim().clone()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if held.is_empty() { first = n }
+        if line.ends_with("\\") { held.push(line[0..line.len() - 1]); continue }
+        held.push(line)
+        out.push(parse_step(held, first)?)
+        held = ""
+    }
+    if !held.is_empty() { out.push(parse_step(held, first)?) }
+    out
+}
+
+fn parse_step(text: str, line: u64) -> Step fails { Oops } {
+    let words = text.trim().clone()
+    let cut = words.find(" ") ?? words.len()
+    let op = std.text.ascii_upper_str(words[0..cut].clone())
+    let args = words[cut..words.len()].trim()
+    if args.is_empty() { fail Oops { msg: "Dockerfile line $line: $op needs an argument" } }
+    if args.contains("<<") && (op == "RUN" || op == "COPY") && args.contains("<<EOF") { fail Oops { msg: "Dockerfile line $line: heredocs are not supported yet" } }
+    let flags: Map<str, str> = Map.new()
+    while args.starts_with("--") {
+        let end = args.find(" ") ?? args.len()
+        let flag = args[2..end].clone()
+        let eq = flag.find("=") ?? fail Oops { msg: "Dockerfile line $line: bad flag --$flag" }
+        flags.insert(flag[0..eq].clone(), flag[eq + 1..flag.len()].clone())
+        args = args[end..args.len()].trim()
+    }
+    Step { op, flags, args, line }
+}
+
+/// `["a", "b"]` as it is, anything else through the shell.
+fn exec_or_shell(args: str) -> Vec<str> {
+    if args.starts_with("[") { if (try std.json.decode<Vec<str>>(args)) is .Ok(v) { return v.clone() } }
+    ["/bin/sh", "-c", args.clone()]
+}
+
+/// Splits on spaces, honouring quotes and backslashes.
+fn split_words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let quote: u8 = 0
+    let any = false
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if quote != 0 && c == quote { quote = 0 }
+        else if quote == 0 && (c == '"' || c == '\'') { quote = c; any = true }
+        else if c == '\\' && quote != '\'' && i + 1 < s.len() { i += 1; cur.push_byte(s.byte(i)); any = true }
+        else if quote == 0 && (c == ' ' || c == '\t') { if any { out.push(cur.to_str() ?? ""); cur.clear(); any = false } }
+        else { cur.push_byte(c); any = true }
+        i += 1
+    }
+    if any { out.push(cur.to_str() ?? "") }
+    out
+}
+
+/// Fills in `$NAME`, `${NAME}` and `${NAME:-default}`.
+fn expand(s: str, vars: Vec<str>) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '\\' && i + 1 < s.len() && s.byte(i + 1) == '$' { out.push_byte('$'); i += 2; continue }
+        if c != '$' || i + 1 >= s.len() { out.push_byte(c); i += 1; continue }
+        let braces = s.byte(i + 1) == '{'
+        let from = if braces { i + 2 } else { i + 1 }
+        let j = from
+        while j < s.len() && is_name_byte(s.byte(j)) { j += 1 }
+        if j == from { out.push_byte(c); i += 1; continue }
+        let value = env_value(vars, s[from..j].clone())
+        if braces {
+            let close = s.find_from("}", j) ?? s.len()
+            if s[j..close].starts_with(":-") && (value ?? "").is_empty() { value = .Some(s[j + 2..close].clone()) }
+            i = std.num.min(close + 1, s.len())
+        } else { i = j }
+        out.push_str(value ?? "")
+    }
+    out.to_str() ?? s.clone()
+}
+
+fn is_name_byte(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+
+/// An image being built.
+struct Stage { name: str, config: ImageConfig, run: RunConfig, vars: Vec<str>, shell: Vec<str> }
+
+fn new_stage(name: str, base: Option<Image>, vars: Vec<str>) -> Stage {
+    let c = if base is .Some(i) { i.config.clone() } else { ImageConfig { rootfs: RootFs {} } }
+    let run = c.config.clone() ?? RunConfig {}
+    Stage { name: name.clone(), config: c, run, vars: vars.clone(), shell: ["/bin/sh", "-c"] }
+}
+
+/// Build arguments with the image's environment on top.
+fn Stage.scope(s: Stage) -> Vec<str> {
+    let v = s.vars.clone()
+    for e in s.run.env.clone() ?? [] { set_env(mut v, e) }
+    v
+}
+
+fn Stage.record(mut s: Stage, what: str, layer: Option<str>) needs { std.sys.Host } {
+    let h = s.config.history.clone() ?? []
+    h.push(History { created: .Some(std.time.format_rfc3339(std.sys.Clock.wall())), created_by: .Some(what.clone()), empty_layer: layer.is_none() })
+    s.config.history = .Some(h)
+    if layer is .Some(id) { s.config.rootfs.diff_ids.push("sha256:$id") }
+}
+
+fn Stage.finish(mut s: Stage) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    s.config.created = .Some(std.time.format_rfc3339(std.sys.Clock.wall()))
+    s.config.config = .Some(s.run.clone())
+    add_image(std.json.encode(s.config))?
+}
+
+fn cache_get(key: str) -> Option<str> needs { Kernel, std.sys.Host } {
+    let id = read_file("${root()}/buildcache/$key") ?? return .None
+    if is_digest(id) && exists("${root()}/layers/$id") { .Some(id) } else { .None }
+}
+
+fn cache_put(key: str, id: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    mkdirs("${root()}/buildcache", 448)?
+    write_file("${root()}/buildcache/$key", id)?
+}
+
+/// Builds `file` with `dir` as its context and returns the image ID.
+pub fn build(dir: str, file: str, args: Vec<str>, fresh: bool) -> str needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Oops } {
+    let steps = parse_dockerfile(read_file(file)?)?
+    let context = std.sys.Fs.resolve(dir) catch { e => fail io_oops(e) }
+    let done: Vec<Stage> = []
+    let cur: Option<Stage> = .None
+    let global: Vec<str> = []
+    let n: u64 = 0
+    for st in steps {
+        n += 1
+        std.sys.Stdio.eprintln("[$n/${steps.len()}] ${st.op} ${st.args}")
+        if st.op == "FROM" {
+            if move cur is .Some(s) { done.push(s) }
+            let w = split_words(expand(st.args, global))
+            let name: str = if w.len() == 3 && std.text.ascii_upper_str(w[1]) == "AS" { w[2].clone() } else { "" }
+            let earlier: Option<Image> = .None
+            for s in done { if !s.name.is_empty() && s.name == w[0] { let t = s.clone(); earlier = .Some(image_by_id(t.finish()?)?) } }
+            let base: Option<Image> = if w[0] == "scratch" { .None } else if earlier.is_some() { earlier } else {
+                let have = find_image(w[0])?
+                if have.is_some() { have } else { let _ = pull(w[0])?; .Some(need_image(w[0])?) }
+            }
+            cur = .Some(new_stage(name, base, []))
+            continue
+        }
+        if st.op == "ARG" {
+            let word = split_words(st.args)[0].clone()
+            let key = word[0..word.find("=") ?? word.len()].clone()
+            let value = env_value(args, key)
+            if value.is_none() { value = env_value(global, key) }
+            if value.is_none() && word.contains("=") { value = .Some(word[key.len() + 1..word.len()].clone()) }
+            let pair = "$key=${value ?? ""}"
+            if cur.is_none() { set_env(mut global, pair) }
+            else { let s = std.mem.take(mut cur) ?? fail Oops { msg: "no stage" }; set_env(mut s.vars, pair); cur = .Some(s) }
+            continue
+        }
+        let s = std.mem.take(mut cur) ?? fail Oops { msg: "Dockerfile line ${st.line}: ${st.op} before FROM" }
+        step(mut s, st, done, context, fresh)?
+        cur = .Some(s)
+    }
+    let last = cur ?? fail Oops { msg: "the Dockerfile has no FROM" }
+    last.finish()?
+}
+
+fn step(mut s: Stage, st: Step, done: Vec<Stage>, context: str, fresh: bool) needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
+    let scope = s.scope()
+    match st.op {
+        "RUN" => {
+            let argv = exec_or_shell(st.args)
+            if !st.args.starts_with("[") { argv = s.shell.clone(); argv.push(st.args.clone()) }
+            let key = sha256_hex(std.bytes.of_str(std.text.join([std.text.join(s.config.rootfs.diff_ids, ","), "RUN", std.text.join(argv, "\0"), std.text.join(scope, "\0"), s.run.user.clone() ?? "", s.run.working_dir.clone() ?? ""], "\n")))
+            let have: Option<str> = if fresh { .None } else { cache_get(key) }
+            let layer = if have is .Some(id) { std.sys.Stdio.eprintln("  cached"); id.clone() } else {
+                let id = run_step(s, argv, scope, st.line)?
+                cache_put(key, id)?
+                id
+            }
+            s.record("RUN ${st.args}", .Some(layer))
+        }
+        "COPY" | "ADD" => {
+            let from = context.clone()
+            let tmp = temp_dir()?
+            defer remove_tree(tmp)
+            for k in st.flags.keys_view() { if k != "from" && k != "chown" && k != "chmod" && k != "link" { fail Oops { msg: "Dockerfile line ${st.line}: --$k is not supported" } } }
+            if st.flags.lookup("from") is .Some(f) { from = other_root(f, done, tmp)? }
+            let w: Vec<str> = if st.args.starts_with("[") { exec_or_shell(st.args) } else { split_words(st.args) }
+            for i in 0..w.len() { w[i] = expand(w[i], scope) }
+            if w.len() < 2 { fail Oops { msg: "Dockerfile line ${st.line}: ${st.op} needs a source and a destination" } }
+            copy_layer(s, w, from, st.flags, "$tmp/copy.tar", st.line)?
+            let layer = add_layer("$tmp/copy.tar")?
+            s.record("${st.op} ${st.args}", .Some(layer))
+        }
+        "ENV" | "LABEL" => {
+            let w = split_words(st.args)
+            // The old form: ENV KEY some value
+            if !w[0].contains("=") { w = ["${w[0]}=${std.text.join(w.slice(1, w.len()), " ")}"] }
+            let env = s.run.env.clone() ?? []
+            let labels = s.run.labels.clone() ?? Map.new()
+            for pair in w {
+                let v = expand(pair, scope)
+                let cut = v.find("=") ?? fail Oops { msg: "Dockerfile line ${st.line}: want KEY=value, got $v" }
+                if st.op == "ENV" { set_env(mut env, v) } else { labels.insert(v[0..cut].clone(), v[cut + 1..v.len()].clone()) }
+            }
+            if st.op == "ENV" { s.run.env = .Some(env) } else { s.run.labels = .Some(labels) }
+            s.record("${st.op} ${st.args}", .None)
+        }
+        "WORKDIR" => {
+            let d = expand(st.args, scope)
+            s.run.working_dir = .Some(std.path.normalize(if d.starts_with("/") { d } else { "/${s.run.working_dir.clone() ?? ""}/$d" }))
+            s.record("WORKDIR ${st.args}", .None)
+        }
+        "USER" => { s.run.user = .Some(expand(st.args, scope)); s.record("USER ${st.args}", .None) }
+        "CMD" => { s.run.cmd = .Some(if st.args.starts_with("[") { exec_or_shell(st.args) } else { with_shell(s.shell, st.args) }); s.record("CMD ${st.args}", .None) }
+        "ENTRYPOINT" => {
+            s.run.entrypoint = .Some(if st.args.starts_with("[") { exec_or_shell(st.args) } else { with_shell(s.shell, st.args) })
+            s.run.cmd = .None
+            s.record("ENTRYPOINT ${st.args}", .None)
+        }
+        "SHELL" => { s.shell = exec_or_shell(st.args) }
+        "STOPSIGNAL" => { s.run.stop_signal = .Some(expand(st.args, scope)) }
+        "EXPOSE" => {
+            let p = s.run.exposed_ports.clone() ?? Map.new()
+            for w in split_words(expand(st.args, scope)) { p.insert(if w.contains("/") { w.clone() } else { "$w/tcp" }, Nothing {}) }
+            s.run.exposed_ports = .Some(p)
+            s.record("EXPOSE ${st.args}", .None)
+        }
+        _ => fail Oops { msg: "Dockerfile line ${st.line}: ${st.op} is not supported" },
+    }
+}
+
+fn with_shell(shell: Vec<str>, line: str) -> Vec<str> { let v = shell.clone(); v.push(line.clone()); v }
+
+/// Runs a command on top of the stage so far and turns what it changed into a layer.
+fn run_step(s: Stage, argv: Vec<str>, scope: Vec<str>, line: u64) -> str needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
+    let img = Image { id: "", config: s.config.clone() }
+    img.config.config = .Some(s.run.clone())
+    let id = create_from(Request { image: "build", entrypoint: .Some(argv.clone()), env: scope.clone() }, img)?
+    let home = home_of(id)
+    defer remove_tree(home)
+    let code = start_here(id)?
+    if code != 0 { fail Oops { msg: "Dockerfile line $line: the command failed with exit code $code" } }
+    let tar_path = "$home/layer.tar"
+    pack_layer("$home/upper", tar_path)?
+    add_layer(tar_path)?
+}
+
+/// Lays out another stage's (or image's) files under `tmp`, for `COPY --from`.
+fn other_root(name: str, done: Vec<Stage>, tmp: str) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    let ids: Vec<str> = []
+    let hit = false
+    for i in 0..done.len() { if (done[i].name == name && !name.is_empty()) || "$i" == name { ids = done[i].config.rootfs.diff_ids.clone(); hit = true } }
+    if !hit { ids = need_image(name)?.config.rootfs.diff_ids.clone() }
+    let to = "$tmp/from"
+    mkdirs(to, 448)?
+    // Whiteouts are applied by hand, since this is a plain directory.
+    for d in ids { unpack_over("${root()}/layers/${bare_digest(d)}/layer.tar", to)? }
+    to
+}
+
+/// Unpacks a layer on top of `dir`, then deletes what the layer says is gone.
+fn unpack_over(path: str, dir: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    unpack(path, dir, true)?
+    sweep(dir)?
+}
+
+fn sweep(dir: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    for name in list_dir(dir)? {
+        let p = "$dir/$name"
+        let .Some(m) = lstat(p) else { continue }
+        if m.is_whiteout() { let _ = try Kernel.unlink(z(p)) } else if m.is_dir() { sweep(p)? }
+    }
+}
+
+/// Where `path` really is in the stage's file system, and whether a directory is there.
+fn look_up(layers: Vec<str>, path: str) -> (str, bool) needs { Kernel, std.sys.Host } fails { Oops } {
+    let want = path.clone()
+    let hops: u64 = 0
+    while hops < 40 {
+        let at = ""
+        let jumped = false
+        let is_dir = true
+        let parts = want.split("/")
+        for i in 0..parts.len() {
+            if parts[i].is_empty() { continue }
+            at.push("/")
+            at.push(parts[i])
+            let found: Option<Meta> = .None
+            let k = layers.len()
+            let where_at = ""
+            while k > 0 && found.is_none() {
+                k -= 1
+                where_at = "${root()}/layers/${bare_digest(layers[k])}/fs$at"
+                found = lstat(where_at)
+            }
+            let .Some(m) = found else { is_dir = false; continue }
+            if m.is_whiteout() { is_dir = false; continue }
+            is_dir = m.is_dir()
+            if m.is_link() {
+                let to = read_link(where_at)?
+                let rest = std.text.join(parts.slice(i + 1, parts.len()), "/")
+                let base: str = if to.starts_with("/") { to } else { "${split_name(at).0}/$to" }
+                want = std.path.normalize("/$base/$rest")
+                jumped = true
+                break
+            }
+        }
+        if !jumped { return (if at.is_empty() { "/" } else { at }, is_dir) }
+        hops += 1
+    }
+    fail Oops { msg: "$path: too many symbolic links" }
+}
+
+/// Writes the files a COPY adds as a layer tar.
+fn copy_layer(s: Stage, words: Vec<str>, from: str, flags: Map<str, str>, to: str, line: u64) needs { Kernel, std.sys.Host } fails { Oops } {
+    let dest = words[words.len() - 1].clone()
+    let into_dir = dest.ends_with("/") || dest == "." || words.len() > 2
+    if !dest.starts_with("/") { dest = "/${s.run.working_dir.clone() ?? ""}/$dest" }
+    let (real, there) = look_up(s.config.rootfs.diff_ids, std.path.normalize(dest))?
+    let owner = Who { uid: 0, gid: 0, groups: [], home: "" }
+    if flags.lookup("chown") is .Some(c) {
+        owner = who_is(c, stage_file(s, "/etc/passwd")?, stage_file(s, "/etc/group")?)?
+        if !c.contains(":") && field_num(c).is_some() { owner.gid = owner.uid }
+    }
+    let mode: Option<u32> = .None
+    if flags.lookup("chmod") is .Some(m) { mode = .Some(octal(m)?) }
+    let fd = open_write(to)?
+    let w = tar.Writer.with_options(tar.Options { validate_paths: false })
+    let out: Vec<u8> = []
+    let keep = Copying { fd, uid: owner.uid.to_u64(), gid: owner.gid.to_u64(), mode, same_owner: flags.contains("from") && !flags.contains("chown") }
+    for i in 0..words.len() - 1 {
+        for src in glob(from, words[i], line)? {
+            let path = "$from$src"
+            let .Some(m) = lstat(path) else { fail Oops { msg: "Dockerfile line $line: ${words[i]} is not in the build context" } }
+            if m.is_dir() {
+                // A directory's contents are copied, not the directory itself.
+                if !there { put_entry(mut w, keep.header(real, m), mut out)? }
+                copy_tree(path, real, keep, mut w, mut out)?
+            } else {
+                let target: str = if there || into_dir { "${if real == "/" { "" } else { real.clone() }}/${split_name(src).1}" } else { real.clone() }
+                copy_one(path, target, m, keep, mut w, mut out)?
+            }
+        }
+    }
+    w.finish(mut out) catch { e => fail Oops { msg: "tar: $e" } }
+    write_all(fd, out.view_of())?
+    shut(fd)
+}
+
+fn octal(s: str) -> u32 fails { Oops } {
+    let v: u32 = 0
+    for i in 0..s.len() { let c = s.byte(i); if c < '0' || c > '7' || v > 4095 { fail Oops { msg: "bad mode: $s" } }; v = v * 8 + (c - '0').to_u32() }
+    v
+}
+
+fn stage_file(s: Stage, path: str) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    let (real, _) = look_up(s.config.rootfs.diff_ids, path)?
+    let k = s.config.rootfs.diff_ids.len()
+    while k > 0 {
+        k -= 1
+        let p = "${root()}/layers/${bare_digest(s.config.rootfs.diff_ids[k])}/fs$real"
+        if lstat(p) is .Some(m) { return if m.is_file() { read_file(p)? } else { "" } }
+    }
+    ""
+}
+
+struct Copying { fd: i32, uid: u64, gid: u64, mode: Option<u32>, same_owner: bool }
+
+fn Copying.header(k: Copying, name: str, m: Meta) -> tar.Header {
+    let rel: str = if name.starts_with("/") { name[1..name.len()].clone() } else { name.clone() }
+    let kind = if m.is_dir() { tar.Kind.Directory } else if m.is_link() { tar.Kind.Symlink } else { tar.Kind.Regular }
+    tar.Header {
+        path: rel, kind, mode: k.mode.clone() ?? (m.mode & 4095), mtime: m.mtime,
+        uid: if k.same_owner { m.uid.to_u64() } else { k.uid }, gid: if k.same_owner { m.gid.to_u64() } else { k.gid },
+    }
+}
+
+fn copy_tree(dir: str, to: str, k: Copying, mut w: tar.Writer, mut out: Vec<u8>) needs { Kernel, std.sys.Host } fails { Oops } {
+    for name in list_dir(dir)? {
+        let path = "$dir/$name"
+        let target = "${if to == "/" { "" } else { to.clone() }}/$name"
+        let .Some(m) = lstat(path) else { continue }
+        if m.is_dir() { put_entry(mut w, k.header(target, m), mut out)?; copy_tree(path, target, k, mut w, mut out)? }
+        else { copy_one(path, target, m, k, mut w, mut out)? }
+    }
+}
+
+fn copy_one(path: str, target: str, m: Meta, k: Copying, mut w: tar.Writer, mut out: Vec<u8>) needs { Kernel } fails { Oops } {
+    let h = k.header(target, m)
+    if m.is_link() { h.link = read_link(path)?; put_entry(mut w, h, mut out)?; return }
+    if !m.is_file() { fail Oops { msg: "cannot copy $path: not a file, directory or link" } }
+    h.size = m.size
+    w.begin_entry(h, mut out) catch { e => fail Oops { msg: "tar $target: $e" } }
+    let src = open_read(path)?
+    let buf: Vec<u8> = Vec.filled(1 << 17, 0)
+    while true {
+        let n = read_some(src, mut buf.items.slice_mut(0, buf.len()))?
+        if n == 0 { break }
+        w.write_data(buf.view_of()[0..n], mut out) catch { e => fail Oops { msg: "tar $target: $e" } }
+        write_all(k.fd, out.view_of())?
+        out.clear()
+    }
+    shut(src)
+    w.end_entry(mut out) catch { e => fail Oops { msg: "tar $target: $e" } }
+}
+
+/// The files under `root` that `pattern` names; `*` and `?` work in its last part. A pattern
+/// cannot climb above `root`, and neither can a symbolic link on the way to a match.
+fn glob(base: str, pattern: str, line: u64) -> Vec<str> needs { Kernel, std.sys.Host } fails { Oops } {
+    let p = std.path.normalize("/$pattern")
+    let (dir, leaf) = split_name(p)
+    let real = std.sys.Fs.resolve("$base$dir") catch { _ => fail Oops { msg: "Dockerfile line $line: $pattern is not in the build context" } }
+    if real != base && !real.starts_with("$base/") { fail Oops { msg: "Dockerfile line $line: $pattern leads out of the build context" } }
+    if !leaf.contains("*") && !leaf.contains("?") { return [p] }
+    let out: Vec<str> = []
+    for name in list_dir("$base$dir")? { if matches(leaf, name) { out.push(if dir == "/" { "/$name" } else { "$dir/$name" }) } }
+    if out.len() == 0 { fail Oops { msg: "Dockerfile line $line: nothing matches $pattern" } }
+    out
+}
+
+fn matches(pattern: str, name: str) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    let star: Option<(u64, u64)> = .None
+    while j < name.len() {
+        if i < pattern.len() && (pattern.byte(i) == '?' || pattern.byte(i) == name.byte(j)) && pattern.byte(i) != '*' { i += 1; j += 1 }
+        else if i < pattern.len() && pattern.byte(i) == '*' { star = .Some((i, j)); i += 1 }
+        else if star is .Some(at) { let (si, sj) = at; i = si + 1; j = sj + 1; star = .Some((si, sj + 1)) }
+        else { return false }
+    }
+    while i < pattern.len() && pattern.byte(i) == '*' { i += 1 }
+    i == pattern.len()
+}
+
+test "a Dockerfile becomes steps" {
+    let s = parse_dockerfile("# hi\nFROM a AS b\nRUN x \\\n  # note\n  && y\ncopy --from=b --chown=1:2 /a /b\n")?
+    assert s.len() == 3
+    assert s[1].args == "x && y" && s[1].line == 3
+    assert s[2].op == "COPY" && s[2].args == "/a /b" && s[2].flags.lookup("chown") == .Some("1:2")
+}
+
+test "words, variables and patterns" {
+    assert split_words(r#"A="x y" B=z\ w 'q r'"#) == ["A=x y", "B=z w", "q r"]
+    let vars: Vec<str> = ["V=1", "E="]
+    assert expand(r"a$V-${V}b ${E:-dflt} ${N:-n} $ \$V", vars) == r"a1-1b dflt n $ $V"
+    assert matches("*.go", "a.go") && matches("a*b?", "axxbc") && !matches("*.go", "a.gob") && matches("*", "x")
+    assert exec_or_shell(r#"["a","b c"]"#) == ["a", "b c"] && exec_or_shell("ls") == ["/bin/sh", "-c", "ls"]
+}
