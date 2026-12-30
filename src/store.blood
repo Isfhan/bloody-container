@@ -43,9 +43,29 @@ pub fn random_hex(bytes: u64) -> str needs { std.sys.Host } fails { Oops } {
 }
 
 pub fn temp_dir() -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    // What a process left that was killed or interrupted.
+    for name in list_dir("${root()}/tmp")? { if maker_of(name) is .Some(pid) { if !exists("/proc/$pid") { remove_tree("${root()}/tmp/$name") } } }
     let dir = "${root()}/tmp/${Kernel.getpid()}-${random_hex(8)?}"
     mkdirs(dir, 448)?
     dir
+}
+
+/// The process that made a temporary folder.
+fn maker_of(name: str) -> Option<u64> { .Some(std.num.parse_u64(name[0..name.find("-") ?? return .None].clone()) ?? return .None) }
+
+/// A temporary folder for one who adds layers that no image has yet. While it is there, nobody
+/// else takes such layers for rubbish.
+pub fn busy_dir() -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    locked() { let dir = temp_dir()?; write_file("$dir/busy", "")?; dir }?
+}
+
+/// Whether another process is adding layers. Asked with the lock held.
+fn others_busy() -> bool needs { Kernel, std.sys.Host } fails { Oops } {
+    for name in list_dir("${root()}/tmp")? {
+        let pid = maker_of(name) ?? continue
+        if pid != Kernel.getpid().to_u64() && exists("/proc/$pid") && exists("${root()}/tmp/$name/busy") { return true }
+    }
+    false
 }
 
 /// Removes the temporary folders of a process that was killed and so could not do it itself.
@@ -183,9 +203,16 @@ pub fn add_layer_by(blob: str, tmp: str) -> str needs { Kernel, std.sys.Host } f
 /// Unpacks the tar file `path` into `dir` from a child that has made `dir` its root, so that no
 /// name or link in the archive can reach outside it. With `layer`, `.wh.` entries become
 /// overlayfs whiteouts.
-pub fn unpack(path: str, dir: str, layer: bool) needs { Kernel } fails { Oops } {
+pub fn unpack(path: str, dir: str, layer: bool) needs { Kernel, std.sys.Host } fails { Oops } { unpack_as(path, dir, if layer { .Layer } else { .Files })? }
+
+/// What is in an archive: files; a layer to be kept by itself; or a layer that goes on top of the
+/// ones already in the folder, so that what it says is gone is deleted there.
+@derive(Eq, Copy)
+enum Holds { Files, Layer, Over }
+
+fn unpack_as(path: str, dir: str, holds: Holds) needs { Kernel, std.sys.Host } fails { Oops } {
     let fd = open_read(path)?
-    let r = try in_child() { try unpack_here(fd, dir, layer) }
+    let r = try in_child() { try unpack_here(fd, dir, holds) }
     shut(fd)
     let _ = r?
 }
@@ -210,9 +237,20 @@ fn split_name(path: str) -> (str, str) {
     (dir, path[i..path.len()].clone())
 }
 
-fn clear_place(path: str) needs { Kernel } {
+/// Makes room for an entry. A folder that is not empty goes only for a layer: files that are
+/// copied to where somebody has a folder must not delete it.
+fn clear_place(path: str, holds: Holds) needs { Kernel, std.sys.Host } {
     let .Some(m) = lstat(path) else { return }
-    if m.is_dir() { let _ = try Kernel.rmdir(z(path)) } else { let _ = try Kernel.unlink(z(path)) }
+    if !m.is_dir() { let _ = try Kernel.unlink(z(path)) } else if holds == .Files { let _ = try Kernel.rmdir(z(path)) } else { remove_tree(path) }
+}
+
+/// Deletes what is in `dir` but for what this very archive has put there.
+fn clear_older(dir: str, mine: Set<str>) needs { Kernel, std.sys.Host } fails { Oops } {
+    for name in list_dir(dir)? {
+        let path = std.path.join(dir, name)
+        if !mine.contains(path) { clear_place(path, .Over); continue }
+        if lstat(path) is .Some(m) { if m.is_dir() { clear_older(path, mine)? } }
+    }
 }
 
 fn set_owner(path: str, h: tar.Header) needs { Kernel } fails { Oops } {
@@ -238,11 +276,16 @@ fn special_at(e: tar.Error) -> Option<u64> {
     .None
 }
 
-fn unpack_here(fd: i32, dir: str, layer: bool) -> str needs { Kernel } fails { Oops } {
+fn unpack_here(fd: i32, dir: str, holds: Holds) -> str needs { Kernel, std.sys.Host } fails { Oops } {
     let _ = Kernel.chroot(z(dir)) catch { e => fail sys_oops("chroot $dir", e) }
     let _ = Kernel.chdir(z("/")) catch { e => fail sys_oops("chdir", e) }
     let _ = Kernel.umask(0)
     let r = archive_reader()
+    let layer = holds != .Files
+    // For `Over`: the entries so far and the folders they are in.
+    let mine: Set<str> = Set.new()
+    let ended = false
+    let got: u64 = 0
     // Where in the file `r` began.
     let base: u64 = 0
     let buf: Vec<u8> = Vec.filled(1 << 18, 0)
@@ -253,7 +296,15 @@ fn unpack_here(fd: i32, dir: str, layer: bool) -> str needs { Kernel } fails { O
     let now_ns: u32 = 0
     while true {
         let n = read_some(fd, mut buf.items.slice_mut(0, buf.len()))?
-        if n == 0 { break }
+        if n == 0 {
+            // Some tools leave out the empty blocks that end an archive, which is fine between two
+            // entries, but not in the middle of a file.
+            if ended || out >= 0 || got % 512 != 0 { break }
+            ended = true
+            for i in 0..2048 { buf[i] = 0 }
+            n = 2048
+        }
+        got += n
         r.push(buf.view_of()[0..n])
         while true {
             let step = match try r.next() {
@@ -265,6 +316,7 @@ fn unpack_here(fd: i32, dir: str, layer: bool) -> str needs { Kernel } fails { O
                     base += at + 512
                     let _ = Kernel.lseek(fd, base.to_i64(), 0) catch { e => fail sys_oops("seek in the archive", e) }
                     r = archive_reader()
+                    got = 0
                     break
                 }
             }
@@ -274,27 +326,29 @@ fn unpack_here(fd: i32, dir: str, layer: bool) -> str needs { Kernel } fails { O
                     let (parent, leaf) = split_name(path)
                     mkdirs(parent, 493)?
                     now_path = ""
-                    if layer && leaf == ".wh..wh..opq" {
+                    if holds == .Over && !leaf.starts_with(".wh.") { let p = path.clone(); while p != "/" && mine.insert(p.clone()) { p = split_name(p).0 } }
+                    if holds == .Over && leaf == ".wh..wh..opq" { clear_older(parent, mine)? }
+                    else if layer && leaf == ".wh..wh..opq" {
                         let _ = Kernel.setxattr(z(parent), z("trusted.overlay.opaque"), b"y", 0) catch { e => fail sys_oops("mark $parent opaque", e) }
                     } else if layer && leaf.starts_with(".wh.") {
                         let hidden = leaf[4..leaf.len()].clone()
                         let gone = std.path.join(parent, hidden)
-                        clear_place(gone)
-                        let _ = Kernel.mknod(z(gone), 8192, 0) catch { e => fail sys_oops("whiteout $gone", e) }
+                        clear_place(gone, holds)
+                        if holds == .Layer { let _ = Kernel.mknod(z(gone), 8192, 0) catch { e => fail sys_oops("whiteout $gone", e) } }
                     } else {
                         match h.kind {
                             .Directory => {
                                 let have = lstat(path)
                                 let ok = if have is .Some(m) { m.is_dir() } else { false }
                                 if !ok {
-                                    clear_place(path)
+                                    clear_place(path, holds)
                                     let _ = Kernel.mkdir(z(path), 493) catch { e => fail sys_oops("mkdir $path", e) }
                                 }
                                 set_owner(path, h)?
                                 times.push(DirTime { path: path.clone(), mtime: h.mtime, ns: h.mtime_nsec })
                             }
                             .Regular => {
-                                clear_place(path)
+                                clear_place(path, holds)
                                 out = Kernel.open(z(path), O_WRONLY | O_CREAT | O_TRUNC | std.os.o_nofollow(), 384u32) catch { e => fail sys_oops("create $path", e) }
                                 set_owner(path, h)?
                                 now_path = path.clone()
@@ -302,13 +356,13 @@ fn unpack_here(fd: i32, dir: str, layer: bool) -> str needs { Kernel } fails { O
                                 now_ns = h.mtime_nsec
                             }
                             .Symlink => {
-                                clear_place(path)
+                                clear_place(path, holds)
                                 let _ = Kernel.symlink(z(h.link), z(path)) catch { e => fail sys_oops("symlink $path", e) }
                                 set_owner(path, h)?
                                 set_time(path, h.mtime, h.mtime_nsec)
                             }
                             .Hardlink => {
-                                clear_place(path)
+                                clear_place(path, holds)
                                 let first = clean_name(h.link)?
                                 let _ = Kernel.link(z(first), z(path)) catch { e => fail sys_oops("link $path", e) }
                             }
@@ -319,7 +373,8 @@ fn unpack_here(fd: i32, dir: str, layer: bool) -> str needs { Kernel } fails { O
                 .EntryEnd => {
                     if out >= 0 { shut(out); out = -1; set_time(now_path, now_mtime, now_ns) }
                 }
-                .NeedMore | .End => break,
+                .NeedMore => break,
+                .End => { ended = true; break }
             }
         }
     }
@@ -335,7 +390,7 @@ pub fn pack_layer(dir: str, to: str) needs { Kernel, std.sys.Host } fails { Oops
     let w = tar.Writer.with_options(tar.Options { validate_paths: false })
     let out: Vec<u8> = []
     let seen: Map<u64, str> = Map.new()
-    pack_dir(dir, "", fd, mut w, mut out, mut seen)?
+    pack_dir(dir, "", true, fd, mut w, mut out, mut seen)?
     w.finish(mut out) catch { e => fail Oops { msg: "tar: $e" } }
     write_all(fd, out.view_of())?
     shut(fd)
@@ -350,7 +405,8 @@ fn is_ours(rel: str, m: Meta) -> bool {
     }
 }
 
-fn pack_dir(dir: str, rel: str, fd: i32, mut w: tar.Writer, mut out: Vec<u8>, mut seen: Map<u64, str>) needs { Kernel, std.sys.Host } fails { Oops } {
+/// `layer` leaves out what the runtime itself has put there.
+fn pack_dir(dir: str, rel: str, layer: bool, fd: i32, mut w: tar.Writer, mut out: Vec<u8>, mut seen: Map<u64, str>) needs { Kernel, std.sys.Host } fails { Oops } {
     let names: Vec<str> = []
     for e in std.sys.Fs.list(dir) catch { e => fail io_oops(e) } { names.push(e.name.clone()) }
     names.sort()
@@ -358,13 +414,13 @@ fn pack_dir(dir: str, rel: str, fd: i32, mut w: tar.Writer, mut out: Vec<u8>, mu
         let path = "$dir/$name"
         let inner: str = if rel.is_empty() { name.clone() } else { "$rel/$name" }
         let .Some(m) = lstat(path) else { fail Oops { msg: "$path vanished" } }
-        if is_ours(inner, m) { continue }
-        pack_one(path, inner, m, fd, mut w, mut out, mut seen)?
+        if layer && is_ours(inner, m) { continue }
+        pack_one(path, inner, m, layer, fd, mut w, mut out, mut seen)?
     }
 }
 
 /// Packs one file, or a folder with all that is in it, under the name `inner`.
-fn pack_one(path: str, inner: str, m: Meta, fd: i32, mut w: tar.Writer, mut out: Vec<u8>, mut seen: Map<u64, str>) needs { Kernel, std.sys.Host } fails { Oops } {
+fn pack_one(path: str, inner: str, m: Meta, layer: bool, fd: i32, mut w: tar.Writer, mut out: Vec<u8>, mut seen: Map<u64, str>) needs { Kernel, std.sys.Host } fails { Oops } {
         let h = tar.Header { path: inner.clone(), mode: m.mode & 4095, uid: m.uid.to_u64(), gid: m.gid.to_u64(), mtime: m.mtime, mtime_nsec: m.mtime_ns }
         if m.is_whiteout() {
             let (dir, name) = split_name("/$inner")
@@ -376,7 +432,7 @@ fn pack_one(path: str, inner: str, m: Meta, fd: i32, mut w: tar.Writer, mut out:
             let flag: Vec<u8> = Vec.filled(1, 0)
             let n = Kernel.lgetxattr(z(path), z("trusted.overlay.opaque"), mut flag.items.slice_mut(0, 1)) ?? 0i64
             if n == 1 && flag[0] == 'y' { put_entry(mut w, tar.Header.file("$inner/.wh..wh..opq", 0), mut out)? }
-            pack_dir(path, inner, fd, mut w, mut out, mut seen)?
+            pack_dir(path, inner, layer, fd, mut w, mut out, mut seen)?
         } else if m.is_link() {
             h.kind = .Symlink
             h.link = read_link(path)?
@@ -416,7 +472,7 @@ pub fn pack_path(path: str, name: str, fd: i32) needs { Kernel, std.sys.Host } f
     let out: Vec<u8> = []
     let seen: Map<u64, str> = Map.new()
     let .Some(m) = lstat(path) else { fail Oops { msg: "no such file: $path" } }
-    if name.is_empty() && m.is_dir() { pack_dir(path, "", fd, mut w, mut out, mut seen)? } else { pack_one(path, name, m, fd, mut w, mut out, mut seen)? }
+    if name.is_empty() && m.is_dir() { pack_dir(path, "", false, fd, mut w, mut out, mut seen)? } else { pack_one(path, name, m, false, fd, mut w, mut out, mut seen)? }
     w.finish(mut out) catch { e => fail Oops { msg: "tar: $e" } }
     write_all(fd, out.view_of())?
 }

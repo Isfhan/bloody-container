@@ -95,8 +95,10 @@ pub fn prune_images(all: bool) -> Freed needs { Kernel, std.sys.Host } fails { O
     let used: Set<str> = Set.new()
     for c in all_containers()? { used.insert(c.spec.image_id.clone()) }
     let tags = load_tags()?
+    // An image without a name may be about to get one.
+    let busy = others_busy()?
     for id in image_ids()? {
-        if used.contains(id) || (!all && names_of(id, tags).len() > 0) { continue }
+        if used.contains(id) || (busy && names_of(id, tags).len() == 0) || (!all && names_of(id, tags).len() > 0) { continue }
         if (try remove_image(id)) is .Ok(said) { for l in said { out.names.push(l.clone()) } }
     }
     locked() { drop_layers()? }?

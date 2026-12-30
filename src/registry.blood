@@ -8,7 +8,12 @@ struct Ref { host: str, repo: str, tag: str }
 fn parse_ref(name: str) -> Ref fails { Oops } {
     let rest = name.clone()
     let tag = "latest"
-    if (try rest.find("@")) is .Ok(at) { tag = rest[at + 1..rest.len()].clone(); rest = rest[0..at].clone() }
+    if (try rest.find("@")) is .Ok(at) { tag = rest[at + 1..rest.len()].clone()
+        rest = rest[0..at].clone()
+        // "name:tag@digest": the digest says it all.
+        let (dir, leaf) = split_name("/$rest")
+        if (try leaf.find(":")) is .Ok(i) { rest = "$dir/${leaf[0..i]}"; while rest.starts_with("/") { rest = rest[1..rest.len()].clone() } }
+    }
     else {
         let full = full_name(rest)
         let i = full.len()
@@ -25,6 +30,10 @@ fn parse_ref(name: str) -> Ref fails { Oops } {
     for i in 0..rest.len() {
         let c = rest.byte(i)
         if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '/' || c == '-' || c == '_' || c == '.') { fail Oops { msg: "bad image name: $name" } }
+    }
+    for i in 0..tag.len() {
+        let c = tag.byte(i)
+        if !(is_name_byte(c) || (i > 0 && (c == '.' || c == '-' || c == ':'))) { fail Oops { msg: "bad image name: $name" } }
     }
     if rest.is_empty() || tag.is_empty() { fail Oops { msg: "bad image name: $name" } }
     Ref { host, repo: rest, tag }
@@ -211,7 +220,7 @@ pub fn pull(name: str, tell: Teller) -> str needs { Kernel, std.sys.Host, http.H
 /// Pulls an image and returns its ID. Everything fetched by digest is checked against it.
 pub fn pull_as(name: str, tell: Teller, creds: Option<Creds>) -> str needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
     let s = Session { r: parse_ref(name)?, creds: creds.clone(), tell }
-    let tmp = temp_dir()?
+    let tmp = busy_dir()?
     defer remove_tree(tmp)
     let base = "${home_url(s.r.host)}v2/${s.r.repo}"
     let got = fetch(mut s, "$base/manifests/${s.r.tag}", ACCEPT, "$tmp/manifest", 1 << 23)?
@@ -304,7 +313,9 @@ test "image references" {
     assert parse_ref("ghcr.io/a/b:1.2")? == Ref { host: "ghcr.io", repo: "a/b", tag: "1.2" }
     assert parse_ref("localhost:5000/x")? == Ref { host: "localhost:5000", repo: "x", tag: "latest" }
     assert parse_ref("a/b@sha256:00")? == Ref { host: "registry-1.docker.io", repo: "a/b", tag: "sha256:00" }
-    assert (try parse_ref("a/../../b?c")).is_err()
+    assert (try parse_ref("a/../../b?c")).is_err() && (try parse_ref("a:b?c")).is_err() && (try parse_ref("a:.x")).is_err()
+    assert parse_ref("a:1@sha256:00")? == Ref { host: "registry-1.docker.io", repo: "library/a", tag: "sha256:00" }
+    assert parse_ref("localhost:5000/x:1@sha256:00")? == Ref { host: "localhost:5000", repo: "x", tag: "sha256:00" }
 }
 
 test "a login challenge" {
