@@ -240,6 +240,38 @@ pub fn free_ip(used: Vec<str>) -> str fails { Oops } {
     fail Oops { msg: "no free address on $BRIDGE" }
 }
 
+/// Where every engine on this machine meets, whatever its BLOODY_ROOT: they share one bridge.
+const NET_LOCKS: str = "/run/bloody"
+
+fn open_lock(name: str) -> i32 needs { Kernel } fails { Oops } {
+    mkdirs(NET_LOCKS, 448)?
+    Kernel.open(z("$NET_LOCKS/$name"), O_RDWR | O_CREAT | O_CLOEXEC, 384u32) catch { e => fail sys_oops("open $NET_LOCKS/$name", e) }
+}
+
+/// Takes the machine-wide network lock. Closing the descriptor it returns gives the lock back.
+pub fn lock_network() -> i32 needs { Kernel } fails { Oops } {
+    let fd = open_lock("net.lock")?
+    let _ = Kernel.flock(fd, 2) catch { e => { shut(fd); fail sys_oops("lock the network", e) } }
+    fd
+}
+
+/// Takes the lowest address that is neither in `used` nor leased by an engine with another
+/// BLOODY_ROOT. The lease is the open descriptor, so the kernel ends it if its holder dies.
+pub fn lease_ip(used: Vec<str>) -> (str, i32) needs { Kernel } fails { Oops } {
+    let busy = used.clone()
+    while true {
+        let ip = free_ip(busy)?
+        let fd = open_lock("ip-$ip")?
+        // LOCK_EX | LOCK_NB; 11 is EWOULDBLOCK, somebody else's lease.
+        match try Kernel.flock(fd, 6) {
+            .Ok(_) => return (ip, fd),
+            .Err(e) => { shut(fd); if e.code != 11 { fail sys_oops("lease the address $ip", e) } }
+        }
+        busy.push(ip)
+    }
+    fail Oops { msg: "no free address on $BRIDGE" }
+}
+
 test "port mappings" {
     assert parse_port("8080:80")? == Port { host: 8080, inside: 80 }
     assert parse_port("127.0.0.1:53:53/udp")? == Port { host_ip: "127.0.0.1", host: 53, inside: 53, proto: "udp" }

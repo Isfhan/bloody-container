@@ -17,7 +17,7 @@ Package {
     ffi: Ffi { symbols: [
         "unshare", "fork", "waitpid", "setns", "syscall", "_exit", "getpid", "setsid", "kill", "prctl",
         "mount", "umount2", "chroot", "chdir", "sethostname", "setgroups", "setgid", "setuid",
-        "open", "close", "read", "write", "pipe2", "dup2", "poll", "lseek",
+        "open", "close", "read", "write", "pipe2", "dup2", "poll", "lseek", "flock",
         "mkdir", "mknod", "symlink", "link", "unlink", "rmdir", "readlink", "lchown", "chmod", "umask",
         "utimensat", "lstat", "setxattr", "lgetxattr",
         "socket", "bind", "listen", "setsockopt", "send", "recv", "if_nametoindex",

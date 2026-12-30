@@ -41,6 +41,7 @@ pub extern service Kernel {
     fn read(fd: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read"
     fn write(fd: i32, from: [u8]) -> i64 fails { std.os.Errno } = "write"
     fn lseek(fd: i32, off: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek"
+    fn flock(fd: i32, op: i32) -> i32 fails { std.os.Errno } = "flock"
     fn pipe2(@ptr mut fds: [i32], flags: i32) -> i32 fails { std.os.Errno } = "pipe2"
     fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2"
     /// Each `pollfd` is one little-endian word: fd, events << 32, revents << 48.

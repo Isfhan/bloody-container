@@ -63,6 +63,10 @@ is "a published port is seen listening" "$(awk '$4=="0A" && $2 ~ /:46A0$/' /proc
 A=$(hostname -I | awk '{print $1}'); is "published port on the host's address" "$(curl -s --noproxy '*' http://$A:18080/)" page
 IP=$($V inspect web | sed -n 's/.*"IPAddress": "\(.*\)".*/\1/p')
 is "container to container" "$(run t wget -qO- http://$IP/)" page
+BLOODY_ROOT=$W/other $V build -t t "$W/base" >/dev/null 2>&1; BLOODY_ROOT=$W/other $V run -d --name web2 t sleep 30 >/dev/null
+IP2=$(BLOODY_ROOT=$W/other $V inspect web2 | sed -n 's/.*"IPAddress": "\(.*\)".*/\1/p')
+is "another data folder gets another address" "$([ -n "$IP2" ] && [ "$IP2" != "$IP" ] && echo differs || echo "$IP and $IP2")" differs
+BLOODY_ROOT=$W/other $V rm -f web2 >/dev/null
 is "--net none has only loopback" "$(run --net none t ls /sys/class/net)" lo
 is "own loopback works" "$(run --net none t ping -c1 -W1 127.0.0.1 | grep -c '1 packets received')" 1
 

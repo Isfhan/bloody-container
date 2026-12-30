@@ -229,6 +229,8 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
     // `-t` from a real terminal gets a terminal of its own; `-i` from a pipe shares the pipe.
     let console: Option<Console> = if s.interactive && Kernel.isatty(0) == 1 { .Some(Console.open()?) } else { .None }
     let ip = ""
+    // Holds `ip` for as long as the container runs.
+    let lease: i32 = -1
     let started = std.time.wall_ns()
     let pid: i32 = (Kernel.clone(56, flags, 0, 0, 0, 0) catch { e => fail sys_oops("make namespaces", e) }).to_i32()
     if pid == 0 {
@@ -261,10 +263,14 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
         join_cgroup(id, pid)?
         if s.net == "bridge" {
             locked() {
+                let net = lock_network()?
+                defer shut(net)
                 ensure_bridge()?
                 let used: Vec<str> = []
                 for o in all_containers()? { if o.state.status == "running" { used.push(o.state.ip.clone()) } }
-                ip = free_ip(used)?
+                let (free, held) = lease_ip(used)?
+                ip = free
+                lease = held
                 // Saved inside the lock, so that nobody else is given the same address.
                 save_state(id, State { status: "running", pid, shim: Kernel.getpid(), shim_born: born(Kernel.getpid()), ip: ip.clone(), started })?
                 plug_in(id, pid)?
@@ -293,6 +299,7 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
     }
     let code = wait_for(pid)?
     unpublish(s.ports, ip)
+    if lease >= 0 { shut(lease) }
     let oom = was_oom_killed(id)
     drop_cgroup(id)
     shut(log)
