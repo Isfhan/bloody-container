@@ -2,25 +2,80 @@
 namespace bloody
 
 @derive(Eq, Show)
-struct Step { op: str, flags: Map<str, str>, args: str, line: u64 }
+struct Step { op: str, flags: Map<str, str>, args: str, line: u64, mounts: Vec<str> = [], docs: Vec<Heredoc> = [] }
+
+/// `<<NAME` in a RUN or COPY and the lines up to NAME that belong to it. `raw` is all of it as it
+/// stands in the Dockerfile; `plain` means that variables in it are left alone.
+@derive(Eq, Show)
+struct Heredoc { name: str, body: str, raw: str, plain: bool }
 
 /// Splits a Dockerfile into instructions: joins continued lines and drops comments.
 fn parse_dockerfile(text: str) -> Vec<Step> fails { Oops } {
     let out: Vec<Step> = []
     let held = ""
     let first: u64 = 0
+    let all: Vec<str> = []
+    for l in text.lines() { all.push(l.clone()) }
     let n: u64 = 0
-    for raw in text.lines() {
+    while n < all.len() {
+        let line = all[n].trim().clone()
         n += 1
-        let line = raw.trim().clone()
         if line.is_empty() || line.starts_with("#") { continue }
         if held.is_empty() { first = n }
         if line.ends_with("\\") { held.push(line[0..line.len() - 1]); continue }
         held.push(line)
-        out.push(parse_step(held, first)?)
+        let st = parse_step(held, first)?
         held = ""
+        if (st.op == "RUN" || st.op == "COPY" || st.op == "ADD") && !st.args.starts_with("[") {
+            for d in heredocs_in(st.args) {
+                let doc = d.clone()
+                // `<<-` takes the tabs in front of each line away.
+                let strip = doc.name.starts_with("-")
+                if strip { doc.name = doc.name[1..doc.name.len()].clone() }
+                let closed = false
+                while n < all.len() && !closed {
+                    let l = all[n].clone()
+                    n += 1
+                    if l.ends_with("\r") { l = l[0..l.len() - 1].clone() }
+                    doc.raw.push("$l\n")
+                    if strip { while l.starts_with("\t") { l = l[1..l.len()].clone() } }
+                    if l == doc.name { closed = true } else { doc.body.push("$l\n") }
+                }
+                if !closed { fail Oops { msg: "Dockerfile line ${st.line}: <<${doc.name} is never closed" } }
+                st.docs.push(doc)
+            }
+        }
+        out.push(st)
     }
     if !held.is_empty() { out.push(parse_step(held, first)?) }
+    out
+}
+
+/// The heredocs a line opens, by name; a "-" in front of the name stands for `<<-`. Only a word of
+/// its own counts, as in the shell's own `cat <<EOF`; `<<<` and what is in quotes do not.
+fn heredocs_in(args: str) -> Vec<Heredoc> {
+    let out: Vec<Heredoc> = []
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < args.len() {
+        let c = args.byte(i)
+        if quote != 0 { if c == quote { quote = 0 }; i += 1; continue }
+        if c == '\\' { i += 2; continue }
+        let starts = i == 0 || args.byte(i - 1) == ' ' || args.byte(i - 1) == '\t'
+        if !(starts && args[i..args.len()].starts_with("<<")) { if c == '"' || c == '\'' { quote = c }; i += 1; continue }
+        let j = i + 2
+        let dash = j < args.len() && args.byte(j) == '-'
+        if dash { j += 1 }
+        let q: u8 = if j < args.len() && (args.byte(j) == '"' || args.byte(j) == '\'') { args.byte(j) } else { 0 }
+        if q != 0 { j += 1 }
+        let from = j
+        while j < args.len() && is_name_byte(args.byte(j)) { j += 1 }
+        let name = args[from..j].clone()
+        let ok = !name.is_empty() && !(name.byte(0) >= '0' && name.byte(0) <= '9')
+        if ok && q != 0 { ok = j < args.len() && args.byte(j) == q; j += 1 }
+        if ok && (j >= args.len() || args.byte(j) == ' ' || args.byte(j) == '\t') { out.push(Heredoc { name: if dash { "-$name" } else { name }, body: "", raw: "", plain: q != 0 }) }
+        i = std.num.max(j, i + 2)
+    }
     out
 }
 
@@ -30,16 +85,19 @@ fn parse_step(text: str, line: u64) -> Step fails { Oops } {
     let op = std.text.ascii_upper_str(words[0..cut].clone())
     let args = words[cut..words.len()].trim()
     if args.is_empty() { fail Oops { msg: "Dockerfile line $line: $op needs an argument" } }
-    if args.contains("<<") && (op == "RUN" || op == "COPY") && args.contains("<<EOF") { fail Oops { msg: "Dockerfile line $line: heredocs are not supported yet" } }
     let flags: Map<str, str> = Map.new()
+    let mounts: Vec<str> = []
     while args.starts_with("--") {
         let end = args.find(" ") ?? args.len()
         let flag = args[2..end].clone()
-        let eq = flag.find("=") ?? fail Oops { msg: "Dockerfile line $line: bad flag --$flag" }
-        flags.insert(flag[0..eq].clone(), flag[eq + 1..flag.len()].clone())
+        let eq = flag.find("=") ?? flag.len()
+        let value: str = if eq < flag.len() { flag[eq + 1..flag.len()].clone() } else { "true" }
+        // There can be several of these.
+        if flag[0..eq] == "mount" { mounts.push(value) } else { flags.insert(flag[0..eq].clone(), value) }
         args = args[end..args.len()].trim()
     }
-    Step { op, flags, args, line }
+    if op != "RUN" && mounts.len() > 0 { fail Oops { msg: "Dockerfile line $line: --mount is for RUN" } }
+    Step { op, flags, args, line, mounts }
 }
 
 /// `["a", "b"]` as it is, anything else through the shell.
@@ -133,10 +191,29 @@ fn cache_put(key: str, id: str) needs { Kernel, std.sys.Host } fails { Oops } {
     write_file("${root()}/buildcache/$key", id)?
 }
 
+/// What a build may be told besides where its files are.
+pub struct Plan {
+    /// `KEY=value` for the Dockerfile's ARGs.
+    pub args: Vec<str> = []
+    /// Do every step again.
+    pub fresh: bool = false
+    /// Stop after this stage.
+    pub target: str = ""
+    pub labels: Map<str, str> = Map.new()
+}
+
 /// Builds `file` with `dir` as its context and returns the image ID.
 pub fn build(dir: str, file: str, args: Vec<str>, fresh: bool) -> str needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Oops } {
+    build_by(dir, file, Plan { args: args.clone(), fresh })?
+}
+
+pub fn build_by(dir: str, file: str, plan: Plan) -> str needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Oops } {
+    let args = plan.args
+    let fresh = plan.fresh
     let steps = parse_dockerfile(read_file(file)?)?
     let context = std.sys.Fs.resolve(dir) catch { e => fail io_oops(e) }
+    let hidden = ignore_for(context, file)?
+    let reached = false
     let done: Vec<Stage> = []
     let cur: Option<Stage> = .None
     let global: Vec<str> = []
@@ -145,7 +222,8 @@ pub fn build(dir: str, file: str, args: Vec<str>, fresh: bool) -> str needs { Ke
         n += 1
         std.sys.Stdio.eprintln("[$n/${steps.len()}] ${st.op} ${st.args}")
         if st.op == "FROM" {
-            if move cur is .Some(s) { done.push(s) }
+            if std.mem.take(mut cur) is .Some(s) { reached = is_target(s, done.len(), plan.target); done.push(s) }
+            if reached { break }
             let w = split_words(expand(st.args, global))
             let name: str = if w.len() == 3 && std.text.ascii_upper_str(w[1]) == "AS" { w[2].clone() } else { "" }
             let earlier: Option<Image> = .None
@@ -169,38 +247,64 @@ pub fn build(dir: str, file: str, args: Vec<str>, fresh: bool) -> str needs { Ke
             continue
         }
         let s = std.mem.take(mut cur) ?? fail Oops { msg: "Dockerfile line ${st.line}: ${st.op} before FROM" }
-        step(mut s, st, done, context, fresh)?
+        step(mut s, st, done, context, hidden, fresh)?
         cur = .Some(s)
     }
-    let last = cur ?? fail Oops { msg: "the Dockerfile has no FROM" }
+    let last = if reached { done[done.len() - 1].clone() } else { cur ?? fail Oops { msg: "the Dockerfile has no FROM" } }
+    if !plan.target.is_empty() && !reached && !is_target(last, done.len(), plan.target) { fail Oops { msg: "the Dockerfile has no stage ${plan.target}" } }
+    if plan.labels.len() > 0 {
+        let all = last.run.labels.clone() ?? Map.new()
+        plan.labels.for_each { k, v => all.insert(k.clone(), v.clone()) }
+        last.run.labels = .Some(all)
+    }
     last.finish()?
 }
 
-fn step(mut s: Stage, st: Step, done: Vec<Stage>, context: str, fresh: bool) needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
+fn is_target(s: Stage, number: u64, target: str) -> bool { !target.is_empty() && (std.text.ascii_lower_str(s.name) == std.text.ascii_lower_str(target) || "$number" == target) }
+
+fn step(mut s: Stage, st: Step, done: Vec<Stage>, context: str, hidden: Ignore, fresh: bool) needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
     let scope = s.scope()
     match st.op {
         "RUN" => {
             let argv = exec_or_shell(st.args)
-            if !st.args.starts_with("[") { argv = s.shell.clone(); argv.push(st.args.clone()) }
-            let key = sha256_hex(std.bytes.of_str(std.text.join([std.text.join(s.config.rootfs.diff_ids, ","), "RUN", std.text.join(argv, "\0"), std.text.join(scope, "\0"), s.run.user.clone() ?? "", s.run.working_dir.clone() ?? ""], "\n")))
+            for k in st.flags.keys_view() { if k != "network" { fail Oops { msg: "Dockerfile line ${st.line}: --$k is not supported" } } }
+            let net = st.flags.lookup("network") ?? "default"
+            if net != "default" && net != "none" { fail Oops { msg: "Dockerfile line ${st.line}: --network=$net is not supported" } }
+            let tmp = temp_dir()?
+            defer remove_tree(tmp)
+            let held: Vec<i32> = []
+            let binds: Vec<Bind> = []
+            if !st.args.starts_with("[") {
+                argv = s.shell.clone()
+                argv.push(run_text(st, tmp, mut binds)?)
+                if binds.len() > 0 { argv = [binds[0].to.clone()] }
+            }
+            let seen = "${net}\n${if st.docs.len() > 0 { st.docs[0].body.clone() } else { "" }}"
+            for i in 0..st.mounts.len() { seen.push("\n${mount_for(s, st.mounts[i], done, context, hidden, scope, "$tmp/mount$i", st.line, mut binds, mut held)?}") }
+            let key = sha256_hex(std.bytes.of_str(std.text.join([std.text.join(s.config.rootfs.diff_ids, ","), "RUN", std.text.join(argv, "\0"), std.text.join(scope, "\0"), s.run.user.clone() ?? "", s.run.working_dir.clone() ?? "", seen], "\n")))
             let have: Option<str> = if fresh { .None } else { cache_get(key) }
             let layer = if have is .Some(id) { std.sys.Stdio.eprintln("  cached"); id.clone() } else {
-                let id = run_step(s, argv, scope, st.line)?
+                let id = run_step(s, argv, scope, binds, net, st.line)?
                 cache_put(key, id)?
                 id
             }
+            for fd in held { shut(fd) }
             s.record("RUN ${st.args}", .Some(layer))
         }
         "COPY" | "ADD" => {
             let from = context.clone()
+            let sees = hidden.clone()
             let tmp = temp_dir()?
             defer remove_tree(tmp)
             for k in st.flags.keys_view() { if k != "from" && k != "chown" && k != "chmod" && k != "link" { fail Oops { msg: "Dockerfile line ${st.line}: --$k is not supported" } } }
-            if st.flags.lookup("from") is .Some(f) { from = other_root(f, done, tmp)? }
+            if st.flags.lookup("from") is .Some(f) { from = other_root(f, done, tmp)?; sees = Ignore {} }
             let w: Vec<str> = if st.args.starts_with("[") { exec_or_shell(st.args) } else { split_words(st.args) }
             for i in 0..w.len() { w[i] = expand(w[i], scope) }
             if w.len() < 2 { fail Oops { msg: "Dockerfile line ${st.line}: ${st.op} needs a source and a destination" } }
-            copy_layer(s, w, from, st.flags, "$tmp/copy.tar", st.line)?
+            if st.op == "ADD" {
+                for i in 0..w.len() - 1 { for p in ["http://", "https://", "git://", "git@", "ftp://"] { if std.text.ascii_lower_str(w[i]).starts_with(p) { fail Oops { msg: "Dockerfile line ${st.line}: ADD of a URL is not supported; download it in a RUN step and check its hash there" } } } }
+            }
+            copy_layer(s, st, w, from, sees, scope, tmp, "$tmp/copy.tar")?
             let layer = add_layer("$tmp/copy.tar")?
             s.record("${st.op} ${st.args}", .Some(layer))
         }
@@ -230,6 +334,19 @@ fn step(mut s: Stage, st: Step, done: Vec<Stage>, context: str, fresh: bool) nee
             s.run.cmd = .None
             s.record("ENTRYPOINT ${st.args}", .None)
         }
+        "VOLUME" => {
+            // Recorded in the image. Nothing is put there unless whoever runs it says what.
+            let all = s.run.volumes.clone() ?? Map.new()
+            for v in if st.args.starts_with("[") { exec_or_shell(st.args) } else { split_words(st.args) } {
+                let at = expand(v, scope)
+                if !at.starts_with("/") { fail Oops { msg: "Dockerfile line ${st.line}: VOLUME needs a full path, not $at" } }
+                all.insert(at, Nothing {})
+            }
+            s.run.volumes = .Some(all)
+            s.record("VOLUME ${st.args}", .None)
+        }
+        "HEALTHCHECK" => { s.run.healthcheck = .Some(parse_health(st, s.shell)?); s.record("HEALTHCHECK ${st.args}", .None) }
+        "MAINTAINER" => s.record("MAINTAINER ${st.args}", .None),
         "SHELL" => { s.shell = exec_or_shell(st.args) }
         "STOPSIGNAL" => { s.run.stop_signal = .Some(expand(st.args, scope)) }
         "EXPOSE" => {
@@ -244,11 +361,147 @@ fn step(mut s: Stage, st: Step, done: Vec<Stage>, context: str, fresh: bool) nee
 
 fn with_shell(shell: Vec<str>, line: str) -> Vec<str> { let v = shell.clone(); v.push(line.clone()); v }
 
+/// `HEALTHCHECK [--interval=30s ...] CMD ...` or `HEALTHCHECK NONE`, as the image config has it.
+fn parse_health(st: Step, shell: Vec<str>) -> Health fails { Oops } {
+    let h = Health {}
+    for k in st.flags.keys_view() {
+        let v = st.flags.lookup(k) ?? ""
+        let bad = Oops { msg: "Dockerfile line ${st.line}: bad --$k: $v" }
+        if k == "retries" { h.retries = .Some((std.num.parse_u64(v) ?? fail bad).to_i64()); continue }
+        let ns: Option<i64> = .Some(span_ns(v) ?? fail bad)
+        match k {
+            "interval" => { h.interval = ns }
+            "timeout" => { h.timeout = ns }
+            "start-period" => { h.start_period = ns }
+            "start-interval" => { h.start_interval = ns }
+            _ => fail Oops { msg: "Dockerfile line ${st.line}: --$k is not supported" },
+        }
+    }
+    let cut = st.args.find(" ") ?? st.args.len()
+    let rest = st.args[cut..st.args.len()].trim().clone()
+    match std.text.ascii_upper_str(st.args[0..cut].clone()) {
+        "NONE" => { h.check = .Some(["NONE"]) }
+        "CMD" => {
+            if rest.is_empty() { fail Oops { msg: "Dockerfile line ${st.line}: HEALTHCHECK CMD needs a command" } }
+            let list: Option<Vec<str>> = if rest.starts_with("[") { try std.json.decode<Vec<str>>(rest) } else { .None }
+            let words: Vec<str> = if list.is_some() { ["CMD"] } else { ["CMD-SHELL", rest] }
+            if list is .Some(l) { for w in l { words.push(w.clone()) } }
+            h.check = .Some(words)
+        }
+        _ => fail Oops { msg: "Dockerfile line ${st.line}: HEALTHCHECK wants CMD or NONE" },
+    }
+    h
+}
+
+/// "1m30s" or "500ms" in nanoseconds, as Go writes spans of time.
+pub fn span_ns(s: str) -> Option<i64> {
+    if s == "0" { return .Some(0) }
+    let sum: i64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let from = i
+        while i < s.len() && ((s.byte(i) >= '0' && s.byte(i) <= '9') || s.byte(i) == '.') { i += 1 }
+        let n = std.num.parse_f64(s[from..i].clone()) ?? return .None
+        let at = i
+        while i < s.len() && s.byte(i) >= 'a' && s.byte(i) <= 'z' { i += 1 }
+        let unit = match s[at..i].clone() { "ns" => 1.0, "us" => 1.0e3, "ms" => 1.0e6, "s" => 1.0e9, "m" => 6.0e10, "h" => 3.6e12, _ => return .None }
+        if n * unit > 1.0e18 { return .None }
+        sum += (n * unit).to_i64()
+        if sum > 1_000_000_000_000_000_000 { return .None }
+    }
+    if s.is_empty() { .None } else { .Some(sum) }
+}
+
+/// What a RUN gives to the shell. A RUN that is only a heredoc is a script: with `#!` it becomes a
+/// file for its own interpreter, which is mounted where nothing of it stays in the image.
+fn run_text(st: Step, tmp: str, mut binds: Vec<Bind>) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    if st.docs.len() == 0 { return st.args.clone() }
+    if st.args.contains(" ") || st.args.contains("\t") {
+        // The shell knows heredocs itself.
+        let all = "${st.args}\n"
+        for d in st.docs { all.push(d.raw) }
+        return all
+    }
+    let body = st.docs[0].body
+    if body.starts_with("#!") {
+        write_file("$tmp/script", body)?
+        let _ = Kernel.chmod(z("$tmp/script"), 493) catch { e => fail sys_oops("chmod", e) }
+        binds.push(Bind { from: "$tmp/script", to: "/dev/heredoc", read_only: true })
+    }
+    body.clone()
+}
+
+/// Gets ready one `--mount` of a RUN and returns what the build cache has to know of it. A bind
+/// mount shows a copy of the files, so that a step sees nothing `.dockerignore` hides and cannot
+/// change anything outside; a cache is a folder kept between builds.
+fn mount_for(s: Stage, text: str, done: Vec<Stage>, context: str, hidden: Ignore, scope: Vec<str>, tmp: str, line: u64, mut binds: Vec<Bind>, mut held: Vec<i32>) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    let o: Map<str, str> = Map.new()
+    for part in text.split(",") {
+        let cut = part.find("=") ?? part.len()
+        let key: str = match part[0..cut].clone() { "dst" | "destination" => "target", "src" => "source", "ro" => "readonly", "rw" => "readwrite", k => k }
+        o.insert(key, if cut < part.len() { expand(part[cut + 1..part.len()].clone(), scope) } else { "true" })
+    }
+    let kind = o.lookup("type") ?? "bind"
+    let target = o.lookup("target") ?? ""
+    let at = "Dockerfile line $line: --mount=$text"
+    if kind != "cache" && kind != "bind" { fail Oops { msg: "$at: $kind mounts are not supported" } }
+    let known: Vec<str> = if kind == "cache" { ["type", "target", "id", "sharing", "readonly", "readwrite", "mode", "uid", "gid"] } else { ["type", "target", "source", "from", "readonly", "readwrite"] }
+    for k in o.keys_view() { if !known.contains(k) { fail Oops { msg: "$at: $k is not supported" } } }
+    if target.is_empty() { fail Oops { msg: "$at needs a target" } }
+    if !target.starts_with("/") { target = "/${s.run.working_dir.clone() ?? ""}/$target" }
+    target = std.path.normalize(target)
+    if target == "/" { fail Oops { msg: "$at cannot take the place of /" } }
+    if kind == "cache" {
+        // Hashed, as an id may hold anything.
+        let dir = "${root()}/buildmounts/${sha256_hex(std.bytes.of_str(o.lookup("id") ?? target))}"
+        let mode = octal(o.lookup("mode") ?? "755")? & 4095
+        if !exists(dir) {
+            mkdirs("${root()}/buildmounts", 448)?
+            mkdirs(dir, 493)?
+            let (uid, gid) = (std.num.parse_u64(o.lookup("uid") ?? "0") ?? 0, std.num.parse_u64(o.lookup("gid") ?? "0") ?? 0)
+            if uid > 0xffff_fffe || gid > 0xffff_fffe { fail Oops { msg: "$at: bad owner" } }
+            let _ = Kernel.lchown(z(dir), uid.to_u32(), gid.to_u32()) catch { e => fail sys_oops("chown", e) }
+            let _ = Kernel.chmod(z(dir), mode) catch { e => fail sys_oops("chmod", e) }
+        }
+        let sharing = o.lookup("sharing") ?? "shared"
+        if sharing != "shared" && sharing != "locked" { fail Oops { msg: "$at: sharing=$sharing is not supported" } }
+        if sharing == "locked" {
+            let fd = Kernel.open(z("$dir.lock"), O_RDWR | O_CREAT | O_CLOEXEC, 384u32) catch { e => fail sys_oops("open the cache's lock", e) }
+            held.push(fd)
+            let _ = Kernel.flock(fd, 2) catch { e => fail sys_oops("lock the cache", e) }
+        }
+        binds.push(Bind { from: dir, to: target, read_only: (o.lookup("readonly") ?? "false") == "true" })
+        return text.clone()
+    }
+    mkdirs("$tmp/files", 448)?
+    let from = context.clone()
+    let sees = hidden.clone()
+    if o.lookup("from") is .Some(f) { from = other_root(f, done, tmp)?; sees = Ignore {} }
+    let source = std.path.normalize("/${o.lookup("source") ?? ""}")
+    let hits = glob(from, if source == "/" { "." } else { source.replace("*", "[*]").replace("?", "[?]") }, sees, line)?
+    let whole = lstat("$from${hits[0]}") ?? fail Oops { msg: "$at: $source is not there" }
+    let fd = open_write("$tmp/files.tar")?
+    let w = tar.Writer.with_options(tar.Options { validate_paths: false })
+    let out: Vec<u8> = []
+    let keep = Copying { fd, uid: 0, gid: 0, mode: .None, same_owner: o.contains("from") }
+    if whole.is_dir() { copy_tree("$from${hits[0]}", "/m", hits[0], sees, keep, mut w, mut out)? } else { copy_one("$from${hits[0]}", "/m", whole, keep, mut w, mut out)? }
+    w.finish(mut out) catch { e => fail Oops { msg: "tar: $e" } }
+    write_all(fd, out.view_of())?
+    shut(fd)
+    let sum = hash_file("$tmp/files.tar")?
+    if whole.is_dir() { mkdirs("$tmp/files/m", 493)? }
+    unpack("$tmp/files.tar", "$tmp/files", false)?
+    // A link would be followed out here, on the way to the mount.
+    if lstat("$tmp/files/m") is .Some(m) { if m.is_link() { fail Oops { msg: "$at: $source is a symbolic link" } } }
+    binds.push(Bind { from: "$tmp/files/m", to: target, read_only: (o.lookup("readwrite") ?? "false") != "true" })
+    "$text $sum"
+}
+
 /// Runs a command on top of the stage so far and turns what it changed into a layer.
-fn run_step(s: Stage, argv: Vec<str>, scope: Vec<str>, line: u64) -> str needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
+fn run_step(s: Stage, argv: Vec<str>, scope: Vec<str>, binds: Vec<Bind>, net: str, line: u64) -> str needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
     let img = Image { id: "", config: s.config.clone() }
     img.config.config = .Some(s.run.clone())
-    let id = create_from(Request { image: "build", entrypoint: .Some(argv.clone()), env: scope.clone() }, img)?
+    let id = create_from(Request { image: "build", entrypoint: .Some(argv.clone()), env: scope.clone(), binds: binds.clone(), net: if net == "none" { "none" } else { "bridge" } }, img)?
     let home = home_of(id)
     defer remove_tree(home)
     let code = start_here(id)?
@@ -325,7 +578,9 @@ fn look_up(layers: Vec<str>, path: str) -> (str, bool) needs { Kernel, std.sys.H
 }
 
 /// Writes the files a COPY adds as a layer tar.
-fn copy_layer(s: Stage, words: Vec<str>, from: str, flags: Map<str, str>, to: str, line: u64) needs { Kernel, std.sys.Host } fails { Oops } {
+/// ADD unpacks an archive from here where it goes, instead of copying it.
+fn copy_layer(s: Stage, st: Step, words: Vec<str>, from: str, sees: Ignore, scope: Vec<str>, tmp: str, to: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    let (flags, line) = (st.flags.clone(), st.line)
     let dest = words[words.len() - 1].clone()
     let into_dir = dest.ends_with("/") || dest == "." || words.len() > 2
     if !dest.starts_with("/") { dest = "/${s.run.working_dir.clone() ?? ""}/$dest" }
@@ -342,13 +597,32 @@ fn copy_layer(s: Stage, words: Vec<str>, from: str, flags: Map<str, str>, to: st
     let out: Vec<u8> = []
     let keep = Copying { fd, uid: owner.uid.to_u64(), gid: owner.gid.to_u64(), mode, same_owner: flags.contains("from") && !flags.contains("chown") }
     for i in 0..words.len() - 1 {
-        for src in glob(from, words[i], line)? {
+        let doc: Option<Heredoc> = .None
+        for d in st.docs { if words[i] == "<<${d.name}" || words[i] == "<<-${d.name}" { doc = .Some(d.clone()) } }
+        if doc is .Some(d) {
+            let target: str = if there || into_dir { "${if real == "/" { "" } else { real.clone() }}/${d.name}" } else { real.clone() }
+            let body = if d.plain { d.body.clone() } else { expand(d.body, scope) }
+            let h = tar.Header { path: target[1..target.len()].clone(), kind: .Regular, mode: keep.mode.clone() ?? 420, uid: keep.uid, gid: keep.gid, mtime: std.time.wall_ns() / 1_000_000_000, size: body.len() }
+            w.write_entry(h, std.bytes.of_str(body), mut out) catch { e => fail Oops { msg: "tar $target: $e" } }
+            continue
+        }
+        for src in glob(from, words[i], sees, line)? {
             let path = "$from$src"
             let .Some(m) = lstat(path) else { fail Oops { msg: "Dockerfile line $line: ${words[i]} is not in the build context" } }
-            if m.is_dir() {
+            if st.op == "ADD" && m.is_file() && is_archive(path, "$tmp/plain.tar", line)? {
+                let dir = "$tmp/unpacked"
+                mkdirs(dir, 493)?
+                unpack(if exists("$tmp/plain.tar") { "$tmp/plain.tar" } else { path }, dir, false)?
+                let as_is = Copying { fd, uid: keep.uid, gid: keep.gid, mode: .None, same_owner: !flags.contains("chown") }
+                copy_tree(dir, real, "/", Ignore {}, as_is, mut w, mut out)?
+                write_all(fd, out.view_of())?
+                out.clear()
+                std.sys.Fs.remove_tree(dir) catch { e => fail io_oops(e) }
+                let _ = try Kernel.unlink(z("$tmp/plain.tar"))
+            } else if m.is_dir() {
                 // A directory's contents are copied, not the directory itself.
                 if !there { put_entry(mut w, keep.header(real, m), mut out)? }
-                copy_tree(path, real, keep, mut w, mut out)?
+                copy_tree(path, real, src, sees, keep, mut w, mut out)?
             } else {
                 let target: str = if there || into_dir { "${if real == "/" { "" } else { real.clone() }}/${split_name(src).1}" } else { real.clone() }
                 copy_one(path, target, m, keep, mut w, mut out)?
@@ -358,6 +632,20 @@ fn copy_layer(s: Stage, words: Vec<str>, from: str, flags: Map<str, str>, to: st
     w.finish(mut out) catch { e => fail Oops { msg: "tar: $e" } }
     write_all(fd, out.view_of())?
     shut(fd)
+}
+
+/// Whether ADD would unpack the file `path`: a tar, plain or compressed. If it is compressed, its
+/// contents are left in `plain`, which exists only then.
+fn is_archive(path: str, plain: str, line: u64) -> bool needs { Kernel } fails { Oops } {
+    let packed = unsqueeze(path, plain)?
+    let fd = open_read(if packed { plain } else { path })?
+    let b = read_rest(fd, 512)?
+    shut(fd)
+    if b.len() >= 262 && b[257] == 'u' && b[258] == 's' && b[259] == 't' && b[260] == 'a' && b[261] == 'r' { return true }
+    if packed { let _ = try Kernel.unlink(z(plain)) }
+    // xz and bzip2, which Docker unpacks as well.
+    if (b.len() > 5 && b[0] == 0xfd && b[1] == '7' && b[2] == 'z') || (b.len() > 9 && b[0] == 'B' && b[1] == 'Z' && b[2] == 'h' && b[4] == 0x31 && b[5] == 0x41) { fail Oops { msg: "Dockerfile line $line: ADD cannot unpack xz or bzip2 archives; COPY it and unpack it in a RUN step" } }
+    false
 }
 
 fn octal(s: str) -> u32 fails { Oops } {
@@ -388,12 +676,19 @@ fn Copying.header(k: Copying, name: str, m: Meta) -> tar.Header {
     }
 }
 
-fn copy_tree(dir: str, to: str, k: Copying, mut w: tar.Writer, mut out: Vec<u8>) needs { Kernel, std.sys.Host } fails { Oops } {
+/// `rel` is where `dir` is in the build context, for `sees` to judge by.
+fn copy_tree(dir: str, to: str, rel: str, sees: Ignore, k: Copying, mut w: tar.Writer, mut out: Vec<u8>) needs { Kernel, std.sys.Host } fails { Oops } {
     for name in list_dir(dir)? {
         let path = "$dir/$name"
         let target = "${if to == "/" { "" } else { to.clone() }}/$name"
         let .Some(m) = lstat(path) else { continue }
-        if m.is_dir() { put_entry(mut w, k.header(target, m), mut out)?; copy_tree(path, target, k, mut w, mut out)? }
+        let inner = "${if rel == "/" { "" } else { rel.clone() }}/$name"
+        if sees.hides(inner) {
+            // Something further in may have been brought back.
+            if m.is_dir() && sees.brings_back { copy_tree(path, target, inner, sees, k, mut w, mut out)? }
+            continue
+        }
+        if m.is_dir() { put_entry(mut w, k.header(target, m), mut out)?; copy_tree(path, target, inner, sees, k, mut w, mut out)? }
         else { copy_one(path, target, m, k, mut w, mut out)? }
     }
 }
@@ -417,18 +712,53 @@ fn copy_one(path: str, target: str, m: Meta, k: Copying, mut w: tar.Writer, mut 
     w.end_entry(mut out) catch { e => fail Oops { msg: "tar $target: $e" } }
 }
 
-/// The files under `root` that `pattern` names; `*` and `?` work in its last part. A pattern
+/// The files under `root` that `pattern` names; `*`, `?` and `[a-z]` work in its last part. A pattern
 /// cannot climb above `root`, and neither can a symbolic link on the way to a match.
-fn glob(base: str, pattern: str, line: u64) -> Vec<str> needs { Kernel, std.sys.Host } fails { Oops } {
+fn glob(base: str, pattern: str, sees: Ignore, line: u64) -> Vec<str> needs { Kernel, std.sys.Host } fails { Oops } {
     let p = std.path.normalize("/$pattern")
     let (dir, leaf) = split_name(p)
     let real = std.sys.Fs.resolve("$base$dir") catch { _ => fail Oops { msg: "Dockerfile line $line: $pattern is not in the build context" } }
     if real != base && !real.starts_with("$base/") { fail Oops { msg: "Dockerfile line $line: $pattern leads out of the build context" } }
-    if !leaf.contains("*") && !leaf.contains("?") { return [p] }
+    // Judged by where it really is as well, or a link would get round the rules. From here on only
+    // that place counts, also for what is further in.
+    let inside = real[base.len()..real.len()].clone()
     let out: Vec<str> = []
-    for name in list_dir("$base$dir")? { if matches(leaf, name) { out.push(if dir == "/" { "/$name" } else { "$dir/$name" }) } }
+    if !leaf.contains("*") && !leaf.contains("?") && !leaf.contains("[") {
+        if p != "/" && (sees.hides(p) || sees.hides("$inside/$leaf")) {
+            let is_dir = if lstat("$base$p") is .Some(m) { m.is_dir() } else { false }
+            if !(is_dir && sees.brings_back) { fail Oops { msg: "Dockerfile line $line: $pattern is not in the build context: .dockerignore leaves it out" } }
+        }
+        return [if p == "/" { p } else { "$inside/$leaf" }]
+    }
+    for name in list_dir("$base$dir")? {
+        let at: str = if dir == "/" { "/$name" } else { "$dir/$name" }
+        if matches(leaf, name) && !sees.hides(at) && !sees.hides("$inside/$name") { out.push("$inside/$name") }
+    }
     if out.len() == 0 { fail Oops { msg: "Dockerfile line $line: nothing matches $pattern" } }
     out
+}
+
+/// Whether the one character at `i` of a pattern, which may be `?`, `[a-z]`, `[^a-z]` or have a
+/// backslash in front, fits `c`; and where the pattern goes on. `None` at its end or at a `*`.
+fn one_fits(p: str, i: u64, c: u8) -> Option<(bool, u64)> {
+    if i >= p.len() || p.byte(i) == '*' { return .None }
+    if p.byte(i) == '?' { return .Some((true, i + 1)) }
+    if p.byte(i) == '\\' && i + 1 < p.len() { return .Some((p.byte(i + 1) == c, i + 2)) }
+    if p.byte(i) != '[' { return .Some((p.byte(i) == c, i + 1)) }
+    let j = i + 1
+    let not = j < p.len() && (p.byte(j) == '^' || p.byte(j) == '!')
+    if not { j += 1 }
+    let first = j
+    let hit = false
+    while j < p.len() && (p.byte(j) != ']' || j == first) {
+        let lo = p.byte(j)
+        let hi = lo
+        if j + 2 < p.len() && p.byte(j + 1) == '-' && p.byte(j + 2) != ']' { hi = p.byte(j + 2); j += 2 }
+        if c >= lo && c <= hi { hit = true }
+        j += 1
+    }
+    // One that is never closed is just a bracket.
+    if j >= p.len() { .Some((c == '[', i + 1)) } else { .Some((hit != not, j + 1)) }
 }
 
 fn matches(pattern: str, name: str) -> bool {
@@ -436,13 +766,30 @@ fn matches(pattern: str, name: str) -> bool {
     let j: u64 = 0
     let star: Option<(u64, u64)> = .None
     while j < name.len() {
-        if i < pattern.len() && (pattern.byte(i) == '?' || pattern.byte(i) == name.byte(j)) && pattern.byte(i) != '*' { i += 1; j += 1 }
-        else if i < pattern.len() && pattern.byte(i) == '*' { star = .Some((i, j)); i += 1 }
-        else if star is .Some(at) { let (si, sj) = at; i = si + 1; j = sj + 1; star = .Some((si, sj + 1)) }
-        else { return false }
+        if one_fits(pattern, i, name.byte(j)) is .Some(o) { if o.0 { i = o.1; j += 1; continue } }
+        else if i < pattern.len() { star = .Some((i, j)); i += 1; continue }
+        if star is .Some(at) { let (si, sj) = at; i = si + 1; j = sj + 1; star = .Some((si, sj + 1)) } else { return false }
     }
     while i < pattern.len() && pattern.byte(i) == '*' { i += 1 }
     i == pattern.len()
+}
+
+test "heredocs" {
+    let s = parse_dockerfile("FROM a\nRUN <<EOF\necho 1\n# kept\n\nEOF\nCOPY <<\"A\" <<-B /d/\n$$x\nA\n\ty\n\tB\nRUN cat <<<x && echo '<<Q' $$((1<<2))\nRUN python3 <<E2 && ls\nprint()\nE2\n")?
+    assert s.len() == 5
+    assert s[1].docs == [Heredoc { name: "EOF", body: "echo 1\n# kept\n\n", raw: "echo 1\n# kept\n\nEOF\n", plain: false }]
+    assert s[2].docs.len() == 2 && s[2].docs[0].plain && s[2].docs[0].body == "$$x\n" && s[2].docs[1].name == "B" && s[2].docs[1].body == "y\n"
+    assert s[3].docs.len() == 0 && s[4].docs.len() == 1 && s[4].args == "python3 <<E2 && ls"
+    assert (try parse_dockerfile("FROM a\nRUN <<EOF\nEOF2\n")).is_err()
+}
+
+test "health checks and spans of time" {
+    let s = parse_dockerfile("HEALTHCHECK --interval=1m30s --retries=2 CMD curl -f x || exit 1\nHEALTHCHECK NONE\nHEALTHCHECK CMD [\"a\",\"b\"]\nHEALTHCHECK --bogus=1s CMD x\nHEALTHCHECK ls\n")?
+    let h = parse_health(s[0], [])?
+    assert h.check == .Some(["CMD-SHELL", "curl -f x || exit 1"]) && h.interval == .Some(90_000_000_000) && h.retries == .Some(2)
+    assert parse_health(s[1], [])?.check == .Some(["NONE"]) && parse_health(s[2], [])?.check == .Some(["CMD", "a", "b"])
+    assert (try parse_health(s[3], [])).is_err() && (try parse_health(s[4], [])).is_err()
+    assert span_ns("1.5s") == .Some(1_500_000_000) && span_ns("500ms") == .Some(500_000_000) && span_ns("5") == .None && span_ns("") == .None && span_ns("9999999999h") == .None
 }
 
 test "a Dockerfile becomes steps" {
@@ -456,6 +803,7 @@ test "words, variables and patterns" {
     assert split_words(r#"A="x y" B=z\ w 'q r'"#) == ["A=x y", "B=z w", "q r"]
     let vars: Vec<str> = ["V=1", "E="]
     assert expand(r"a$V-${V}b ${E:-dflt} ${N:-n} $ \$V", vars) == r"a1-1b dflt n $ $V"
+    assert matches("[a-c]x[^0-9]*", "bxz1") && !matches("[a-c]x[^0-9]*", "bx11") && matches("[", "[") && matches(r"\*", "*") && !matches(r"\*", "a") && !matches("[*]", "a")
     assert matches("*.go", "a.go") && matches("a*b?", "axxbc") && !matches("*.go", "a.gob") && matches("*", "x")
     assert exec_or_shell(r#"["a","b c"]"#) == ["a", "b c"] && exec_or_shell("ls") == ["/bin/sh", "-c", "ls"]
 }

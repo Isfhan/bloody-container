@@ -57,7 +57,7 @@ pub struct Teller { pub to: i32 = -1 }
 /// Fails if whoever asked has gone, which is how a pull is cancelled.
 fn Teller.say(t: Teller, status: str, id: str, amount: Option<Amount>) needs { Kernel, std.sys.Host } fails { Oops } {
     if t.to < 0 {
-        if status == "Pull complete" || status == "Already exists" { std.sys.Stdio.eprintln("$id: ${std.text.ascii_lower_str(status)}") }
+        if status == "Pull complete" || status == "Already exists" || status == "Pushed" || status == "Layer already exists" { std.sys.Stdio.eprintln("$id: ${std.text.ascii_lower_str(status)}") }
         return
     }
     let line = Told { status: status.clone(), id: if id.is_empty() { .None } else { .Some(id.clone()) }, progressDetail: amount.clone() }
@@ -65,9 +65,51 @@ fn Teller.say(t: Teller, status: str, id: str, amount: Option<Amount>) needs { K
 }
 
 /// `tell` hears of the download of the layer `id`, if that is not empty.
-struct Session { r: Ref, token: str, tell: Teller = Teller {}, id: str = "" }
+/// `auth` is what the registry has given to show with each request, for `creds` or for nobody in
+/// particular; `scope` is what it is asked for.
+struct Session { r: Ref, auth: str = "", creds: Option<Creds> = .None, scope: str = "pull", tell: Teller = Teller {}, id: str = "", range: str = "" }
 
-fn is_local(host: str) -> bool { host.starts_with("localhost") || host.starts_with("127.") }
+/// Where the registry's own pages begin. Clear text only to this machine; all others need TLS.
+fn home_url(host: str) -> str { "${if is_local(host) { "http" } else { "https" }}://$host/" }
+
+/// Why a request came to nothing. Never what was sent or received, which may hold a secret.
+fn why(e: http.ClientError) -> str {
+    match e { .Request { kind, .. } => "$kind", .Response { status, kind, .. } => "HTTP $status, $kind" }
+}
+
+fn url_part(s: str) -> str { let out = ""; std.enc.push_percent(mut out, s, .Component); out }
+
+fn stream_config(host: str, max: u64) -> http.StreamConfig { http.StreamConfig { allow_http: is_local(host), allow_private_ips: host != "registry-1.docker.io", max_body_bytes: .Some(max) } }
+
+/// What a registry answered to one request.
+struct Answer { status: u16, location: str, digest: str, text: str }
+
+/// Sends one request, logging in if the registry asks for it, and does not follow redirects. The
+/// login goes only to the registry itself, though an answer may name another place to send to.
+fn call(mut s: Session, method: str, url: str, kind: str, body: Vec<u8>) -> Answer needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    let asked = false
+    while true {
+        let req = match method { "POST" => http.ClientRequest.post(url), "PUT" => http.ClientRequest.put(url), "PATCH" => http.ClientRequest.patch(url), "HEAD" => http.ClientRequest.head(url), _ => http.ClientRequest.get(url) }
+        req = (move req).with_timeout(http.ClientTimeout { connect_ms: 15_000, headers_ms: 300_000, idle_ms: 300_000, total_ms: 0 })
+        if method != "GET" && method != "HEAD" { req = (move req).with_bytes_body(body.clone()) }
+        if !kind.is_empty() { req = (move req).with_header("Content-Type", kind) catch { _ => fail Oops { msg: "bad header" } } }
+        if !s.range.is_empty() { req = (move req).with_header("Content-Range", s.range) catch { _ => fail Oops { msg: "bad header" } } }
+        let ours = url.starts_with(home_url(s.r.host))
+        if !s.auth.is_empty() && ours { req = (move req).with_header("Authorization", s.auth) catch { _ => fail Oops { msg: "bad login" } } }
+        let st = http.HttpStream.open(req, stream_config(s.r.host, 1 << 22)) catch { e => fail Oops { msg: "cannot reach ${s.r.host}: ${why(e)}" } }
+        defer http.HttpStream.close(move st)
+        let status = st.status()
+        if status == 401 && !asked && ours {
+            asked = true
+            log_in(mut s, st.header("www-authenticate") ?? "")?
+            continue
+        }
+        let a = Answer { status, location: st.header("location") ?? "", digest: st.header("docker-content-digest") ?? "", text: "" }
+        if method != "HEAD" { a.text = std.text.from_utf8_lossy((st.read_all_bytes() catch { e => fail Oops { msg: "${s.r.host}: ${why(e)}" } }).view_of()) }
+        return a
+    }
+    fail Oops { msg: "${s.r.host} does not answer" }
+}
 
 /// GETs `url` into the file `to`, following redirects, and returns the SHA-256 of the body.
 /// Logs in when the registry first asks for it.
@@ -75,18 +117,17 @@ fn fetch(mut s: Session, url: str, accept: str, to: str, max: u64) -> str needs 
     let at = url.clone()
     let hops: u64 = 0
     let asked = false
-    let home = "${if is_local(s.r.host) { "http" } else { "https" }}://${s.r.host}/"
+    let home = home_url(s.r.host)
     while hops < 6 {
         let req = http.ClientRequest.get(at).with_timeout(http.ClientTimeout { connect_ms: 15_000, headers_ms: 30_000, idle_ms: 60_000, total_ms: 0 })
         if !accept.is_empty() { req = (move req).with_header("Accept", accept) catch { _ => fail Oops { msg: "bad header" } } }
         // The token is for the registry, not for wherever it redirects to.
-        if !s.token.is_empty() && at.starts_with(home) { req = (move req).with_bearer(s.token) catch { _ => fail Oops { msg: "bad token" } } }
-        // Clear text only to this machine; a private registry elsewhere needs TLS.
-        let conf = http.StreamConfig { allow_http: is_local(s.r.host), allow_private_ips: s.r.host != "registry-1.docker.io", max_body_bytes: .Some(max) }
-        let st = http.HttpStream.open(req, conf) catch { e => fail Oops { msg: "cannot reach ${s.r.host}: $e" } }
+        if !s.auth.is_empty() && at.starts_with(home) { req = (move req).with_header("Authorization", s.auth) catch { _ => fail Oops { msg: "bad login" } } }
+        let st = http.HttpStream.open(req, stream_config(s.r.host, max)) catch { e => fail Oops { msg: "cannot reach ${s.r.host}: ${why(e)}" } }
         defer http.HttpStream.close(move st)
         let status = st.status()
-        if status == 401 && !asked {
+        // Only the registry itself may ask for the login, not a place it redirects to.
+        if status == 401 && !asked && at.starts_with(home) {
             asked = true
             log_in(mut s, st.header("www-authenticate") ?? "")?
             continue
@@ -97,7 +138,7 @@ fn fetch(mut s: Session, url: str, accept: str, to: str, max: u64) -> str needs 
             hops += 1
             continue
         }
-        if status == 401 || status == 403 || status == 404 { fail Oops { msg: "${s.r.host} has no public image ${s.r.repo}:${s.r.tag} (HTTP $status)" } }
+        if status == 401 || status == 403 || status == 404 { fail Oops { msg: if s.creds.is_some() { "${s.r.host} has no image ${s.r.repo}:${s.r.tag}, or your login may not see it (HTTP $status)" } else { "${s.r.host} has no public image ${s.r.repo}:${s.r.tag} (HTTP $status); if it is a private one, use bctl login" } } }
         if status != 200 { fail Oops { msg: "${s.r.host} answered HTTP $status for $at" } }
         let fd = open_write(to)?
         defer shut(fd)
@@ -106,7 +147,7 @@ fn fetch(mut s: Session, url: str, accept: str, to: str, max: u64) -> str needs 
         let current: u64 = 0
         let said: i64 = 0
         while true {
-            let piece = st.next_chunk() catch { e => fail Oops { msg: "download from ${s.r.host}: $e" } }
+            let piece = st.next_chunk() catch { e => fail Oops { msg: "download from ${s.r.host}: ${why(e)}" } }
             let .Some(b) = piece else { break }
             h.update(b.view_of())
             write_all(fd, b.view_of())?
@@ -120,17 +161,41 @@ fn fetch(mut s: Session, url: str, accept: str, to: str, max: u64) -> str needs 
     fail Oops { msg: "${s.r.host} redirects too much" }
 }
 
-/// Answers a registry's challenge with an anonymous token.
+/// Answers a registry's challenge: with a token, for the login if there is one, or with the login
+/// itself if the registry works that way.
 fn log_in(mut s: Session, header: str) needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    s.auth = ""
+    if std.text.ascii_lower_str(header).starts_with("basic") {
+        let c = s.creds.clone() ?? fail Oops { msg: "${s.r.host} wants a login; use bctl login" }
+        s.auth = basic(c)
+        return
+    }
     let realm = challenge(header, "realm") ?? fail Oops { msg: "${s.r.host} wants a kind of login Bloody Container does not have" }
-    if !realm.starts_with("https://") && !is_local(s.r.host) { fail Oops { msg: "${s.r.host} wants a login over clear text" } }
-    let url = "$realm?service=${challenge(header, "service") ?? ""}&scope=repository:${s.r.repo}:pull"
-    let conf = http.StreamConfig { allow_http: is_local(s.r.host), allow_private_ips: s.r.host != "registry-1.docker.io", max_body_bytes: .Some(1 << 20) }
-    let st = http.HttpStream.open(http.ClientRequest.get(url), conf) catch { e => fail Oops { msg: "cannot reach $realm: $e" } }
+    let secure = realm.starts_with("https://")
+    let at = std.text.ascii_lower_str(if (try realm.find("://")) is .Ok(i) { realm[i + 3..realm.len()].clone() } else { "" })
+    let host = at[0..at.find("/") ?? at.len()].clone()
+    // An @, ? or # there could make the name read one way here and another way by the client.
+    if host.is_empty() || host.contains("@") || host.contains("?") || host.contains("#") || host.contains("\\") { fail Oops { msg: "${s.r.host} names a bad place to log in" } }
+    if !secure && !(realm.starts_with("http://") && is_local(host)) { fail Oops { msg: "${s.r.host} wants a login over clear text" } }
+    let url = "$realm?service=${url_part(challenge(header, "service") ?? "")}"
+    if !s.r.repo.is_empty() { url.push("&scope=repository:${s.r.repo}:${s.scope}") }
+    let req = http.ClientRequest.get(url)
+    if s.creds.clone() is .Some(c) {
+        if !same_owner(s.r.host, host) { fail Oops { msg: "${s.r.host} wants its password sent to $host, which is not its own; not doing that" } }
+        url.push("&account=${url_part(c.username)}")
+        req = http.ClientRequest.get(url).with_header("Authorization", basic(c)) catch { _ => fail Oops { msg: "bad login" } }
+    }
+    let conf = stream_config(host, 1 << 20)
+    conf.allow_private_ips = s.r.host != "registry-1.docker.io"
+    let st = http.HttpStream.open(req, conf) catch { e => fail Oops { msg: "cannot reach $host: ${why(e)}" } }
     defer http.HttpStream.close(move st)
-    let text = st.read_all_text() catch { e => fail Oops { msg: "login at $realm: $e" } }
-    let t = from_json<Token>(text, "login at $realm")?
-    s.token = t.token.clone() ?? (t.access_token.clone() ?? "")
+    let status = st.status()
+    if status == 401 || status == 403 { fail Oops { msg: if s.creds.is_some() { "${s.r.host} does not accept this name and password" } else { "${s.r.host} wants a login; use bctl login" } } }
+    // Not followed if it is a redirect: the login is for this place alone.
+    if status != 200 { fail Oops { msg: "$host answered HTTP $status to the login" } }
+    let text = st.read_all_text() catch { e => fail Oops { msg: "login at $host: ${why(e)}" } }
+    let t = std.json.decode<Token>(text) catch { _ => fail Oops { msg: "$host did not answer the login with a token" } }
+    s.auth = "Bearer ${t.token.clone() ?? (t.access_token.clone() ?? "")}"
 }
 
 fn get_checked(mut s: Session, url: str, accept: str, want: str, to: str, max: u64) needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
@@ -140,12 +205,15 @@ fn get_checked(mut s: Session, url: str, accept: str, want: str, to: str, max: u
 
 const ACCEPT: str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
 
+/// Pulls an image, with the login kept for its registry if there is one.
+pub fn pull(name: str, tell: Teller) -> str needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } { pull_as(name, tell, creds_for(parse_ref(name)?.host)?)? }
+
 /// Pulls an image and returns its ID. Everything fetched by digest is checked against it.
-pub fn pull(name: str, tell: Teller) -> str needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
-    let s = Session { r: parse_ref(name)?, token: "", tell }
+pub fn pull_as(name: str, tell: Teller, creds: Option<Creds>) -> str needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    let s = Session { r: parse_ref(name)?, creds: creds.clone(), tell }
     let tmp = temp_dir()?
     defer remove_tree(tmp)
-    let base = "${if is_local(s.r.host) { "http" } else { "https" }}://${s.r.host}/v2/${s.r.repo}"
+    let base = "${home_url(s.r.host)}v2/${s.r.repo}"
     let got = fetch(mut s, "$base/manifests/${s.r.tag}", ACCEPT, "$tmp/manifest", 1 << 23)?
     tell.say("Pulling from ${s.r.repo}", s.r.tag, .None)?
     if s.r.tag.starts_with("sha256:") && "sha256:$got" != s.r.tag { fail Oops { msg: "the manifest does not match ${s.r.tag}" } }
@@ -173,7 +241,7 @@ pub fn pull(name: str, tell: Teller) -> str needs { Kernel, std.sys.Host, http.H
         // The same layer can be in an image twice.
         if seen.insert(id) { todo.push(i); tell.say("Pulling fs layer", short, .None)? }
     }
-    fetch_layers(s, base, layers, want, todo, tmp)?
+    side_by_side(todo.len()) { k => let i = todo[k]; try fetch_layer(s, base, layers[i], bare_digest(want[i]), "$tmp/$i") }?
     let id = add_image(text)?
     set_tag(name, id)?
     image_event("pull", "sha256:$id", full_name(name))
@@ -185,15 +253,16 @@ pub fn pull(name: str, tell: Teller) -> str needs { Kernel, std.sys.Host, http.H
 /// How many layers are fetched and unpacked side by side.
 const AT_ONCE: u64 = 4
 
-/// Fetches, checks and unpacks the layers `todo`, each in a process of its own.
-fn fetch_layers(s: Session, base: str, layers: Vec<Piece>, want: Vec<str>, todo: Vec<u64>, tmp: str) needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+/// Does `job` for 0 to `count`, each in a process of its own and a few at a time. The first that
+/// fails ends the others and raises its message.
+fn side_by_side(count: u64, job: u64 -> Result<(), Oops>) needs { Kernel, std.sys.Host } fails { Oops } {
     let busy: Vec<Child> = []
     let next: u64 = 0
-    while next < todo.len() || busy.len() > 0 {
-        while next < todo.len() && busy.len() < AT_ONCE {
-            let i = todo[next]
+    while next < count || busy.len() > 0 {
+        while next < count && busy.len() < AT_ONCE {
+            let i = next
             next += 1
-            busy.push(begin_child() { try { fetch_layer(s, base, layers[i], bare_digest(want[i]), "$tmp/$i")?; "" } }?)
+            busy.push(begin_child() { let _ = try Kernel.prctl(1, 9, 0, 0, 0); match job(i) { .Ok(_) => .Ok(""), .Err(e) => .Err(Oops { msg: e.msg.clone() }) } }?)
         }
         // Whichever is done first makes room for another.
         let pipes: Vec<i32> = []
@@ -207,20 +276,26 @@ fn fetch_layers(s: Session, base: str, layers: Vec<Piece>, want: Vec<str>, todo:
         }
         busy = still
         if bad is .Some(why) {
-            for c in busy { let _ = try Kernel.kill(c.pid, SIGKILL); let _ = try c.end() }
+            for c in busy { let _ = try Kernel.kill(c.pid, SIGKILL); let _ = try c.end(); drop_temp_of(c.pid) }
             fail Oops { msg: why }
         }
     }
 }
 
+fn Session.with_id(s: Session, id: str) -> Session {
+    Session { r: Ref { host: s.r.host.clone(), repo: s.r.repo.clone(), tag: s.r.tag.clone() }, auth: s.auth.clone(), creds: s.creds.clone(), scope: s.scope.clone(), tell: s.tell, id: id.clone() }
+}
+
 fn fetch_layer(s: Session, base: str, piece: Piece, want: str, tmp: str) needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
     mkdirs(tmp, 448)?
-    let mine = Session { r: parse_ref("x")?, token: s.token.clone(), tell: s.tell, id: piece.digest[7..19].clone() }
-    mine.r = Ref { host: s.r.host.clone(), repo: s.r.repo.clone(), tag: s.r.tag.clone() }
+    let mine = s.with_id(piece.digest[7..19].clone())
     get_checked(mut mine, "$base/blobs/${piece.digest}", "", piece.digest, "$tmp/layer", std.num.max(piece.size, 1 << 20))?
     mine.tell.say("Extracting", mine.id, .None)?
+    let size = if lstat("$tmp/layer") is .Some(m) { m.size } else { 0 }
+    let packed = pack_kind("$tmp/layer")?
     let made = add_layer_by("$tmp/layer", tmp)?
     if made != want { fail Oops { msg: "layer ${piece.digest} unpacks to $made, but the image says $want" } }
+    note_blob(want, Blob { digest: piece.digest.clone(), size, media: packed })
     mine.tell.say("Pull complete", mine.id, .None)?
 }
 

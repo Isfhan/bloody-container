@@ -4,6 +4,19 @@ namespace bloody
 @derive(std.Json, Eq)
 pub struct Nothing {}
 
+/// How to tell whether a container is well: `check`, which Docker calls Test, is `["CMD", ...]`, `["CMD-SHELL", LINE]` or
+/// `["NONE"]`; spans of time are in nanoseconds.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "PascalCase")
+pub struct Health {
+    @std.Json(omit_empty: true, rename: "Test") pub check: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub interval: Option<i64> = .None
+    @std.Json(omit_empty: true) pub timeout: Option<i64> = .None
+    @std.Json(omit_empty: true) pub start_period: Option<i64> = .None
+    @std.Json(omit_empty: true) pub start_interval: Option<i64> = .None
+    @std.Json(omit_empty: true) pub retries: Option<i64> = .None
+}
+
 /// The part of an image config that says how to run it (OCI image-spec `config`).
 @derive(std.Json)
 @std.Json(rename_all: "PascalCase")
@@ -16,6 +29,8 @@ pub struct RunConfig {
     @std.Json(omit_empty: true) pub working_dir: Option<str> = .None
     @std.Json(omit_empty: true) pub labels: Option<Map<str, str>> = .None
     @std.Json(omit_empty: true) pub stop_signal: Option<str> = .None
+    @std.Json(omit_empty: true) pub volumes: Option<Map<str, Nothing>> = .None
+    @std.Json(omit_empty: true) pub healthcheck: Option<Health> = .None
 }
 
 @derive(std.Json)

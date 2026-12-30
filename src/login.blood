@@ -1,0 +1,125 @@
+/// Names and passwords for registries. They are kept in one file that only root can read, go only
+/// to the registry they are for, and never into a message, a log or an event.
+namespace bloody
+
+/// Deliberately without a way to print it.
+@derive(std.Json)
+pub struct Creds { pub username: str = "", pub password: str = "" }
+
+fn creds_path() -> str needs { std.sys.Host } { "${root()}/auth.json" }
+
+/// The machine a registry's name stands for: "docker.io", "https://index.docker.io/v1/" and the
+/// like are all Docker Hub.
+pub fn registry_host(name: str) -> str {
+    let rest = std.text.ascii_lower_str(name.trim().clone())
+    if (try rest.find("://")) is .Ok(i) { rest = rest[i + 3..rest.len()].clone() }
+    if (try rest.find("/")) is .Ok(i) { rest = rest[0..i].clone() }
+    match rest { "" | "docker.io" | "index.docker.io" | "hub.docker.com" | "registry.hub.docker.com" => "registry-1.docker.io", _ => rest }
+}
+
+/// `host` without its port. An IPv6 address is in brackets and full of colons.
+fn bare_host(host: str) -> str {
+    if host.starts_with("[") { return host[0..if (try host.find("]")) is .Ok(i) { i + 1 } else { host.len() }].clone() }
+    host[0..host.find(":") ?? host.len()].clone()
+}
+
+/// Whether `host` is this machine, so that nothing sent there crosses a network. The whole name has
+/// to say so: "localhost.example.com" is somebody else's.
+fn is_local(host: str) -> bool {
+    let h = bare_host(host)
+    h == "localhost" || (h.starts_with("127.") && (try ip_bytes(h)).is_ok())
+}
+
+fn load_creds() -> Map<str, Creds> needs { Kernel, std.sys.Host } fails { Oops } {
+    if !exists(creds_path()) { return Map.new() }
+    // Say nothing of what is in it.
+    std.json.decode<Map<str, Creds>>(read_file(creds_path())?) catch { _ => fail Oops { msg: "${creds_path()} is damaged; remove it and log in again" } }
+}
+
+fn save_creds(all: Map<str, Creds>) needs { Kernel, std.sys.Host } fails { Oops } {
+    let tmp = "${creds_path()}.${random_hex(8)?}"
+    // 0600 from its first moment. 128 is O_EXCL.
+    let fd = Kernel.open(z(tmp), O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW | 128, 384u32) catch { e => fail sys_oops("create $tmp", e) }
+    let wrote = try write_all(fd, std.bytes.of_str(std.json.encode(all)))
+    shut(fd)
+    if wrote is .Err(e) { let _ = try Kernel.unlink(z(tmp)); fail Oops { msg: e.msg.clone() } }
+    std.sys.Fs.rename(tmp, creds_path()) catch { e => { let _ = try Kernel.unlink(z(tmp)); fail io_oops(e) } }
+}
+
+pub fn creds_for(host: str) -> Option<Creds> needs { Kernel, std.sys.Host } fails { Oops } { load_creds()?.lookup(host) }
+
+pub fn keep_creds(host: str, c: Creds) needs { Kernel, std.sys.Host } fails { Oops } {
+    locked() { let all = load_creds()?; all.insert(host.clone(), c.clone()); save_creds(all)? }?
+}
+
+/// Forgets a registry's login; false if there was none.
+pub fn forget_creds(host: str) -> bool needs { Kernel, std.sys.Host } fails { Oops } {
+    let had = false
+    locked() { let all = load_creds()?; had = all.contains(host); if had { all.remove(host); save_creds(all)? } }?
+    had
+}
+
+fn basic(c: Creds) -> str { "Basic ${std.enc.base64_str(std.bytes.of_str("${c.username}:${c.password}"), .Standard)}" }
+
+/// Whether `realm`, where the registry `host` says its tokens are given out, may see the password
+/// for `host`: it must belong to the same people. That is the machine itself, one below it, or one
+/// that shares its domain, as auth.docker.io does with registry-1.docker.io.
+fn same_owner(host: str, realm: str) -> bool {
+    if is_local(host) { return is_local(realm) }
+    let (h, r) = (bare_host(host), bare_host(realm))
+    if r == h || r.ends_with(".$h") { return true }
+    let dot = h.find(".") ?? return false
+    let up = h[dot + 1..h.len()].clone()
+    let parts = up.split(".")
+    // "com" and "co.uk" are nobody's own.
+    if (try ip_bytes(h)).is_ok() || parts.len() < 2 || (parts.len() == 2 && parts[0].len() < 4) { return false }
+    r == up || r.ends_with(".$up")
+}
+
+/// Asks the registry whether it takes `c`; fails if not.
+pub fn check_login(host: str, c: Creds) needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    let s = Session { r: Ref { host: host.clone(), repo: "", tag: "" }, creds: .Some(c.clone()) }
+    let a = call(mut s, "GET", "${home_url(host)}v2/", "", [])?
+    if a.status == 401 || a.status == 403 { fail Oops { msg: "$host does not accept this name and password", code: 1 } }
+    if a.status != 200 { fail Oops { msg: "$host answered HTTP ${a.status}" } }
+}
+
+@derive(std.Json) struct AuthBody { username: str = "", password: str = "", serveraddress: str = "", identitytoken: str = "", registrytoken: str = "" }
+
+fn creds_of(b: AuthBody) -> Creds fails { Oops } {
+    if b.password.is_empty() && !(b.identitytoken.is_empty() && b.registrytoken.is_empty()) { fail Oops { msg: "Bloody Container can log in with a name and a password (or an access token as the password) only" } }
+    Creds { username: b.username.clone(), password: b.password.clone() }
+}
+
+/// The login a client sends along for `host` in `X-Registry-Auth`, or the engine's own if it sends
+/// none. One that is for another registry is not used.
+pub fn creds_from(header: str, host: str) -> Option<Creds> needs { Kernel, std.sys.Host } fails { Oops } {
+    if header.is_empty() { return creds_for(host)? }
+    let bad = Oops { msg: "bad X-Registry-Auth" }
+    let bare = header.trim().clone()
+    while bare.ends_with("=") { bare = bare[0..bare.len() - 1].clone() }
+    let kind = if bare.contains("+") || bare.contains("/") { std.enc.Base64.StandardNoPad } else { std.enc.Base64.UrlNoPad }
+    let bytes = std.enc.base64_decode_vec_with(std.bytes.of_str(bare), kind, .Strict) catch { _ => fail bad }
+    let b = std.json.decode_bytes<AuthBody>(bytes.view_of()) catch { _ => fail bad }
+    let c = creds_of(b)?
+    if c.username.is_empty() && c.password.is_empty() { return creds_for(host)? }
+    if b.serveraddress.is_empty() || registry_host(b.serveraddress) != host { fail Oops { msg: "the login sent along is for ${if b.serveraddress.is_empty() { "no registry in particular" } else { registry_host(b.serveraddress) }}, not for $host" } }
+    .Some(c)
+}
+
+test "which registry a name means" {
+    assert registry_host("https://index.docker.io/v1/") == "registry-1.docker.io" && registry_host("") == "registry-1.docker.io"
+    assert registry_host("GHCR.io") == "ghcr.io" && registry_host("http://localhost:5000/v2/") == "localhost:5000"
+}
+
+test "this machine is only this machine" {
+    assert is_local("localhost") && is_local("localhost:5000") && is_local("127.0.0.1:80")
+    assert !is_local("localhost.evil.com") && !is_local("127.evil.com:5000") && !is_local("localhost5") && !is_local("10.0.0.1")
+}
+
+test "who may see a registry's password" {
+    assert same_owner("registry-1.docker.io", "auth.docker.io") && same_owner("registry.gitlab.com", "gitlab.com") && same_owner("ghcr.io", "ghcr.io")
+    assert !same_owner("ghcr.io", "evil.io") && !same_owner("a.co.uk", "evil.co.uk") && !same_owner("registry-1.docker.io", "docker.io.evil.com") && !same_owner("10.0.0.1", "11.0.0.1")
+    assert same_owner("127.0.0.1:5000", "localhost:5001") && !same_owner("127.0.0.1:5000", "evil.com") && !same_owner("evil.com", "127.0.0.1")
+    assert same_owner("[2001:db8::1]:5000", "[2001:db8::1]") && !same_owner("[2001:db8::1]:5000", "[2001:db8::2]")
+}

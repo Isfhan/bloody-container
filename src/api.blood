@@ -86,7 +86,7 @@ fn hijack(mut c: Call) needs { Kernel } {
 }
 
 fn reason(status: u32) -> str {
-    match status { 200 => "OK", 201 => "Created", 204 => "No Content", 304 => "Not Modified", 400 => "Bad Request", 404 => "Not Found", 409 => "Conflict", 501 => "Not Implemented", _ => "Internal Server Error" }
+    match status { 200 => "OK", 201 => "Created", 204 => "No Content", 304 => "Not Modified", 400 => "Bad Request", 401 => "Unauthorized", 404 => "Not Found", 409 => "Conflict", 501 => "Not Implemented", _ => "Internal Server Error" }
 }
 
 fn unescape(s: str) -> str {
@@ -137,7 +137,11 @@ fn read_call(fd: i32, mut held: Vec<u8>) -> Option<Call> needs { Kernel } fails 
     if q < target.len() {
         for pair in target[q + 1..target.len()].clone().split("&") {
             let e = pair.find("=") ?? pair.len()
-            query.insert(unescape(pair[0..e].clone()), if e < pair.len() { unescape(pair[e + 1..pair.len()].clone()) } else { "" })
+            let key = unescape(pair[0..e].clone())
+            let value: str = if e < pair.len() { unescape(pair[e + 1..pair.len()].clone()) } else { "" }
+            // A build may be given several names.
+            if key == "t" && query.lookup("t") is .Some(old) { value = "$old\n$value" }
+            query.insert(key, value)
         }
     }
     let path = target[0..q].clone()
@@ -321,6 +325,19 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
         if last == "start" { api_exec(mut c, p[2], move x)?; return }
         if last == "resize" { let (rows, cols) = size_asked(c); resize_terminal(x.terminal, rows, cols); reply(c, 200, ""); return }
     }
+    if c.path == "/build" { api_build(mut c)?; return }
+    if c.path == "/build/prune" { reply(c, 200, std.json.encode(Cleaned { SpaceReclaimed: forget_builds()? })); return }
+    if c.path == "/auth" {
+        let b = json_body<AuthBody>(c)?
+        let host = registry_host(b.serveraddress)
+        let k = creds_of(b)?
+        let ok = try check_login(host, k)
+        if ok is .Err(e) { fail no(if e.msg.contains("does not accept") { 401 } else { 500 }, e.msg) }
+        // Docker's clients keep the login themselves; `save=1`, which Docker does not have, keeps it here.
+        if flag(c, "save") { keep_creds(host, k)? }
+        reply(c, 200, r#"{"Status":"Login Succeeded","IdentityToken":""}"#)
+        return
+    }
     if top == "volumes" { api_volumes(c, p)?; return }
     if c.path == "/system/df" { reply(c, 200, std.json.encode(room_taken()?)); return }
     if c.path == "/commit" {
@@ -337,6 +354,16 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
             for f in filters(c, ["dangling"])? { if f.1 == "false" || f.1 == "0" { all = true } }
             let f = prune_images(all)?
             reply(c, 200, std.json.encode(Cleaned { ImagesDeleted: .Some(removals(f.names)), SpaceReclaimed: f.bytes }))
+            return
+        }
+        if n > 3 && last == "push" && c.method == "POST" {
+            let name = unescape(std.text.join(p.slice(2, n - 1), "/"))
+            let tag = c.query.lookup("tag") ?? ""
+            let full: str = if tag.is_empty() { name } else { "$name:$tag" }
+            let _ = need_image(full)?
+            let creds = creds_from(c.headers.lookup("x-registry-auth") ?? "", parse_ref(full)?.host)?
+            open_reply(mut c, "application/json")
+            let _ = push(full, Teller { to: c.fd }, creds)?
             return
         }
         if n > 3 && last == "tag" && c.method == "POST" {
@@ -364,7 +391,8 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
             let name: str = if tag.is_empty() { from } else if tag.starts_with("sha256:") { "$from@$tag" } else { "$from:$tag" }
             if name.is_empty() { fail no(501, "Bloody Container cannot import a file as an image yet; use load") }
             open_reply(mut c, "application/json")
-            let _ = pull(if name.starts_with("docker.io/library/") { name[18..name.len()].clone() } else { name }, Teller { to: c.fd })?
+            let bare: str = if name.starts_with("docker.io/library/") { name[18..name.len()].clone() } else { name }
+            let _ = pull_as(bare, Teller { to: c.fd }, creds_from(c.headers.lookup("x-registry-auth") ?? "", parse_ref(bare)?.host)?)?
             return
         }
         if c.path == "/images/get" || (last == "get" && n > 3) {
@@ -385,6 +413,76 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
     fail no(501, "Bloody Container does not have ${c.method} ${c.path} yet")
 }
 
+/// Builds an image from a tar of its folder and tells how it goes, as `{"stream":"..."}` lines.
+fn api_build(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Http, Oops } {
+    if c.query.lookup("version") == .Some("2") { fail no(501, "Bloody Container has no BuildKit sessions; set DOCKER_BUILDKIT=0, or use bctl build") }
+    if !(c.query.lookup("remote") ?? "").is_empty() { fail no(501, "Bloody Container cannot build from a URL") }
+    let plan = Plan { fresh: flag(c, "nocache"), target: c.query.lookup("target") ?? "" }
+    let bad = no(400, "bad buildargs or labels")
+    // A name without a value is null: it has none.
+    let args = std.json.decode<Map<str, Option<str>>>(some_text(c, "buildargs", "{}")) catch { _ => fail bad }
+    args.for_each { k, v => if v is .Some(x) { plan.args.push("$k=$x") } }
+    plan.labels = std.json.decode<Map<str, str>>(some_text(c, "labels", "{}")) catch { _ => fail bad }
+    let tags: Vec<str> = []
+    for t in (c.query.lookup("t") ?? "").split("\n") { if !t.is_empty() { let _ = parse_ref(t)?; tags.push(t.clone()) } }
+    let tmp = temp_dir()?
+    defer remove_tree(tmp)
+    body_to(c, "$tmp/in.tar", 1 << 36)?
+    mkdirs("$tmp/context", 448)?
+    unpack(if unsqueeze("$tmp/in.tar", "$tmp/plain.tar")? { "$tmp/plain.tar" } else { "$tmp/in.tar" }, "$tmp/context", false)?
+    for f in ["in.tar", "plain.tar"] { let _ = try Kernel.unlink(z("$tmp/$f")) }
+    let top = std.sys.Fs.resolve("$tmp/context") catch { e => fail io_oops(e) }
+    let name = some_text(c, "dockerfile", "Dockerfile")
+    let file = std.sys.Fs.resolve("$top${std.path.normalize("/$name")}") catch { _ => fail no(400, "$name is not in the build context") }
+    // A link in the archive must not make this read a file from outside it.
+    let plain = if lstat(file) is .Some(m) { m.is_file() } else { false }
+    if !file.starts_with("$top/") || !plain { fail no(400, "$name is not a plain file in the build context") }
+    let (r, w) = make_pipe()?
+    open_reply(mut c, "application/json")
+    let child = begin_child() { try {
+        for fd in 1..3i32 { let _ = Kernel.dup2(w, fd) catch { e => fail sys_oops("dup2", e) } }
+        shut(w)
+        shut(r)
+        let id = build_by(top, file, plan)?
+        for t in tags { set_tag(t, id)? }
+        id
+    } }?
+    shut(w)
+    let buf: Vec<u8> = Vec.filled(16384, 0)
+    let held = std.bytes.Bytes.new()
+    let left = false
+    while true {
+        let ready = poll_each([(r, 1), (c.fd, 0)], -1)
+        if ready[1] != 0 { left = true; break }
+        let n = read_some(r, mut buf.items.slice_mut(0, buf.len())) ?? 0
+        for i in 0..n { held.push_byte(buf[i]) }
+        // Whole lines, or what there is of a very long one.
+        if n > 0 && buf[n - 1] != '\n' && held.len() < 65536 { continue }
+        if held.len() > 0 {
+            let line = std.json.encode(Progress { stream: std.text.from_utf8_lossy(held.view_of()) })
+            held.clear()
+            if (try write_all(c.fd, std.bytes.of_str("$line\r\n"))).is_err() { left = true; break }
+        }
+        if n == 0 { break }
+    }
+    shut(r)
+    if left {
+        // Whoever asked has gone. The step that runs ends with its shim, which is that process.
+        let _ = try Kernel.kill(child.pid, SIGKILL)
+        let _ = try child.end()
+        drop_temp_of(child.pid)
+        for k in all_containers()? { if k.spec.image == "build" && k.state.shim == child.pid { let _ = try remove_container(k.spec.id, true) } }
+        return
+    }
+    let id = child.end()?
+    let _ = try write_all(c.fd, std.bytes.of_str("{\"aux\":{\"ID\":\"sha256:$id\"}}\r\n"))
+    let last = "Successfully built ${id[0..12]}\n"
+    for t in tags { last.push("Successfully tagged ${full_name(t)}\n") }
+    let _ = try write_all(c.fd, std.bytes.of_str("${std.json.encode(Progress { stream: last })}\r\n"))
+}
+
+fn some_text(c: Call, name: str, otherwise: str) -> str { let v = c.query.lookup(name) ?? ""; if v.is_empty() { otherwise.clone() } else { v } }
+
 /// "Untagged: x" and "Deleted: x" as Docker's JSON has them.
 fn removals(said: Vec<str>) -> Vec<Removed> {
     let out: Vec<Removed> = []
@@ -403,7 +501,7 @@ fn api_archive(mut c: Call, k: Container) needs { Kernel, std.sys.Host } fails {
         defer remove_tree(tmp)
         body_to(c, "$tmp/in.tar", 1 << 36)?
         // `cp` always sends it plain, but other clients may not.
-        let plain: str = if is_gzip("$tmp/in.tar")? { gunzip("$tmp/in.tar", "$tmp/plain.tar")?; "$tmp/plain.tar" } else { "$tmp/in.tar" }
+        let plain: str = if unsqueeze("$tmp/in.tar", "$tmp/plain.tar")? { "$tmp/plain.tar" } else { "$tmp/in.tar" }
         copy_in(k, path, plain)?
         reply(c, 200, "")
         return
