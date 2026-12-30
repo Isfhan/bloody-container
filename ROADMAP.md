@@ -1,6 +1,6 @@
 # Roadmap
 
-Plans, not promises. The [README](README.md#what-works) says what works today.
+What we want to do, in this order. These are plans, not promises. The [README](README.md#what-works) says what works today.
 
 ## Now
 
@@ -9,14 +9,14 @@ Plans, not promises. The [README](README.md#what-works) says what works today.
 
 ## Next
 
-1. A fair comparison with Docker: start time, memory, disk use and building, published with the script that did it
+1. A fair comparison with Docker: start time, memory, disk use and building. We will publish the script too, so that you can check it
 2. Setting up WSL from the app, a tray icon, and installers
 3. A look inside an image's layers, and importing an archive in the app
 4. A DNS server for container names
 
 ## Later
 
-- Rootless mode and user namespaces
+- Running without administrator rights (rootless mode), and user namespaces
 - Automatic updates
 
 ## No plans

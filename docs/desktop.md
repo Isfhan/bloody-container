@@ -1,53 +1,52 @@
 # The desktop app
 
-A window on your containers, for Windows. Like the engine it is written in Blood, with Blood's own `ui` package: there is no
-web view inside. Blood calls that package's Windows support experimental.
+See and control your containers in a window, on Windows. The app and the `bctl` command show the same containers, so you can use both.
 
-It is an ordinary client of the engine. What you do in the app shows up in `bctl`, and the other way round.
+It is a real Windows program written in Blood, not a web page in a frame. Blood calls its support for Windows experimental, so expect rough edges.
 
 ## What is in it
 
-**Containers.** Every container, live, with what each one uses. Start, stop, restart or delete it, or open its port in your browser.
-Ctrl+F filters by name, image or port.
+**Containers.** Every container, and how much processor and memory it uses right now. Start, stop, restart or delete it, or click its port to open it in your
+browser. Ctrl+F finds one by name, image or port.
 
 ![The Containers screen](images/containers.png)
 
-**One container.** Click a container for its log, its numbers and its details. The log follows along until you scroll up, and
-can be searched and copied.
+**One container.** Click a container to see what it prints (its log), how much it uses, and how it is set up. New lines appear by themselves
+until you scroll up. You can search the log and copy it.
 
 ![The log of one container](images/logs.png)
 
-**Images.** What you have, how to get more, and a form to run one. The form shows the `bctl` command that does the same, so the
-app also teaches you the command line.
+**Images.** An image is what a container is started from. See the ones you have, get new ones, and run one by filling in a form. The form shows
+the `bctl` command that does the same, so you learn the commands as you go.
 
-It follows Windows' light or dark setting, or you can choose. Deleting asks first. When the engine refuses something, you see its own words.
-
-**A terminal.** Type inside a running container. Ctrl+Shift+C copies and Ctrl+Shift+V pastes.
+**A terminal.** Type commands inside a running container. Ctrl+Shift+C copies and Ctrl+Shift+V pastes.
 
 ![A terminal in a container](images/terminal.png)
 
-**Volumes.** Which containers use each one, how big it is, and making or deleting them.
+**Volumes.** A volume is a folder that stays when its container is deleted. See how big each one is and who uses it, and make or delete them.
 
 ![The Volumes screen](images/volumes.png)
 
-**Clean up.** What takes room, and what could go.
+**Clean up.** See what takes up space, and what you can delete.
 
 ![The Clean up screen](images/cleanup.png)
 
-**Settings and health.** Colours, and what the engine says about itself.
+**Settings and health.** Light or dark, and facts about the engine.
+
+The app asks before it deletes anything. If the engine refuses something, you see its reason.
 
 Not there yet: networks and compose projects, a tray icon, setting up WSL for you, an installer, and versions for Linux and macOS.
 
 ## How it reaches the engine
 
-The engine listens on a Unix socket inside WSL and never on a TCP port. The app starts a few `wsl.exe` processes that each run
-`bctl dial-stdio`, which joins its input and output to that socket. If no engine answers, the app starts `bctl daemon`.
+The engine runs inside WSL, the Linux that Windows can run. It never opens a network port, because whoever reaches the engine controls that
+whole Linux. Instead, the app starts `bctl dial-stdio` inside WSL a few times and talks to the engine through it. If the engine is not running, the app starts it.
 
-Closing the window leaves the engine and your containers running.
+Closing the window does not stop the engine or your containers.
 
 ## Build it
 
-On Windows, with the engine already [installed in WSL](../README.md#on-windows) at `/usr/local/bin/bctl`. You need:
+First [install the engine in WSL](../README.md#on-windows). The app expects it at `/usr/local/bin/bctl`. Then, on Windows, you need:
 
 - Blood 0.0.28 for Windows
 - LLVM: Clang and `lld-link`
@@ -60,11 +59,12 @@ blood test
 blood build -o "Bloody Container.exe"
 ```
 
-The app looks for the engine in a WSL distribution called `bloody-ubuntu`. Set `BLOODY_DISTRO` for another, in PowerShell:
+The app looks for the engine in a WSL system called `bloody-ubuntu`. If yours has another name, say so when you start the app, in PowerShell:
 
 ```powershell
 $env:BLOODY_DISTRO = "Ubuntu-24.04"
 & ".\Bloody Container.exe"
 ```
 
-[desktop/README.md](../desktop/README.md) says which source file does what.
+It does not work? See [if something goes wrong](troubleshooting.md#the-desktop-app). Want to change the app? [desktop/README.md](../desktop/README.md)
+says which source file does what.
