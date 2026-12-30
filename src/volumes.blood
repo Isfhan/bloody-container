@@ -99,6 +99,7 @@ pub fn prune_images(all: bool) -> Freed needs { Kernel, std.sys.Host } fails { O
         if used.contains(id) || (!all && names_of(id, tags).len() > 0) { continue }
         if (try remove_image(id)) is .Ok(said) { for l in said { out.names.push(l.clone()) } }
     }
+    locked() { drop_layers()? }?
     let after = layers_size()?
     out.bytes = if before > after { before - after } else { 0 }
     out

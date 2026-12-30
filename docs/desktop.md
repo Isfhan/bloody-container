@@ -1,70 +1,76 @@
 # The desktop app
 
-A window on your containers, for Windows. Like the engine it is written in Blood, with Blood's own `ui` package: there is no
-web view inside. Blood calls that package's Windows support experimental.
+See and control your containers in a window, on Windows, Linux, and macOS 15 or newer. The app and the `bctl` command show the same containers, so you can use both.
 
-It is an ordinary client of the engine. What you do in the app shows up in `bctl`, and the other way round.
+It is a real program written in Blood, not a web page in a frame. Blood calls its support for windows on Windows experimental, so expect rough edges there.
 
 ## What is in it
 
-**Containers.** Every container, live, with what each one uses. Start, stop, restart or delete it, or open its port in your browser.
-Ctrl+F filters by name, image or port.
+**Containers.** Every container, and how much processor and memory it uses right now. Start, stop, restart or delete it, or click its port to open it in your
+browser. Ctrl+F finds one by name, image or port.
 
 ![The Containers screen](images/containers.png)
 
-**One container.** Click a container for its log, its numbers and its details. The log follows along until you scroll up, and
-can be searched and copied.
+**One container.** Click a container to see what it prints (its log), how much it uses, and how it is set up. New lines appear by themselves
+until you scroll up. You can search the log and copy it.
 
 ![The log of one container](images/logs.png)
 
-**Images.** What you have, how to get more, and a form to run one. The form shows the `bctl` command that does the same, so the
-app also teaches you the command line.
+**Images.** An image is what a container is started from. See the ones you have, get new ones, and run one by filling in a form. The form shows
+the `bctl` command that does the same, so you learn the commands as you go.
 
-It follows Windows' light or dark setting, or you can choose. Deleting asks first. When the engine refuses something, you see its own words.
-
-**A terminal.** Type inside a running container. Ctrl+Shift+C copies and Ctrl+Shift+V pastes.
+**A terminal.** Type commands inside a running container. Ctrl+Shift+C copies and Ctrl+Shift+V pastes.
 
 ![A terminal in a container](images/terminal.png)
 
-**Volumes.** Which containers use each one, how big it is, and making or deleting them.
+**Volumes.** A volume is a folder that stays when its container is deleted. See how big each one is and who uses it, and make or delete them.
 
 ![The Volumes screen](images/volumes.png)
 
-**Clean up.** What takes room, and what could go.
+**Clean up.** See what takes up space, and what you can delete.
 
 ![The Clean up screen](images/cleanup.png)
 
-**Settings and health.** Colours, and what the engine says about itself.
+**Settings and health.** Light or dark, and facts about the engine. At first it follows your system's setting.
 
-Not there yet: networks and compose projects, a tray icon, setting up WSL for you, an installer, and versions for Linux and macOS.
+The app asks before it deletes anything. If the engine refuses something, you see its reason.
+
+Not there yet: networks and compose projects, and a tray icon.
+
+## Start it
+
+- **Windows:** open **Bloody Container** from the Start menu.
+- **Linux:** type `sudo -E bloody-container`. It needs `sudo` because only root may talk to the engine.
+- **Mac:** open **Bloody Container** in the Applications folder of your home folder. Read [the note about the Mac](#on-a-mac-containers-are-untested) first.
 
 ## How it reaches the engine
 
-The engine listens on a Unix socket inside WSL and never on a TCP port. The app starts a few `wsl.exe` processes that each run
-`bctl dial-stdio`, which joins its input and output to that socket. If no engine answers, the app starts `bctl daemon`.
+The engine always runs in Linux. On Windows that Linux is WSL. On a Mac it is a small virtual machine, made by a program called Lima.
 
-Closing the window leaves the engine and your containers running.
+The engine never opens a network port, because whoever reaches it controls that whole Linux. Instead, the app starts `bctl dial-stdio` next to the engine a
+few times, and talks through it. If the engine is not running, the app starts it.
+
+Closing the window does not stop the engine or your containers.
+
+### On a Mac: containers are untested
+
+What we know so far:
+
+- The app opens on GitHub's Macs. Those cannot run the virtual machine that containers need, so **nobody has run a container on a real Mac with it yet**.
+- We tried the same virtual machine on Linux. The installer, `bctl run` and terminals worked, but **a published port did not answer on localhost**. We do not know why yet.
+- Apple has not signed the app, so your Mac may refuse to open it. You can allow it in System Settings, Privacy & Security.
+
+If you have a Mac, [tell us what happens](../CONTRIBUTING.md#report-a-problem). That would help a lot.
+
+## `bctl` in a Windows or Mac terminal
+
+The downloads for Windows and macOS include a small `bctl`. It passes what you type to the real one in Linux, so you can use your normal terminal. Two things to know:
+
+- **Paths:** use paths as Linux sees them, or relative ones. In WSL, `C:\Users\me` is `/mnt/c/Users/me`. On a Mac paths stay the same, but containers can only read
+  your home folder, not write to it.
+- **Empty values on Windows:** write `--entrypoint=`, not `--entrypoint ""`. WSL cannot pass on an empty word.
 
 ## Build it
 
-On Windows, with the engine already [installed in WSL](../README.md#on-windows) at `/usr/local/bin/bctl`. You need:
-
-- Blood 0.0.28 for Windows
-- LLVM: Clang and `lld-link`
-- Microsoft's C++ libraries and Windows SDK, with `LIB` and `INCLUDE` pointing at them, as in a Visual Studio developer prompt
-
-In the `desktop` folder:
-
-```sh
-blood test
-blood build -o "Bloody Container.exe"
-```
-
-The app looks for the engine in a WSL distribution called `bloody-ubuntu`. Set `BLOODY_DISTRO` for another, in PowerShell:
-
-```powershell
-$env:BLOODY_DISTRO = "Ubuntu-24.04"
-& ".\Bloody Container.exe"
-```
-
-[desktop/README.md](../desktop/README.md) says which source file does what.
+[desktop/README.md](../desktop/README.md#build-it) says what each system needs, and which source file does what. Problems? See
+[if something goes wrong](troubleshooting.md#the-desktop-app).

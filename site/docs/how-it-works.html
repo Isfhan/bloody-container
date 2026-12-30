@@ -19,8 +19,9 @@
     <nav aria-label="Documentation"><ul>
       <li><a href="./">Get started</a></li>
       <li><a href="commands.html">Commands</a></li>
+      <li><a href="troubleshooting.html">If something goes wrong</a></li>
       <li><a href="desktop.html">The desktop app</a></li>
-      <li><a href="how-it-works.html" aria-current="page">How it works</a><ul><li><a href="#the-big-picture">The big picture</a></li><li><a href="#starting-a-container">Starting a container</a></li><li><a href="#keeping-a-container-in">Keeping a container in</a></li><li><a href="#images-and-layers">Images and layers</a></li><li><a href="#networking">Networking</a></li><li><a href="#healthchecks">Healthchecks</a></li><li><a href="#compose">Compose</a></li><li><a href="#volumes">Volumes</a></li><li><a href="#terminals">Terminals</a></li><li><a href="#the-api">The API</a></li></ul></li>
+      <li><a href="how-it-works.html" aria-current="page">How it works</a><ul><li><a href="#the-big-picture">The big picture</a></li><li><a href="#starting-a-container">Starting a container</a></li><li><a href="#keeping-a-container-in">Keeping a container in</a></li><li><a href="#images-and-layers">Images and layers</a></li><li><a href="#networking">Networking</a></li><li><a href="#healthchecks">Healthchecks</a></li><li><a href="#compose">Compose</a></li><li><a href="#volumes">Volumes</a></li><li><a href="#terminals">Terminals</a></li><li><a href="#the-api">The API</a></li><li><a href="#where-things-are">Where things are</a></li></ul></li>
       <li><a href="what-works.html">What works, and what is missing</a></li>
       <li><a href="roadmap.html">Roadmap</a></li>
       <li><a href="changelog.html">Changelog</a></li>
@@ -30,10 +31,60 @@
   </details>
   <main id="main">
 <h1 id="how-it-works">How it works</h1>
-<p>What happens inside, for people who are curious or want to change it. File names are those in <code>src/</code>.</p>
+<p>What happens inside, for people who are curious or want to change it. You do not need any of this to use it.</p>
+<p>File names are those in <code>src/</code>. The <a href="#where-things-are">list at the end</a> says what each file does.</p>
 <h2 id="the-big-picture">The big picture</h2>
-<p>A container is an ordinary Linux process that has been given its own view of the machine. There is no virtual machine in it.
-Bloody Container is one program, <code>bctl</code>, that sets such processes up.</p>
+<p>A container is an ordinary Linux program that has been given its own view of the machine: its own files, its own network, and its own list of
+running programs. It is not a virtual machine. Bloody Container is one program, <code>bctl</code>, that sets this up.</p>
+<p><img loading="lazy" src="images/how-it-fits.svg" alt="You use the desktop app or the bctl command. Both drive the engine, which runs in Linux and starts your containers."></p>
+<h3 id="a-few-words-you-will-meet">A few words you will meet</h3>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Word</th>
+<th>What it means</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Image</td>
+<td>The files a program needs, packed up and ready to start</td>
+</tr>
+<tr>
+<td>Layer</td>
+<td>One part of an image; images can share them</td>
+</tr>
+<tr>
+<td>Registry</td>
+<td>A website that stores images, such as Docker Hub</td>
+</tr>
+<tr>
+<td>Volume</td>
+<td>A folder that stays when its container is deleted</td>
+</tr>
+<tr>
+<td>Namespace</td>
+<td>The Linux feature that gives a program its own view of the machine</td>
+</tr>
+<tr>
+<td>Control group</td>
+<td>The Linux feature that limits memory, processor time and the number of processes</td>
+</tr>
+<tr>
+<td>Daemon</td>
+<td>A program that runs in the background; here <code>bctl daemon</code>, which answers other programs</td>
+</tr>
+<tr>
+<td>Shim</td>
+<td>A small helper that stays with each running container</td>
+</tr>
+<tr>
+<td>API</td>
+<td>The way programs ask the engine for something</td>
+</tr>
+</tbody>
+</table></div>
+<p>And in more detail:</p>
 <pre lang="text"><code>desktop app ----&gt; bctl dial-stdio --+
                                     +--&gt; bctl daemon --+
 docker command ---------------------+                  +--&gt; shim --&gt; your program
@@ -45,9 +96,9 @@ bctl run ----------------------------------------------+
 <li>
 <strong><code>bctl</code> does its work itself.</strong> It does not need the daemon; that only serves the Docker API for other programs.</li>
 <li>
-<strong>State is files</strong> under <code>/var/lib/bloody</code>: <code>images</code>, <code>layers</code>, <code>containers</code>, <code>volumes</code>. Nothing important is only in memory.</li>
+<strong>Everything it knows is in files</strong> under <code>/var/lib/bloody</code>: <code>images</code>, <code>layers</code>, <code>containers</code>, <code>volumes</code>. Nothing important is only in memory.</li>
 <li>
-<strong>The daemon can come and go.</strong> Each running container belongs to a small process of its own, the shim, not to the daemon.</li>
+<strong>The daemon can stop and start.</strong> Your containers keep running, because each one belongs to its own shim.</li>
 </ul>
 <h2 id="starting-a-container">Starting a container</h2>
 <p><code>run.blood</code> does this, in order:</p>
@@ -63,14 +114,15 @@ changes. Then come <code>/proc</code>, <code>/dev</code>, <code>/sys</code>, you
 <li>It <strong>becomes your program</strong>, which is process 1 in there.</li>
 </ol>
 <p>The shim then copies output to the log, records how the program ended, takes the network rules away, and starts it again if the restart policy says so.
-If the shim is killed, the kernel ends the container with it.</p>
+If the shim is killed, Linux ends the container with it.</p>
 <p>After a reboot, containers with <code>--restart always</code> or <code>unless-stopped</code> come back when <code>bctl daemon</code> starts.</p>
 <h2 id="keeping-a-container-in">Keeping a container in</h2>
+<p>Several locks, one behind the other:</p>
 <ul>
 <li>
-<strong>Capabilities:</strong> the same 14 that Docker leaves by default. A program that is not root has none.</li>
+<strong>Capabilities</strong>, the separate powers of root: only the 14 that Docker leaves by default. A program that is not root has none.</li>
 <li>
-<strong>System calls:</strong> a seccomp filter generated from moby's default profile (<code>sandbox.blood</code>).</li>
+<strong>System calls</strong>, the requests a program makes to Linux: a filter (seccomp) lets through only those in Docker's default list (<code>sandbox.blood</code>).</li>
 <li>
 <strong>Kernel files:</strong> the sensitive parts of <code>/proc</code> and <code>/sys</code> are hidden or read-only.</li>
 <li>
@@ -84,21 +136,21 @@ target folder its root.</li>
 <p><code>--privileged</code> switches much of this off. There are no user namespaces, AppArmor or SELinux yet, and <a href="security.html">nobody has audited any
 of it</a>.</p>
 <h2 id="images-and-layers">Images and layers</h2>
-<p>An image is a small JSON config and a list of layers; each layer is a tar of files. A layer's name is the SHA-256 of its contents, so two
+<p>An image is a small settings file and a list of layers; each layer is an archive of files. A layer's name is a fingerprint of its contents (SHA-256), so two
 images that share a layer share the files (<code>store.blood</code>, <code>image.blood</code>).</p>
-<p>Pulling (<code>registry.blood</code>) asks the registry for the manifest, then fetches up to four missing layers at a time. Each download is checked against the digest
-in the manifest, and each unpacked layer against the image's config. One wrong byte and the pull fails.</p>
+<p>Pulling means downloading an image (<code>registry.blood</code>). It asks the registry for the list of layers, then fetches up to four missing ones at a time. Each download
+is checked against its fingerprint in that list, and again once it is unpacked. One wrong byte and the pull fails.</p>
 <p>A build (<code>build.blood</code>) runs each <code>RUN</code> step in a container like any other and keeps what it changed as a new layer. A <code>RUN</code> step that has
 not changed comes from the cache.</p>
 <h2 id="networking">Networking</h2>
-<p>The default network is a bridge called <code>bloody0</code>, with addresses in <code>10.83.0.0/16</code>. Each container gets a virtual cable from it.
+<p>The default network is a bridge, a network switch made of software, called <code>bloody0</code>. Its addresses are in <code>10.83.0.0/16</code>, and each container gets a virtual cable to it.
 Links, addresses and routes are set by talking netlink to the kernel; <code>iptables</code> does address translation and published ports (<code>net.blood</code>).</p>
 <p><code>bctl network create</code> makes a further network: a bridge and a /24 of its own, with a record on disk (<code>networks.blood</code>). Networks cannot reach one another,
 and none can reach this machine's loopback addresses. Containers on such a network find each other by name. <strong>There is no DNS server for this</strong>: the engine
 writes the names and aliases into each member's <code>/etc/hosts</code> whenever a container starts, stops, connects or disconnects. So a program that asks a DNS
 server directly, without looking at <code>/etc/hosts</code>, does not find them, and one that remembers an address does not notice a new one.</p>
 <h2 id="healthchecks">Healthchecks</h2>
-<p>A process next to the container's shim runs the test inside the container, as <code>bctl exec</code> would, and notes the results (<code>health.blood</code>).</p>
+<p>A healthcheck is a small test that shows whether your program still works. A process next to the container's shim runs it inside the container, as <code>bctl exec</code> would, and notes the results (<code>health.blood</code>).</p>
 <h2 id="compose">Compose</h2>
 <p><code>bctl compose</code> reads the file (<code>compose_file.blood</code>) and starts what it asks for with the engine's own functions (<code>compose.blood</code>). Containers carry Docker's
 labels, with a hash of their part of the file, so that <code>up</code> only makes those anew that changed. A key it does not know is an error.</p>
@@ -116,6 +168,149 @@ reaches the API is root on that Linux.</p>
 output to the socket, for a Windows program behind <code>wsl.exe</code>.</p>
 <p>Whatever changes something adds a line to a journal file. Clients that follow <code>/events</code> are woken by the kernel when it grows, so nobody has to keep asking
 (<code>events.blood</code>).</p>
+<h2 id="where-things-are">Where things are</h2>
+<p>The engine is in <code>src/</code>, the desktop app in <code>desktop/</code>. If you know Docker's source code, the last column shows where the same work is done there.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>File</th>
+<th>What it does</th>
+<th>Docker's counterpart</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kernel.blood</code></td>
+<td>libc and system-call bindings</td>
+<td>Go's <code>x/sys/unix</code>
+</td>
+</tr>
+<tr>
+<td><code>run.blood</code></td>
+<td>namespaces, root file system, exec, the shim, restarts</td>
+<td>runc, containerd-shim</td>
+</tr>
+<tr>
+<td><code>cpu.blood</code></td>
+<td>what differs between x86-64 and arm64</td>
+<td></td>
+</tr>
+<tr>
+<td><code>sandbox.blood</code></td>
+<td>capabilities, seccomp filter, hidden kernel files</td>
+<td>runc, moby/profiles</td>
+</tr>
+<tr>
+<td><code>cgroup.blood</code></td>
+<td>memory, CPU and process limits, pausing, v1 and v2</td>
+<td>containerd/cgroups</td>
+</tr>
+<tr>
+<td><code>console.blood</code></td>
+<td>terminals and signals</td>
+<td>containerd/console</td>
+</tr>
+<tr>
+<td><code>door.blood</code></td>
+<td>attaching to a background container</td>
+<td>containerd-shim</td>
+</tr>
+<tr>
+<td><code>store.blood</code></td>
+<td>layers: unpack, pack, whiteouts, hashes</td>
+<td>containerd snapshotters</td>
+</tr>
+<tr>
+<td><code>image.blood</code></td>
+<td>image configs, names, <code>load</code>, <code>save</code>
+</td>
+<td>containerd, moby</td>
+</tr>
+<tr>
+<td>
+<code>registry.blood</code>, <code>push.blood</code>, <code>login.blood</code>
+</td>
+<td>pulling, pushing, registry logins</td>
+<td>containerd's resolver</td>
+</tr>
+<tr>
+<td><code>net.blood</code></td>
+<td>bridge, veth and routes over netlink, NAT, ports</td>
+<td>libnetwork</td>
+</tr>
+<tr>
+<td>
+<code>networks.blood</code>, <code>networks_api.blood</code>
+</td>
+<td>networks with names</td>
+<td>libnetwork</td>
+</tr>
+<tr>
+<td>
+<code>compose.blood</code>, <code>compose_file.blood</code>
+</td>
+<td>compose files</td>
+<td>docker/compose</td>
+</tr>
+<tr>
+<td><code>health.blood</code></td>
+<td>health checks</td>
+<td>moby <code>daemon/health</code>
+</td>
+</tr>
+<tr>
+<td><code>volumes.blood</code></td>
+<td>named volumes, disk use, clean-up</td>
+<td>moby <code>volume/</code>
+</td>
+</tr>
+<tr>
+<td><code>container.blood</code></td>
+<td>container records, logs, stop, remove</td>
+<td>moby <code>daemon/</code>
+</td>
+</tr>
+<tr>
+<td><code>files.blood</code></td>
+<td>copying in and out, <code>diff</code>, <code>commit</code>
+</td>
+<td>moby <code>daemon/</code>
+</td>
+</tr>
+<tr>
+<td>
+<code>build.blood</code>, <code>ignore.blood</code>
+</td>
+<td>Dockerfiles, <code>.dockerignore</code>
+</td>
+<td>BuildKit</td>
+</tr>
+<tr>
+<td><code>events.blood</code></td>
+<td>what happened, as a journal clients can follow</td>
+<td>moby <code>daemon/events</code>
+</td>
+</tr>
+<tr>
+<td><code>stats.blood</code></td>
+<td>live CPU, memory and process counts; <code>dial-stdio</code>
+</td>
+<td>moby <code>daemon/stats</code>
+</td>
+</tr>
+<tr>
+<td><code>api.blood</code></td>
+<td>the Docker API on a Unix socket</td>
+<td>moby <code>daemon/server</code>
+</td>
+</tr>
+<tr>
+<td><code>main.blood</code></td>
+<td>the command line</td>
+<td>docker/cli</td>
+</tr>
+</tbody>
+</table></div>
 
 <p class="edit"><a href="https://github.com/Isfhan/bloody-container/blob/main/docs/how-it-works.md">See this text on GitHub</a></p>
   </main>

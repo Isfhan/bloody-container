@@ -1,11 +1,31 @@
 # How it works
 
-What happens inside, for people who are curious or want to change it. File names are those in `src/`.
+What happens inside, for people who are curious or want to change it. You do not need any of this to use it.
+
+File names are those in `src/`. The [list at the end](#where-things-are) says what each file does.
 
 ## The big picture
 
-A container is an ordinary Linux process that has been given its own view of the machine. There is no virtual machine in it.
-Bloody Container is one program, `bctl`, that sets such processes up.
+A container is an ordinary Linux program that has been given its own view of the machine: its own files, its own network, and its own list of
+running programs. It is not a virtual machine. Bloody Container is one program, `bctl`, that sets this up.
+
+![You use the desktop app or the bctl command. Both drive the engine, which runs in Linux and starts your containers.](images/how-it-fits.svg)
+
+### A few words you will meet
+
+| Word | What it means |
+|---|---|
+| Image | The files a program needs, packed up and ready to start |
+| Layer | One part of an image; images can share them |
+| Registry | A website that stores images, such as Docker Hub |
+| Volume | A folder that stays when its container is deleted |
+| Namespace | The Linux feature that gives a program its own view of the machine |
+| Control group | The Linux feature that limits memory, processor time and the number of processes |
+| Daemon | A program that runs in the background; here `bctl daemon`, which answers other programs |
+| Shim | A small helper that stays with each running container |
+| API | The way programs ask the engine for something |
+
+And in more detail:
 
 ```text
 desktop app ----> bctl dial-stdio --+
@@ -18,8 +38,8 @@ bctl run ----------------------------------------------+
 Three things follow from how it is put together:
 
 - **`bctl` does its work itself.** It does not need the daemon; that only serves the Docker API for other programs.
-- **State is files** under `/var/lib/bloody`: `images`, `layers`, `containers`, `volumes`. Nothing important is only in memory.
-- **The daemon can come and go.** Each running container belongs to a small process of its own, the shim, not to the daemon.
+- **Everything it knows is in files** under `/var/lib/bloody`: `images`, `layers`, `containers`, `volumes`. Nothing important is only in memory.
+- **The daemon can stop and start.** Your containers keep running, because each one belongs to its own shim.
 
 ## Starting a container
 
@@ -35,14 +55,16 @@ Three things follow from how it is put together:
 6. It **becomes your program**, which is process 1 in there.
 
 The shim then copies output to the log, records how the program ended, takes the network rules away, and starts it again if the restart policy says so.
-If the shim is killed, the kernel ends the container with it.
+If the shim is killed, Linux ends the container with it.
 
 After a reboot, containers with `--restart always` or `unless-stopped` come back when `bctl daemon` starts.
 
 ## Keeping a container in
 
-- **Capabilities:** the same 14 that Docker leaves by default. A program that is not root has none.
-- **System calls:** a seccomp filter generated from moby's default profile (`sandbox.blood`).
+Several locks, one behind the other:
+
+- **Capabilities**, the separate powers of root: only the 14 that Docker leaves by default. A program that is not root has none.
+- **System calls**, the requests a program makes to Linux: a filter (seccomp) lets through only those in Docker's default list (`sandbox.blood`).
 - **Kernel files:** the sensitive parts of `/proc` and `/sys` are hidden or read-only.
 - **Devices:** every mount is `nodev` except the few device files bound from the host, so a device node made inside does nothing.
 - **Paths:** links in an image are followed inside the image's own root, never on the host. Archives are unpacked by a process that has made the
@@ -54,18 +76,18 @@ of it](../SECURITY.md).
 
 ## Images and layers
 
-An image is a small JSON config and a list of layers; each layer is a tar of files. A layer's name is the SHA-256 of its contents, so two
+An image is a small settings file and a list of layers; each layer is an archive of files. A layer's name is a fingerprint of its contents (SHA-256), so two
 images that share a layer share the files (`store.blood`, `image.blood`).
 
-Pulling (`registry.blood`) asks the registry for the manifest, then fetches up to four missing layers at a time. Each download is checked against the digest
-in the manifest, and each unpacked layer against the image's config. One wrong byte and the pull fails.
+Pulling means downloading an image (`registry.blood`). It asks the registry for the list of layers, then fetches up to four missing ones at a time. Each download
+is checked against its fingerprint in that list, and again once it is unpacked. One wrong byte and the pull fails.
 
 A build (`build.blood`) runs each `RUN` step in a container like any other and keeps what it changed as a new layer. A `RUN` step that has
 not changed comes from the cache.
 
 ## Networking
 
-The default network is a bridge called `bloody0`, with addresses in `10.83.0.0/16`. Each container gets a virtual cable from it.
+The default network is a bridge, a network switch made of software, called `bloody0`. Its addresses are in `10.83.0.0/16`, and each container gets a virtual cable to it.
 Links, addresses and routes are set by talking netlink to the kernel; `iptables` does address translation and published ports (`net.blood`).
 
 `bctl network create` makes a further network: a bridge and a /24 of its own, with a record on disk (`networks.blood`). Networks cannot reach one another,
@@ -75,7 +97,7 @@ server directly, without looking at `/etc/hosts`, does not find them, and one th
 
 ## Healthchecks
 
-A process next to the container's shim runs the test inside the container, as `bctl exec` would, and notes the results (`health.blood`).
+A healthcheck is a small test that shows whether your program still works. A process next to the container's shim runs it inside the container, as `bctl exec` would, and notes the results (`health.blood`).
 
 ## Compose
 
@@ -104,3 +126,32 @@ output to the socket, for a Windows program behind `wsl.exe`.
 
 Whatever changes something adds a line to a journal file. Clients that follow `/events` are woken by the kernel when it grows, so nobody has to keep asking
 (`events.blood`).
+
+## Where things are
+
+The engine is in `src/`, the desktop app in `desktop/`. If you know Docker's source code, the last column shows where the same work is done there.
+
+| File | What it does | Docker's counterpart |
+|---|---|---|
+| `kernel.blood` | libc and system-call bindings | Go's `x/sys/unix` |
+| `run.blood` | namespaces, root file system, exec, the shim, restarts | runc, containerd-shim |
+| `cpu.blood` | what differs between x86-64 and arm64 | |
+| `sandbox.blood` | capabilities, seccomp filter, hidden kernel files | runc, moby/profiles |
+| `cgroup.blood` | memory, CPU and process limits, pausing, v1 and v2 | containerd/cgroups |
+| `console.blood` | terminals and signals | containerd/console |
+| `door.blood` | attaching to a background container | containerd-shim |
+| `store.blood` | layers: unpack, pack, whiteouts, hashes | containerd snapshotters |
+| `image.blood` | image configs, names, `load`, `save` | containerd, moby |
+| `registry.blood`, `push.blood`, `login.blood` | pulling, pushing, registry logins | containerd's resolver |
+| `net.blood` | bridge, veth and routes over netlink, NAT, ports | libnetwork |
+| `networks.blood`, `networks_api.blood` | networks with names | libnetwork |
+| `compose.blood`, `compose_file.blood` | compose files | docker/compose |
+| `health.blood` | health checks | moby `daemon/health` |
+| `volumes.blood` | named volumes, disk use, clean-up | moby `volume/` |
+| `container.blood` | container records, logs, stop, remove | moby `daemon/` |
+| `files.blood` | copying in and out, `diff`, `commit` | moby `daemon/` |
+| `build.blood`, `ignore.blood` | Dockerfiles, `.dockerignore` | BuildKit |
+| `events.blood` | what happened, as a journal clients can follow | moby `daemon/events` |
+| `stats.blood` | live CPU, memory and process counts; `dial-stdio` | moby `daemon/stats` |
+| `api.blood` | the Docker API on a Unix socket | moby `daemon/server` |
+| `main.blood` | the command line | docker/cli |

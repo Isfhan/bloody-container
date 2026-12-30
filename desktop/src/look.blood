@@ -43,7 +43,7 @@ fn tool(mut v: ui.View<Msg>, k: Look, key: str, symbol: str, label: str, ink: ui
         v.describe_label(label)
         v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            v.icon("i", symbol, ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { pt_size: 13.0, tint: .Color { color: ink } })
+            v.icon("i", drawn(symbol), ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { pt_size: 13.0, tint: .Color { color: ink } })
         }
     }
 }

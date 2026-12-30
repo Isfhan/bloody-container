@@ -1,6 +1,6 @@
 # The desktop app
 
-A native Windows window for Bloody Container, written in Blood with its own
+A native window for Bloody Container on Windows, macOS 15 or newer, and Linux, written in Blood with its own
 [`ui`](https://github.com/anomalyco/blood/tree/v0.0.28/pkg/ui) package. Blood calls that package's Windows
 support experimental. Its screens:
 
@@ -15,18 +15,33 @@ support experimental. Its screens:
 
 ## How it reaches the engine
 
-The engine listens on a Unix socket inside WSL and never on a TCP port. The app keeps a few `wsl.exe`
-processes open, each running `bctl dial-stdio`, which joins its input and output to that socket: one for
-events, one for live numbers, one for lists, one for the log you are reading and a few for what you click. A
-terminal takes two while it is open. The one for live numbers closes while the window is minimised. If no engine answers, the app
-starts `bctl daemon` in a `wsl.exe` of its own.
+The engine listens on a Unix socket in Linux and never on a TCP port. The app keeps a few programs running
+that each join their input and output to that socket: one for events, one for live numbers, one for lists,
+one for the log you are reading and a few for what you click. A terminal takes two while it is open. What
+such a program is depends on the system:
+
+| System | Each connection is |
+|---|---|
+| Windows | `wsl.exe -d bloody-ubuntu -u root --exec /usr/local/bin/bctl dial-stdio` |
+| macOS | `limactl shell --workdir / bloody sudo /usr/local/bin/bctl dial-stdio` |
+| Linux | `/usr/local/bin/bctl dial-stdio` |
+
+It is started from a list of words, never from a command line. If no engine answers, the app starts
+`bctl daemon` the same way, and on a Mac it starts the virtual machine `bloody` first if that is stopped.
+
+On Linux the socket belongs to root, and whoever can use it is root. So the app has to run as root
+(`sudo -E bloody-container`); as anyone else it says so and shows nothing.
+
+On Windows the connection for live numbers closes while the window is minimised. Elsewhere the app cannot
+tell, so there it stays open.
 
 Closing the window leaves the engine and your containers running.
 
 | File | What it does |
 |---|---|
-| `wire.blood` | HTTP over `wsl.exe`; arguments are passed one by one, never through a shell |
-| `watch.blood` | the threads that wait on the engine, and the few Windows calls |
+| `system.blood` | all that differs between Windows, macOS and Linux |
+| `wire.blood` | HTTP over the program that reaches the engine |
+| `watch.blood` | the threads that wait on the engine |
 | `model.blood` | what the app knows and how it changes; no drawing, no input or output |
 | `look.blood`, `view.blood`, `one.blood`, `images.blood`, `room.blood` | colours, and the screens |
 | `term.blood` | the terminal tab, and the thread that holds its connection |
@@ -34,14 +49,21 @@ Closing the window leaves the engine and your containers running.
 
 ## Build it
 
-This needs Blood 0.0.28 for Windows, LLVM (Clang and `lld-link`), and Microsoft's C++ libraries and
-Windows SDK. `LIB` and `INCLUDE` must point at the last two, as in a Visual Studio developer prompt.
+This needs Blood 0.0.28 and what its `ui` package needs:
+
+- **Windows:** LLVM (Clang and `lld-link`), and Microsoft's C++ libraries and Windows SDK. `LIB` and `INCLUDE`
+  must point at the last two, as in a Visual Studio developer prompt.
+- **macOS:** Xcode Command Line Tools 16.3 or newer. `sh install/mac-app.sh PROGRAM VERSION` makes the app bundle. Blood runs only on Apple chips, but `--target x86_64-apple-darwin` builds for Intel Macs.
+- **Linux:** Clang 19 or newer, `wgpu-native` 29, and the development packages for Wayland, XCB, xkbcommon,
+  FreeType, HarfBuzz and Fontconfig. Without them it still builds, but cannot open a window.
+
+[release.yml](../.github/workflows/release.yml) has the exact steps for each.
 
 ```sh
 blood test
-blood build -o "Bloody Container.exe"
+blood build --release -o "Bloody Container.exe"
 ```
 
-The engine must be in the WSL distribution at `/usr/local/bin/bctl`. The app looks in `bloody-ubuntu`;
-set `BLOODY_DISTRO` for another. To try the app on a second engine, set `BLOODY_SOCKET` to its socket and
-`BLOODY_BCTL` to its program; the app never starts that one itself.
+On Windows the app looks for the engine in the distribution `bloody-ubuntu`; set `BLOODY_DISTRO` for another.
+On macOS, `BLOODY_LIMACTL` says where `limactl` is if it is in no usual place. To try the app on a second
+engine, set `BLOODY_SOCKET` to its socket and `BLOODY_BCTL` to its program; the app never starts that one itself.

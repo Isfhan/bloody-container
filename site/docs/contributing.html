@@ -19,6 +19,7 @@
     <nav aria-label="Documentation"><ul>
       <li><a href="./">Get started</a></li>
       <li><a href="commands.html">Commands</a></li>
+      <li><a href="troubleshooting.html">If something goes wrong</a></li>
       <li><a href="desktop.html">The desktop app</a></li>
       <li><a href="how-it-works.html">How it works</a></li>
       <li><a href="what-works.html">What works, and what is missing</a></li>
@@ -30,14 +31,18 @@
   </details>
   <main id="main">
 <h1 id="contributing">Contributing</h1>
-<p>Thank you for looking. You do not need to know Blood or containers to help: trying Bloody Container and saying clearly
-what went wrong is worth a lot.</p>
+<p>Thank you for looking! You do not need to know Blood or containers to help. Try Bloody Container and tell us clearly
+what went wrong: that is worth a lot.</p>
 <h2 id="report-a-problem">Report a problem</h2>
-<p>Open an issue with the bug form. The best reports have the exact command, what you expected, what happened, and the
-output of <code>sudo bctl info</code>. Look through it first: it includes your computer's name.</p>
+<p>First see if it is in <a href="troubleshooting.html">if something goes wrong</a>. If not, open an issue with the bug form and tell us:</p>
+<ul>
+<li>the exact command you typed</li>
+<li>what you expected, and what happened</li>
+<li>what <code>sudo bctl info</code> prints. Read it before you post it: it includes your computer's name.</li>
+</ul>
 <p>Security problems are different: see <a href="security.html">the security policy</a>.</p>
 <h2 id="suggest-something">Suggest something</h2>
-<p>Open an issue before you write a lot of code, so that nobody works for nothing. <a href="roadmap.html">The roadmap</a> shows what is
+<p>Please open an issue before you write a lot of code, so that no work is wasted. <a href="roadmap.html">The roadmap</a> shows what is
 already planned.</p>
 <h2 id="change-the-code">Change the code</h2>
 <ol>
@@ -45,7 +50,7 @@ already planned.</p>
 <p>Get it to build: see <a href="./#install">Install</a>, and <a href="desktop.html#build-it">the desktop app</a> for the app.</p>
 </li>
 <li>
-<p>Read <a href="how-it-works.html">How it works</a> for the lie of the land.</p>
+<p>Read <a href="how-it-works.html">How it works</a> to see how it fits together and which file does what.</p>
 </li>
 <li>
 <p>Make your change, with a test. A bug fix needs one that fails without it.</p>
@@ -66,6 +71,9 @@ sudo tests/compose.sh ./bctl <span class="pl-s"><span class="pl-pds">"</span><sp
 </ol>
 <p>The end-to-end tests need root and a static busybox, use fixed ports and share one bridge, so run one copy at a time.
 They work in a folder of their own and do not touch your images.</p>
+<p><code>sudo bash try.sh</code> does all of that after a build, and more: it checks your computer, gets images from Docker Hub, starts a web server at
+<a href="http://localhost:8088">http://localhost:8088</a>, and writes everything to <code>try-log.txt</code>. The tests need <code>busybox-static</code>, <code>curl</code> and <code>python3</code>.</p>
+<p>The documentation on the web page is made from the Markdown files. After changing one, run <code>node tools/site-docs.mjs</code>.</p>
 <h2 id="house-rules">House rules</h2>
 <ul>
 <li>

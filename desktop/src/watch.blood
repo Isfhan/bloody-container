@@ -1,62 +1,17 @@
 /// The threads that wait on the engine, so that the window never does.
 namespace desk
 
-/// The few Windows calls that `ui` has no name for.
-pub shareable extern service Win {
-    fn thread_id() -> u32 = "GetCurrentThreadId"
-    fn post_thread(id: u32, msg: u32, w: u64, l: i64) -> i32 = "PostThreadMessageW"
-    fn shell_open(window: u64, @ptr verb: [u16], @ptr file: [u16], args: u64, dir: u64, show: i32) -> u64 = "ShellExecuteW"
-    /// The next top window of this title after `after`; 0 when there is none.
-    fn find_window(parent: u64, after: u64, class: u64, @ptr title: [u16]) -> u64 = "FindWindowExW"
-    fn window_thread(window: u64, process_out: u64) -> u32 = "GetWindowThreadProcessId"
-    fn is_iconic(window: u64) -> i32 = "IsIconic"
-    fn reg_get(root: u64, @ptr key: [u16], @ptr value: [u16], flags: u32, type_out: u64, @ptr mut data: [u32], @ptr mut size: [u32]) -> i32 = "RegGetValueW"
-}
+pub struct Post { pub out: std.sync.Sink<News>, pub bell: Bell, pub at: Place }
 
-/// Text as Windows wants it: UTF-16 with a zero at the end. Only for ASCII.
-fn wide(s: str) -> Vec<u16> {
-    let out: Vec<u16> = []
-    for i in 0..s.len() { out.push(s.byte(i).to_u16()) }
-    out.push(0)
-    out
-}
+pub fn Post.release(move p: Post) { let Post { out, bell, at } = move p; let _ = (bell, at); out.release() }
 
-/// Whether this thread's window is minimised. `ui` does not say.
-pub fn is_minimised() -> bool needs { Win } {
-    let title = wide("Bloody Container")
-    let me = Win.thread_id()
-    let w = Win.find_window(0, 0, 0, title)
-    while w != 0 {
-        if Win.window_thread(w, 0) == me { return Win.is_iconic(w) != 0 }
-        w = Win.find_window(0, w, 0, title)
-    }
-    false
-}
-
-/// Opens a published port in the browser. Only the number varies, so the address cannot be
-/// anything but this computer.
-pub fn open_port(port: u32) needs { Win } { let _ = Win.shell_open(0, wide("open"), wide("http://localhost:$port/"), 0, 0, 1) }
-
-/// Whether Windows is set to light apps.
-pub fn windows_is_light() -> bool needs { Win } {
-    let v: Vec<u32> = [0]
-    let size: Vec<u32> = [4]
-    // HKEY_CURRENT_USER; 16 is RRF_RT_REG_DWORD.
-    let r = Win.reg_get(0xffff_ffff_8000_0001, wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), wide("AppsUseLightTheme"), 16, 0, mut v.items.slice_mut(0, 1), mut size.items.slice_mut(0, 1))
-    r == 0 && v[0] == 1
-}
-
-pub struct Post { pub out: std.sync.Sink<News>, pub window: u32, pub at: Place }
-
-pub fn Post.release(move p: Post) { let Post { out, window, at } = move p; let _ = (window, at); out.release() }
-
-/// Hands news to the window's thread and wakes it: 0x8001 is the message `ui` itself uses.
-fn Post.tell(p: Post, move n: News) needs { Win } {
+/// Hands news to the window's thread and wakes it.
+fn Post.tell(p: Post, move n: News) needs { Win, Unix } {
     let _ = p.out.try_send(move n)
-    let _ = Win.post_thread(p.window, 0x8001, 0, 0)
+    p.bell.wake()
 }
 
-fn list_on(mut l: Line, p: Post) needs { Win } fails { Trouble } {
+fn list_on(mut l: Line, p: Post) needs { Win, Unix } fails { Trouble } {
     let text = l.call("GET", "/containers/json?all=1")?
     let list: Vec<Listed> = std.json.decode(text) catch { e => fail Trouble { msg: "The engine's list makes no sense: ${e.format()}" } }
     p.tell(.Boxes { list })
@@ -64,7 +19,7 @@ fn list_on(mut l: Line, p: Post) needs { Win } fails { Trouble } {
 
 /// Keeps the list right: asks for it once, then again whenever the engine says something has
 /// happened. Starts the engine if it is not there.
-pub fn watch_events(p: Post) needs { Win, std.sys.Process, std.sys.Clock } {
+pub fn watch_events(p: Post) needs { Win, Unix, std.sys.Process, std.sys.Clock } {
     let pause: i64 = 200
     while true {
         let r: Result<(), Trouble> = try {
@@ -85,18 +40,26 @@ pub fn watch_events(p: Post) needs { Win, std.sys.Process, std.sys.Clock } {
             }
         }
         if r is .Err(e) {
-            // One that was asked for by address is not ours to start.
-            if e.msg.starts_with("no engine answers") && p.at.socket.is_empty() {
-                p.tell(.Joining { why: "Starting the engine" })
-                start_engine(p.at)
-            } else { p.tell(.Down { why: e.msg.clone() }) }
+            match p.at.cure(e.msg, is_root()) {
+                .Tell(why) => p.tell(.Down { why: why.clone() })
+                .StartEngine => { p.tell(.Joining { why: "Starting the engine" }); start_engine(p.at) }
+                .StartMachine => { p.tell(.Joining { why: "Starting the Linux virtual machine, which can take a minute" }); start_machine(p.at) }
+            }
         }
         std.time.sleep(std.time.millis(pause))
         pause = std.num.min(pause * 2, 5000i64)
     }
 }
 
-/// Runs the engine in its own `wsl.exe`, which also keeps WSL from shutting down. It outlives
+/// Starts the Lima virtual machine of this project, and no other, and waits until it is up.
+fn start_machine(at: Place) needs { std.sys.Process } {
+    let c = std.sys.command(at.program)
+    for a in ["start", "--tty=false", at.name.clone()] { std.sys.arg(mut c, a) }
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }) catch { _ => return }
+    let _ = try child.wait()
+}
+
+/// Runs the engine. On Windows its `wsl.exe` also keeps WSL from shutting down. It outlives
 /// this app, and so do the containers.
 fn start_engine(at: Place) needs { std.sys.Process, std.sys.Clock } {
     let o = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: false, detached: true }
@@ -110,7 +73,7 @@ pub struct Meter { pub post: Post, pub hidden: std.sync.Receiver<bool> }
 pub fn Meter.release(move m: Meter) { let Meter { post, hidden } = move m; hidden.release(); post.release() }
 
 /// Passes on the live numbers, and hangs up while nobody can see them.
-pub fn watch_loads(m: Meter) needs { Win, std.sys.Process, std.sys.Clock } {
+pub fn watch_loads(m: Meter) needs { Win, Unix, std.sys.Process, std.sys.Clock } {
     let off = false
     while true {
         if off { off = m.hidden.recv() catch { _ => return }; continue }
@@ -134,7 +97,7 @@ pub struct Desk { pub post: Post, pub jobs: std.sync.Receiver<Job>, pub early: b
 pub fn Desk.release(move d: Desk) { let Desk { post, jobs, early } = move d; let _ = early; jobs.release(); post.release() }
 
 /// Carries out what the user asked for, one thing after another on one connection.
-pub fn work(d: Desk) needs { Win, std.sys.Process, std.sys.Clock } {
+pub fn work(d: Desk) needs { Win, Unix, std.sys.Process, std.sys.Clock } {
     let first: Option<Job> = .None
     while true {
         if !d.early && first.is_none() { first = .Some(d.jobs.recv() catch { _ => return }) }
@@ -213,7 +176,7 @@ pub struct Puller { pub post: Post, pub jobs: std.sync.Receiver<Job>, pub stops:
 pub fn Puller.release(move p: Puller) { let Puller { post, jobs, stops } = move p; stops.release(); jobs.release(); post.release() }
 
 /// Gets images, one after another, and says how far each is. Hanging up is what cancels one.
-pub fn pull_images(p: Puller) needs { Win, std.sys.Process, std.sys.Clock } {
+pub fn pull_images(p: Puller) needs { Win, Unix, std.sys.Process, std.sys.Clock } {
     let stopped: Vec<str> = []
     while true {
         let j = p.jobs.recv() catch { _ => return }
@@ -231,7 +194,7 @@ pub fn pull_images(p: Puller) needs { Win, std.sys.Process, std.sys.Clock } {
     }
 }
 
-fn pull_one(p: Puller, id: str) needs { Win, std.sys.Process, std.sys.Clock } fails { Trouble } {
+fn pull_one(p: Puller, id: str) needs { Win, Unix, std.sys.Process, std.sys.Clock } fails { Trouble } {
     let l = dial(p.post.at)?
     defer l.hang_up()
     l.follow("/images/create?fromImage=$id", "POST")?
@@ -253,7 +216,7 @@ pub struct Reader { pub post: Post, pub wanted: std.sync.Receiver<str> }
 pub fn Reader.release(move r: Reader) { let Reader { post, wanted } = move r; wanted.release(); post.release() }
 
 /// Reads the log of whichever container is being looked at, and none otherwise.
-pub fn watch_log(r: Reader) needs { Win, std.sys.Process, std.sys.Clock } {
+pub fn watch_log(r: Reader) needs { Win, Unix, std.sys.Process, std.sys.Clock } {
     let id: str = ""
     while true {
         if id.is_empty() { id = r.wanted.recv() catch { _ => return }; continue }

@@ -1,0 +1,206 @@
+name: release
+# A tag such as v0.1.0 makes a draft release. By hand, everything is built and kept as artifacts only.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+env:
+  BLOOD: https://github.com/anomalyco/blood/releases/download/v0.0.28
+  WGPU: https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1
+
+jobs:
+  linux:
+    name: linux ${{ matrix.cpu }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cpu: x86_64, os: ubuntu-24.04, wgpu: wgpu-linux-x86_64-release.zip, sha: 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a }
+          - { cpu: arm64, os: ubuntu-24.04-arm, wgpu: wgpu-linux-aarch64-release.zip, sha: 015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood 0.0.28
+        run: |
+          a=blood-0.0.28-linux-${{ matrix.cpu }}.tar.gz
+          cd "$RUNNER_TEMP"
+          curl -fsSLO $BLOOD/$a && curl -fsSLO $BLOOD/SHA256SUMS.txt
+          grep "  $a\$" SHA256SUMS.txt | sha256sum -c
+          mkdir blood && tar xzf $a -C blood && echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: Libraries for the app's window
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev \
+            clang-19 lld-19 xvfb mesa-vulkan-drivers imagemagick
+          cd "$RUNNER_TEMP"
+          curl -fsSLO $WGPU/${{ matrix.wgpu }}
+          echo "${{ matrix.sha }}  ${{ matrix.wgpu }}" | sha256sum -c
+          unzip -q ${{ matrix.wgpu }} -d wgpu
+          # Blood takes C headers only from the system's folders. Only the static library goes there, so that the app is one file.
+          sudo cp -r wgpu/include/webgpu /usr/local/include/ && sudo cp wgpu/lib/libwgpu_native.a /usr/local/lib/
+      - name: Build
+        run: |
+          blood build --release -o bctl
+          ./bctl help | head -1
+          cd desktop
+          export BLOOD_CC=clang-19
+          blood test
+          blood build --release -o bloody-container
+          ldd bloody-container
+      - name: Pack
+        run: |
+          d=bloody-container-linux-${{ matrix.cpu }}; mkdir -p out $d
+          cp bctl desktop/bloody-container desktop/icon.png install/bloody-container.desktop LICENSE NOTICE $d/
+          cp install/linux.sh $d/install.sh
+          tar czf out/$d.tar.gz $d && cp bctl out/bctl-linux-${{ matrix.cpu }}
+          ls -la $d out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with: { name: 'linux-${{ matrix.cpu }}', path: out, if-no-files-found: error }
+      - name: Install it, and look at the app with real containers
+        run: |
+          (cd bloody-container-linux-${{ matrix.cpu }} && sudo sh install.sh)
+          mkdir -p shots
+          show() { # NAME [sudo]
+            $2 xvfb-run -a -s "-screen 0 1280x800x24" sh -c '/usr/local/bin/bloody-container & p=$!; sleep 12; import -window root "$0"; kill -0 $p && echo "the app is running"; kill $p' "$PWD/shots/$1.png" || true
+          }
+          show linux-as-user
+          sudo bctl run -d --name web -p 8080:80 nginx || echo "::warning::the engine cannot run containers on ${{ matrix.cpu }} yet"
+          sudo bctl ps || true
+          show linux-as-root sudo
+          sudo chown -R "$USER" shots; ls -la shots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with: { name: 'linux-${{ matrix.cpu }}-screenshots', path: shots }
+
+  windows:
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood 0.0.28
+        run: |
+          a=blood-0.0.28-windows-x86_64.zip
+          cd "$RUNNER_TEMP"
+          curl -fsSLO $BLOOD/$a && curl -fsSLO $BLOOD/SHA256SUMS.txt
+          grep "  $a\$" SHA256SUMS.txt | sha256sum -c
+          7z x -oblood $a > /dev/null
+          cygpath -w "$(dirname "$(find "$PWD/blood" -name blood.exe | head -1)")" >> "$GITHUB_PATH"
+          clang --version
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cd launcher && blood test && blood build --release -o bctl.exe || exit /b 1
+          cd ..\desktop && blood test && blood build --release -o "Bloody Container.exe" || exit /b 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: linux-x86_64, path: linux }
+      - name: Pack
+        run: |
+          d=bloody-container-windows-x86_64; mkdir -p out $d
+          cp launcher/bctl.exe "desktop/Bloody Container.exe" LICENSE NOTICE $d/
+          cp linux/bctl-linux-x86_64 $d/bctl-linux && cp install/windows.ps1 $d/install.ps1
+          7z a -tzip out/$d.zip $d > /dev/null; ls -la $d out
+      - name: Install the app and the command
+        shell: powershell
+        run: |
+          & .\bloody-container-windows-x86_64\install.ps1 -AppOnly -Yes
+          $to = "$env:LOCALAPPDATA\Programs\Bloody Container"
+          Get-ChildItem $to; [Environment]::GetEnvironmentVariable('Path', 'User')
+          Test-Path "$([Environment]::GetFolderPath('Programs'))\Bloody Container.lnk"
+          & "$to\bctl.exe" ps; "bctl without WSL ends with $LASTEXITCODE"
+          $global:LASTEXITCODE = 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with: { name: windows-x86_64, path: out, if-no-files-found: error }
+
+  macos:
+    needs: linux
+    runs-on: macos-15 # Apple chips; Blood has no toolchain for Intel Macs, but builds for them from here
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood 0.0.28
+        run: |
+          a=blood-0.0.28-macos-arm64.tar.gz
+          cd "$RUNNER_TEMP"
+          curl -fsSLO $BLOOD/$a && curl -fsSLO $BLOOD/SHA256SUMS.txt
+          grep "  $a\$" SHA256SUMS.txt | shasum -a 256 -c
+          mkdir blood && tar xzf $a -C blood && echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { pattern: 'linux-*64', path: linux, merge-multiple: true }
+      - name: Build and pack
+        run: |
+          (cd launcher; blood test); (cd desktop; blood test)
+          version="$(sed -n 's/^ *version: "\(.*\)"/\1/p' desktop/package.blood)"
+          mkdir out
+          for cpu in arm64 x86_64; do
+            d=bloody-container-macos-$cpu; mkdir $d
+            (cd launcher; blood build --release --target $cpu-apple-darwin -o ../$d/bctl)
+            (cd desktop; blood build --release --target $cpu-apple-darwin -o app-$cpu)
+            sh install/mac-app.sh desktop/app-$cpu "$version"
+            mv "Bloody Container.app" $d/
+            cp install/lima.yaml LICENSE NOTICE $d/
+            cp linux/bctl-linux-$cpu $d/bctl-linux; cp install/macos.sh $d/install.sh
+            file $d/bctl "$d/Bloody Container.app/Contents/MacOS/bloody-container"; ls -la $d
+            tar czf out/$d.tar.gz $d
+          done
+          vtool -show-build desktop/app-x86_64; ls -la out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with: { name: macos-both-64, path: out, if-no-files-found: error }
+      - name: The command passes words and exit codes on
+        run: |
+          # GitHub's Macs with Apple chips cannot run a virtual machine, so a script stands in for limactl.
+          printf '#!/bin/sh\nfor a in "$@"; do printf "<%%s>" "$a"; done; echo; cat; exit 42\n' > fake-limactl; chmod +x fake-limactl
+          /usr/bin/pgrep -q oahd || softwareupdate --install-rosetta --agree-to-license
+          for cpu in arm64 x86_64; do
+            code=0; echo "from stdin" | BLOODY_LIMACTL="$PWD/fake-limactl" bloody-container-macos-$cpu/bctl run "" 'a b' '$HOME;ls' "it's" > said.txt || code=$?
+            cat said.txt; echo "$cpu: exit code $code"
+            test $code = 42
+            grep -qF "<shell><bloody><sudo></usr/local/bin/bctl><run><><a b><\$HOME;ls><it's>" said.txt
+            grep -qx "from stdin" said.txt
+          done
+      - name: Look at the app
+        run: |
+          mkdir -p shots
+          for cpu in arm64 x86_64; do
+            open "bloody-container-macos-$cpu/Bloody Container.app"; sleep 12
+            pgrep -fl MacOS/bloody-container; screencapture -x shots/macos-$cpu.png
+            pkill -f MacOS/bloody-container; sleep 2
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with: { name: macos-screenshots, path: shots }
+
+  release:
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { pattern: '*-*64', path: out, merge-multiple: true }
+      - name: Checksums
+        run: cd out && sha256sum * | tee SHA256SUMS && ls -la
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with: { name: SHA256SUMS, path: out/SHA256SUMS }
+      - name: Draft release, for a person to look at and publish
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes "Check a download with SHA256SUMS." out/*

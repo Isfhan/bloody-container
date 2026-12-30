@@ -1,0 +1,37 @@
+# The Linux virtual machine in which Bloody Container runs on a Mac.
+# Lima should show every port published in it on the Mac's localhost, and nowhere else.
+# In the one trial so far, on Linux, a published port did not answer there.
+minimumLimaVersion: 2.0.0
+base:
+- template:_images/ubuntu-24.04
+cpus: 2
+memory: 2GiB
+disk: 40GiB
+# Your home folder, to read only. Containers can then use files from it but not change them.
+mounts:
+- location: "~"
+containerd:
+  system: false
+  user: false
+provision:
+- mode: system
+  script: |
+    #!/bin/sh
+    set -eu
+    command -v iptables >/dev/null || { apt-get update; apt-get install -y iptables; }
+    cat > /etc/systemd/system/bloody.service <<'U'
+    [Unit]
+    Description=Bloody Container engine
+    After=network-online.target
+    Wants=network-online.target
+    ConditionPathExists=/usr/local/bin/bctl
+    [Service]
+    ExecStart=/usr/local/bin/bctl daemon
+    Restart=on-failure
+    # Containers outlive the engine.
+    KillMode=process
+    [Install]
+    WantedBy=multi-user.target
+    U
+    systemctl daemon-reload
+    systemctl enable bloody

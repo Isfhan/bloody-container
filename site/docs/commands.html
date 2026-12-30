@@ -19,6 +19,7 @@
     <nav aria-label="Documentation"><ul>
       <li><a href="./">Get started</a></li>
       <li><a href="commands.html" aria-current="page">Commands</a><ul><li><a href="#containers">Containers</a></li><li><a href="#images">Images</a></li><li><a href="#volumes-and-the-system">Volumes and the system</a></li><li><a href="#networks-and-registries">Networks and registries</a></li><li><a href="#compose-files">Compose files</a></li><li><a href="#no-plans-yet">No plans yet</a></li><li><a href="#options-for-run">Options for run</a></li><li><a href="#dockerfiles">Dockerfiles</a></li><li><a href="#the-docker-command-itself">The docker command itself</a></li></ul></li>
+      <li><a href="troubleshooting.html">If something goes wrong</a></li>
       <li><a href="desktop.html">The desktop app</a></li>
       <li><a href="how-it-works.html">How it works</a></li>
       <li><a href="what-works.html">What works, and what is missing</a></li>
@@ -30,8 +31,16 @@
   </details>
   <main id="main">
 <h1 id="dockers-commands-one-by-one">Docker's commands, one by one</h1>
-<p>What happens if you type <code>bctl</code> where you would type <code>docker</code>. <strong>Works</strong> means the everyday use is there, not every option Docker has:
-an option we lack is an error, never ignored. All of them need root.</p>
+<p>Type <code>bctl</code> where you would type <code>docker</code>, with <code>sudo</code> in front. This page says what happens.</p>
+<ul>
+<li>
+<strong>works</strong>: everyday use works. It may not have every option that Docker has.</li>
+<li>
+<strong>differs</strong>: it works, but not quite as in Docker.</li>
+<li>
+<strong>missing</strong>: not there yet.</li>
+</ul>
+<p>If you use an option we do not have, you get an error. It is never quietly ignored.</p>
 <h2 id="containers">Containers</h2>
 <div class="scroll" tabindex="0" role="region" aria-label="Table"><table>
 <thead>
@@ -312,13 +321,13 @@ an option we lack is an error, never ignored. All of them need root.</p>
 </tr>
 </tbody>
 </table></div>
-<p>Containers on a network of your own find each other by name through <code>/etc/hosts</code>. There is no DNS server, so a program that asks
-one directly does not find them.</p>
+<p>Containers on a network you made find each other by name. The names are in each container's <code>/etc/hosts</code> file. There is no DNS server, so the few programs
+that only ask a DNS server do not find them.</p>
 <h2 id="compose-files">Compose files</h2>
 <p><code>bctl compose</code> has <code>up</code>, <code>down</code>, <code>ps</code>, <code>logs</code>, <code>start</code>, <code>stop</code>, <code>restart</code>, <code>exec</code>, <code>pull</code>, <code>build</code> and <code>config</code>. There is no <code>run</code>, <code>cp</code> or <code>top</code>.</p>
-<p>A key it does not support stops it with that key's name: <code>tmpfs</code>, <code>init: true</code>, <code>ulimits</code>, <code>sysctls</code>, <code>secrets</code>, <code>configs</code>, <code>extends</code>,
-<code>include</code>, <code>links</code>, <code>driver_opts</code>, more than one replica, and ports without a number for this machine. <code>logging</code> options give a
-warning. <code>expose</code>, <code>develop</code>, <code>annotations</code> and resource <code>reservations</code> are read and have no effect.</p>
+<p>If your file uses something we do not support, <code>bctl compose</code> stops and names it. These are not supported: <code>tmpfs</code>, <code>init: true</code>, <code>ulimits</code>, <code>sysctls</code>, <code>secrets</code>, <code>configs</code>, <code>extends</code>,
+<code>include</code>, <code>links</code>, <code>driver_opts</code>, more than one replica, and ports without a number for this machine.</p>
+<p><code>logging</code> options give a warning. <code>expose</code>, <code>develop</code>, <code>annotations</code> and resource <code>reservations</code> are accepted but do nothing.</p>
 <h2 id="no-plans-yet">No plans yet</h2>
 <p><code>swarm</code>, <code>service</code>, <code>stack</code>, <code>node</code>, <code>secret</code>, <code>config</code>, <code>context</code>, <code>plugin</code>, <code>buildx</code>, <code>manifest</code>, <code>trust</code>, <code>scout</code>.</p>
 <h2 id="options-for-run">Options for run</h2>
@@ -351,12 +360,15 @@ warning. <code>expose</code>, <code>develop</code>, <code>annotations</code> and
 <li>
 <code>RUN --mount</code> takes <code>type=cache</code> and <code>type=bind</code>, not secrets or SSH keys.</li>
 <li>
-<code>VOLUME</code> is written down in the image; running it does not make a volume.</li>
+<code>VOLUME</code> is remembered in the image, but running that image does not make a volume.</li>
 <li>Not supported: <code>ONBUILD</code>.</li>
 </ul>
 <h2 id="the-docker-command-itself">The docker command itself</h2>
-<p><code>sudo bctl daemon</code> lets the real <code>docker</code> command use this engine: <code>sudo docker -H unix:///run/bloody.sock ps</code>. The test suite covers <code>run</code>, <code>exec</code>, <code>ps</code>,
-<code>rm</code>, <code>stats</code> and <code>events</code> that way, on machines that have a Linux <code>docker</code> command. The API also answers what <code>images</code>, <code>pull</code>, <code>load</code>, <code>save</code>,
+<p>You can also keep the real <code>docker</code> command and point it at this engine:</p>
+<div><pre>sudo bctl daemon <span class="pl-k">&amp;</span>
+sudo docker -H unix:///run/bloody.sock ps</pre></div>
+<p>Use a <code>docker</code> command in the same Linux: the Windows one cannot reach the engine inside WSL. Our tests cover <code>run</code>, <code>exec</code>, <code>ps</code>,
+<code>rm</code>, <code>stats</code> and <code>events</code> this way. The engine also answers what <code>images</code>, <code>pull</code>, <code>load</code>, <code>save</code>,
 <code>inspect</code>, <code>logs</code>, <code>stop</code>, <code>cp</code>, <code>commit</code>, <code>top</code>, <code>diff</code>, <code>volume</code> and <code>system df</code> ask for.</p>
 <p><code>docker build</code> that way has not been tried: use <code>bctl build</code>.</p>
 

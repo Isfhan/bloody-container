@@ -1,24 +1,27 @@
 # Contributing
 
-Thank you for looking. You do not need to know Blood or containers to help: trying Bloody Container and saying clearly
-what went wrong is worth a lot.
+Thank you for looking! You do not need to know Blood or containers to help. Try Bloody Container and tell us clearly
+what went wrong: that is worth a lot.
 
 ## Report a problem
 
-Open an issue with the bug form. The best reports have the exact command, what you expected, what happened, and the
-output of `sudo bctl info`. Look through it first: it includes your computer's name.
+First see if it is in [if something goes wrong](docs/troubleshooting.md). If not, open an issue with the bug form and tell us:
+
+- the exact command you typed
+- what you expected, and what happened
+- what `sudo bctl info` prints. Read it before you post it: it includes your computer's name.
 
 Security problems are different: see [the security policy](SECURITY.md).
 
 ## Suggest something
 
-Open an issue before you write a lot of code, so that nobody works for nothing. [The roadmap](ROADMAP.md) shows what is
+Please open an issue before you write a lot of code, so that no work is wasted. [The roadmap](ROADMAP.md) shows what is
 already planned.
 
 ## Change the code
 
 1. Get it to build: see [Install](README.md#install), and [the desktop app](docs/desktop.md#build-it) for the app.
-2. Read [How it works](docs/how-it-works.md) for the lie of the land.
+2. Read [How it works](docs/how-it-works.md) to see how it fits together and which file does what.
 3. Make your change, with a test. A bug fix needs one that fails without it.
 4. Run what the change touches:
 
@@ -36,6 +39,9 @@ already planned.
 
 The end-to-end tests need root and a static busybox, use fixed ports and share one bridge, so run one copy at a time.
 They work in a folder of their own and do not touch your images.
+
+`sudo bash try.sh` does all of that after a build, and more: it checks your computer, gets images from Docker Hub, starts a web server at
+<http://localhost:8088>, and writes everything to `try-log.txt`. The tests need `busybox-static`, `curl` and `python3`.
 
 The documentation on the web page is made from the Markdown files. After changing one, run `node tools/site-docs.mjs`.
 

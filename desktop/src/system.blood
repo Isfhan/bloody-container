@@ -1,0 +1,185 @@
+/// What differs between Windows, macOS and Linux: how to reach the engine, how to wake the
+/// window, and a few questions to the system that `ui` has no name for.
+namespace desk
+
+@target(os: "windows")
+pub shareable extern service Win {
+    fn thread_id() -> u32 = "GetCurrentThreadId"
+    fn post_thread(id: u32, msg: u32, w: u64, l: i64) -> i32 = "PostThreadMessageW"
+    fn shell_open(window: u64, @ptr verb: [u16], @ptr file: [u16], args: u64, dir: u64, show: i32) -> u64 = "ShellExecuteW"
+    /// The next top window of this title after `after`; 0 when there is none.
+    fn find_window(parent: u64, after: u64, class: u64, @ptr title: [u16]) -> u64 = "FindWindowExW"
+    fn window_thread(window: u64, process_out: u64) -> u32 = "GetWindowThreadProcessId"
+    fn is_iconic(window: u64) -> i32 = "IsIconic"
+    fn reg_get(root: u64, @ptr key: [u16], @ptr value: [u16], flags: u32, type_out: u64, @ptr mut data: [u32], @ptr mut size: [u32]) -> i32 = "RegGetValueW"
+}
+
+@target(os = "macos", os = "linux")
+pub shareable extern service Unix {
+    fn pipe(@ptr mut ends: [i32]) -> i32 = "pipe"
+    fn read(fd: i32, mut into: [u8]) -> i64 = "read"
+    fn write(fd: i32, bytes: [u8]) -> i64 = "write"
+}
+
+/// What wakes the window's thread. On Windows it is that thread's number. Elsewhere it is a
+/// pipe: a byte goes in at `ring`, and `ui` watches `heard`.
+@derive(Copy) pub struct Bell { pub ring: u32, pub heard: i32 = -1 }
+
+/// Must be asked for on the window's thread.
+pub fn new_bell() -> Bell needs { Win, Unix } {
+    if std.os.target() is .Windows { return Bell { ring: Win.thread_id() } }
+    let ends: Vec<i32> = [-1, -1]
+    if Unix.pipe(mut ends.items.slice_mut(0, 2)) != 0 { return Bell { ring: 0 } }
+    Bell { ring: ends[1].to_u32(), heard: ends[0] }
+}
+
+/// 0x8001 is the message `ui` itself uses.
+pub fn Bell.wake(b: Bell) needs { Win, Unix } {
+    if std.os.target() is .Windows { let _ = Win.post_thread(b.ring, 0x8001, 0, 0) } else if b.heard >= 0 { let _ = Unix.write(b.ring.to_i32(), [1u8]) }
+}
+
+/// Takes the bytes out of the pipe. Only when `ui` said that there are some: it waits otherwise.
+pub fn Bell.hush(b: Bell) needs { Win, Unix } {
+    if std.os.target() is .Windows { return }
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    let _ = Unix.read(b.heard, mut buf.items.slice_mut(0, 4096))
+}
+
+/// Text as Windows wants it: UTF-16 with a zero at the end. Only for ASCII.
+fn wide(s: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for i in 0..s.len() { out.push(s.byte(i).to_u16()) }
+    out.push(0)
+    out
+}
+
+/// Whether this thread's window is minimised. `ui` does not say, and only Windows is asked.
+pub fn is_minimised() -> bool needs { Win, Unix } {
+    if std.os.target() is .Windows {
+        let title = wide("Bloody Container")
+        let me = Win.thread_id()
+        let w = Win.find_window(0, 0, 0, title)
+        while w != 0 {
+            if Win.window_thread(w, 0) == me { return Win.is_iconic(w) != 0 }
+            w = Win.find_window(0, w, 0, title)
+        }
+    }
+    false
+}
+
+/// Opens a published port in the browser. Only the number varies, so the address cannot be
+/// anything but this computer. Returns why not, or "".
+pub fn open_port(port: u32) -> str needs { Win, Unix, std.sys.Process } {
+    let url = "http://localhost:$port/"
+    match std.os.target() {
+        .Windows => { let _ = Win.shell_open(0, wide("open"), wide(url), 0, 0, 1) }
+        .MacOs => { let _ = answer("/usr/bin/open", [url]) }
+        _ => {
+            if is_root() { return "A browser should not run as root, so open $url in yours." }
+            let _ = answer("xdg-open", [url])
+        }
+    }
+    ""
+}
+
+pub fn is_root() -> bool { std.os.current_euid() == .Some(0) }
+
+/// Whether the system is set to light windows. Dark where it does not say.
+pub fn is_light() -> bool needs { Win, Unix, std.sys.Process } {
+    if std.os.target() is .Windows {
+        let v: Vec<u32> = [0]
+        let size: Vec<u32> = [4]
+        // HKEY_CURRENT_USER; 16 is RRF_RT_REG_DWORD.
+        let r = Win.reg_get(0xffff_ffff_8000_0001, wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), wide("AppsUseLightTheme"), 16, 0, mut v.items.slice_mut(0, 1), mut size.items.slice_mut(0, 1))
+        return r == 0 && v[0] == 1
+    }
+    // macOS has no such setting at all while it is light.
+    if std.os.target() is .MacOs { return answer("/usr/bin/defaults", ["read", "-g", "AppleInterfaceStyle"]) != "Dark" }
+    let said = answer("gsettings", ["get", "org.gnome.desktop.interface", "color-scheme"])
+    said.contains("light") || said.contains("default")
+}
+
+/// What a small program prints; "" if it fails or takes longer than two seconds.
+fn answer(program: str, words: Vec<str>) -> str needs { std.sys.Process } {
+    let c = std.sys.command(program)
+    for w in words { std.sys.arg(mut c, w) }
+    std.sys.timeout(mut c, 2_000_000_000)
+    let o = std.sys.Process.run_status(c) catch { _ => return "" }
+    if o.status == .Code(0) { o.stdout.trim().clone() } else { "" }
+}
+
+/// Where the engine is, and the words that run `bctl` there. `program` is a full path, so that
+/// no other program of that name can stand in for it.
+/// A `socket` other than "" is for trying another engine beside the installed one.
+pub struct Place { pub program: str, pub words: Vec<str> = [], pub socket: str = "", pub os: std.os.Os = .Linux, pub name: str = "" }
+
+/// `find` says whether there is a program at a path.
+pub fn place_on(os: std.os.Os, env: str -> str, find: str -> bool) -> Place {
+    let bctl: str = if env("BLOODY_BCTL").is_empty() { "/usr/local/bin/bctl" } else { env("BLOODY_BCTL") }
+    let socket = env("BLOODY_SOCKET")
+    match os {
+        .Windows => {
+            let name: str = if env("BLOODY_DISTRO").is_empty() { "bloody-ubuntu" } else { env("BLOODY_DISTRO") }
+            let root: str = if env("SystemRoot").is_empty() { "C:\\Windows" } else { env("SystemRoot") }
+            Place { program: "$root\\System32\\wsl.exe", words: ["-d", name.clone(), "-u", "root", "--exec", bctl], socket, os, name }
+        }
+        // Apps started from the Finder do not get the PATH of a terminal.
+        .MacOs => {
+            let lima = env("BLOODY_LIMACTL")
+            for p in ["/opt/homebrew/bin/limactl", "/usr/local/bin/limactl", "/opt/local/bin/limactl"] { if lima.is_empty() && find(p) { lima = p.clone() } }
+            Place { program: lima, words: ["shell", "--workdir", "/", "bloody", "sudo", bctl], socket, os, name: "bloody" }
+        }
+        _ => Place { program: bctl, socket, os }
+    }
+}
+
+/// The engine's address, for people.
+pub fn Place.text(p: Place) -> str {
+    let at: str = if p.socket.is_empty() { "/run/bloody.sock" } else { p.socket.clone() }
+    match p.os { .Windows => "$at in the WSL distribution ${p.name}", .MacOs => "$at in the Lima virtual machine ${p.name}", _ => at }
+}
+
+/// What to do about a connection that failed, in the words of this system.
+@derive(Eq) pub enum Cure { Tell(str), StartEngine, StartMachine }
+
+pub fn Place.cure(p: Place, said: str, root: bool) -> Cure {
+    if p.os == .MacOs {
+        if p.program.is_empty() { return .Tell("Containers need Linux, which on a Mac runs in a virtual machine made by Lima. Lima is not installed: run install.sh from the download.") }
+        if said.contains("does not exist, run") { return .Tell("The Lima virtual machine \"bloody\" is not there. Run install.sh from the download to make it.") }
+        if said.contains("is stopped, run") { return .StartMachine }
+    }
+    if p.os == .Windows && said.contains("DISTRO_NOT_FOUND") { return .Tell("Containers need Linux, and there is no WSL distribution called ${p.name}. Run install.ps1 from the download to make it.") }
+    if p.os == .Linux && !root {
+        if said.contains("ermission denied") || said.starts_with("must run as root") { return .Tell("The engine's socket belongs to root, and whoever can use it is root. Close this window and start the app as root: sudo -E bloody-container") }
+        if said.starts_with("no engine answers") { return .Tell("No engine is running, and only root can start it: sudo bctl daemon") }
+    }
+    // One that was asked for by address is not ours to start.
+    if said.starts_with("no engine answers") && p.socket.is_empty() { .StartEngine } else { .Tell(said.clone()) }
+}
+
+test "each system reaches the engine in its own way, and every word stays one word" {
+    let w = place_on(.Windows, { _ => "" }, { _ => false })
+    assert w.program == "C:\\Windows\\System32\\wsl.exe" && w.words == ["-d", "bloody-ubuntu", "-u", "root", "--exec", "/usr/local/bin/bctl"]
+    let m = place_on(.MacOs, { _ => "" }, { p => p == "/usr/local/bin/limactl" })
+    assert m.program == "/usr/local/bin/limactl" && m.words == ["shell", "--workdir", "/", "bloody", "sudo", "/usr/local/bin/bctl"]
+    let l = place_on(.Linux, { n => if n == "BLOODY_BCTL" { "/a b/bctl;x" } else { "" } }, { _ => false })
+    assert l.program == "/a b/bctl;x" && l.words.len() == 0
+    let c = bloody_command(l, ["dial-stdio"])
+    assert c.program == "/a b/bctl;x" && c.args == ["dial-stdio"]
+}
+
+test "a failed connection says what to do on this system" {
+    let l = Place { program: "bctl", os: .Linux }
+    assert l.cure("no engine answers on /run/bloody.sock: no such file or directory", true) == .StartEngine
+    if l.cure("no engine answers on /run/bloody.sock: permission denied", false) is .Tell(t) { assert t.contains("sudo -E bloody-container") } else { assert false }
+    if l.cure("must run as root; rootless containers are not supported yet", false) is .Tell(t) { assert t.contains("sudo -E bloody-container") } else { assert false }
+    let w = Place { program: "wsl.exe", os: .Windows, name: "box" }
+    if w.cure("There is no distribution with the supplied name.\nError code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND", false) is .Tell(t) { assert t.contains("called box") } else { assert false }
+    let other = Place { program: "bctl", os: .Linux, socket: "/x" }
+    assert other.cure("no engine answers on /x: gone", true) == .Tell("no engine answers on /x: gone")
+    let m = Place { program: "limactl", os: .MacOs }
+    assert m.cure("time=\"x\" level=fatal msg=\"instance `bloody` is stopped, run `limactl start bloody` to start the instance\"", false) == .StartMachine
+    if m.cure("instance `bloody` does not exist, run `limactl create bloody`", false) is .Tell(t) { assert t.contains("install.sh") } else { assert false }
+    let bare = Place { program: "", os: .MacOs }
+    if bare.cure("x", false) is .Tell(t) { assert t.contains("Lima") } else { assert false }
+}

@@ -1,7 +1,12 @@
 # Docker's commands, one by one
 
-What happens if you type `bctl` where you would type `docker`. **Works** means the everyday use is there, not every option Docker has:
-an option we lack is an error, never ignored. All of them need root.
+Type `bctl` where you would type `docker`, with `sudo` in front. This page says what happens.
+
+- **works**: everyday use works. It may not have every option that Docker has.
+- **differs**: it works, but not quite as in Docker.
+- **missing**: not there yet.
+
+If you use an option we do not have, you get an error. It is never quietly ignored.
 
 ## Containers
 
@@ -60,16 +65,17 @@ an option we lack is an error, never ignored. All of them need root.
 | `login`, `logout` | works | `-u`, `--password-stdin`; `-p` is refused, because other users of the machine could read it |
 | `push` | works | tried against a test registry, not yet against one on the internet |
 
-Containers on a network of your own find each other by name through `/etc/hosts`. There is no DNS server, so a program that asks
-one directly does not find them.
+Containers on a network you made find each other by name. The names are in each container's `/etc/hosts` file. There is no DNS server, so the few programs
+that only ask a DNS server do not find them.
 
 ## Compose files
 
 `bctl compose` has `up`, `down`, `ps`, `logs`, `start`, `stop`, `restart`, `exec`, `pull`, `build` and `config`. There is no `run`, `cp` or `top`.
 
-A key it does not support stops it with that key's name: `tmpfs`, `init: true`, `ulimits`, `sysctls`, `secrets`, `configs`, `extends`,
-`include`, `links`, `driver_opts`, more than one replica, and ports without a number for this machine. `logging` options give a
-warning. `expose`, `develop`, `annotations` and resource `reservations` are read and have no effect.
+If your file uses something we do not support, `bctl compose` stops and names it. These are not supported: `tmpfs`, `init: true`, `ulimits`, `sysctls`, `secrets`, `configs`, `extends`,
+`include`, `links`, `driver_opts`, more than one replica, and ports without a number for this machine.
+
+`logging` options give a warning. `expose`, `develop`, `annotations` and resource `reservations` are accepted but do nothing.
 
 ## No plans yet
 
@@ -102,13 +108,20 @@ Any other option is an error. Often missed: `--env-file`, `--init`, `--device`, 
 - `COPY` takes `--from`, `--chown`, `--chmod` and `--link`.
 - `ADD` also unpacks local archives; it does not fetch URLs.
 - `RUN --mount` takes `type=cache` and `type=bind`, not secrets or SSH keys.
-- `VOLUME` is written down in the image; running it does not make a volume.
+- `VOLUME` is remembered in the image, but running that image does not make a volume.
 - Not supported: `ONBUILD`.
 
 ## The docker command itself
 
-`sudo bctl daemon` lets the real `docker` command use this engine: `sudo docker -H unix:///run/bloody.sock ps`. The test suite covers `run`, `exec`, `ps`,
-`rm`, `stats` and `events` that way, on machines that have a Linux `docker` command. The API also answers what `images`, `pull`, `load`, `save`,
+You can also keep the real `docker` command and point it at this engine:
+
+```sh
+sudo bctl daemon &
+sudo docker -H unix:///run/bloody.sock ps
+```
+
+Use a `docker` command in the same Linux: the Windows one cannot reach the engine inside WSL. Our tests cover `run`, `exec`, `ps`,
+`rm`, `stats` and `events` this way. The engine also answers what `images`, `pull`, `load`, `save`,
 `inspect`, `logs`, `stop`, `cp`, `commit`, `top`, `diff`, `volume` and `system df` ask for.
 
 `docker build` that way has not been tried: use `bctl build`.

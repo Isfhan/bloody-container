@@ -7,9 +7,10 @@ const readme = read('README.md')
 const pages = [
   ['index', 'Get started', '', '# Get started\n\nInstall Bloody Container, run your first container, and find the commands you know.\n\n' + part(readme, '## Install', '## Size and memory')],
   ['commands', 'Commands', 'docs/docker-commands.md'],
+  ['troubleshooting', 'If something goes wrong', 'docs/troubleshooting.md'],
   ['desktop', 'The desktop app', 'docs/desktop.md'],
   ['how-it-works', 'How it works', 'docs/how-it-works.md'],
-  ['what-works', 'What works, and what is missing', '', '# What works, and what is missing\n\n' + part(readme, '## What works', '## Build and test') + '\n' + part(readme, '## Size and memory', '## What works')],
+  ['what-works', 'What works, and what is missing', '', '# What works, and what is missing\n\n' + part(readme, '## What works', '## Help out') + '\n' + part(readme, '## Size and memory', '## What works')],
   ['roadmap', 'Roadmap', 'ROADMAP.md'], ['changelog', 'Changelog', 'CHANGELOG.md'],
   ['contributing', 'Help out', 'CONTRIBUTING.md'], ['security', 'Security', 'SECURITY.md'],
 ].map(([name, title, file, text]) => ({ name, title, file: file || 'README.md', text: text ?? read(file) }))
