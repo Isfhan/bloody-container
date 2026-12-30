@@ -36,8 +36,8 @@ sudo bash try.sh
 ```
 
 `try.sh` checks the machine, pulls from Docker Hub, starts a web server at <http://localhost:8088> and runs the
-test suite. It writes everything to `try-log.txt`. It can run beside Docker Desktop: files, images and network
-are separate.
+test suite. It writes everything to `try-log.txt`. It can run beside Docker Desktop: files and images are
+separate. WSL distributions share one Linux network, where Bloody Container adds its own bridge and firewall rules.
 
 ## Drive it with the `docker` command
 
@@ -84,8 +84,7 @@ arm64, user-defined networks and DNS between containers, IPv6, restart policies,
 Swarm, volume and image pruning, file capabilities and other extended attributes in layers, `.dockerignore`,
 Dockerfile heredocs, `RUN --mount`, `HEALTHCHECK` and `VOLUME`, and terminals over the API.
 
-Not exercised so far: memory, CPU and process limits under cgroup v2, and pulls over HTTPS (tested only against a
-local registry). The GitHub workflow here covers both.
+Not exercised so far: memory, CPU and process limits under cgroup v2. The GitHub workflow here covers them.
 
 Docker is a trademark of Docker, Inc. This project is not affiliated with it.
 
