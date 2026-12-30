@@ -5,6 +5,8 @@ const USAGE: str = """
 Bloody Container, a container engine written in Blood
 
   bctl pull NAME                            get an image from a registry
+  bctl push NAME                            send an image to a registry
+  bctl login [-u USER] [--password-stdin] [REGISTRY] | logout [REGISTRY]
   bctl load FILE.tar | save -o FILE NAME    read or write a docker save archive
   bctl build [-t NAME] [-f FILE] DIR        build an image from a Dockerfile
   bctl images | rmi NAME...                 list or remove images
@@ -118,6 +120,9 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
         "create" => return cmd_run(mut a, false)?,
         "exec" => return cmd_exec(mut a)?,
         "pull" => for n in a.some("image")? { say(pull(n, Teller {})?)? },
+        "push" => for n in a.some("image")? { say(push(n, Teller {}, creds_for(parse_ref(n)?.host)?)?)? },
+        "login" => cmd_login(mut a)?,
+        "logout" => { let r = a.rest(); let host = registry_host(if r.len() > 0 { r[0].clone() } else { "" }); say(if forget_creds(host)? { "Logged out of $host" } else { "There was no login for $host" })? }
         "load" => {
             while a.option() is .Some(o) { if o != "-i" && o != "--input" { fail unknown(o) } }
             for f in a.some("archive")? { for n in load_archive(f)? { say("Loaded image: $n")? } }
@@ -392,6 +397,38 @@ fn cmd_run(mut a: Args, start: bool) -> i32 needs { Kernel, std.sys.Host, std.sy
         return 0
     }
     start_here(id)?
+}
+
+fn cmd_login(mut a: Args) needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    let c = Creds {}
+    let piped = false
+    while a.option() is .Some(o) {
+        match o {
+            "-u" | "--username" => { c.username = a.value(o)? }
+            "--password-stdin" => { piped = true }
+            // Anyone on the machine can read a command line. What followed is not repeated here.
+            "-p" | "--password" => fail Oops { msg: "a password on the command line can be seen by others; leave -p out to be asked for it, or use --password-stdin" },
+            _ => fail unknown(o),
+        }
+    }
+    let r = a.rest()
+    let host = registry_host(if r.len() > 0 { r[0].clone() } else { "" })
+    if c.username.is_empty() {
+        if piped || Kernel.isatty(0) != 1 { fail Oops { msg: "login needs -u USER" } }
+        std.sys.Stdio.write_err_bytes(std.bytes.of_str("User name for $host: ")) catch { _ => () }
+        let buf: Vec<u8> = Vec.filled(1024, 0)
+        let n = read_some(0, mut buf.items.slice_mut(0, 1024))?
+        c.username = std.text.from_utf8_lossy(buf.view_of()[0..n]).trim().clone()
+    }
+    if c.username.is_empty() || c.username.contains(":") { fail Oops { msg: "bad user name" } }
+    if !piped && Kernel.isatty(0) != 1 { fail Oops { msg: "there is no terminal to ask for the password on; use --password-stdin" } }
+    let given = if piped { std.sys.Stdio.read_all_bytes(1 << 16) catch { _ => fail Oops { msg: "cannot read the password" } } } else { std.sys.Tty.prompt_no_echo("Password or access token: ", 1 << 16) catch { _ => fail Oops { msg: "cannot read the password" } } }
+    c.password = given.to_str() catch { _ => fail Oops { msg: "the password is not text" } }
+    while c.password.ends_with("\n") || c.password.ends_with("\r") { c.password = c.password[0..c.password.len() - 1].clone() }
+    if c.password.is_empty() { fail Oops { msg: "no password given" } }
+    check_login(host, c)?
+    keep_creds(host, c)?
+    say("Logged in to $host. The login is kept in ${creds_path()}, which only root can read.")?
 }
 
 fn cmd_exec(mut a: Args) -> i32 needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {

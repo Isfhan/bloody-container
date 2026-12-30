@@ -86,7 +86,7 @@ fn hijack(mut c: Call) needs { Kernel } {
 }
 
 fn reason(status: u32) -> str {
-    match status { 200 => "OK", 201 => "Created", 204 => "No Content", 304 => "Not Modified", 400 => "Bad Request", 404 => "Not Found", 409 => "Conflict", 501 => "Not Implemented", _ => "Internal Server Error" }
+    match status { 200 => "OK", 201 => "Created", 204 => "No Content", 304 => "Not Modified", 400 => "Bad Request", 401 => "Unauthorized", 404 => "Not Found", 409 => "Conflict", 501 => "Not Implemented", _ => "Internal Server Error" }
 }
 
 fn unescape(s: str) -> str {
@@ -321,6 +321,17 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
         if last == "start" { api_exec(mut c, p[2], move x)?; return }
         if last == "resize" { let (rows, cols) = size_asked(c); resize_terminal(x.terminal, rows, cols); reply(c, 200, ""); return }
     }
+    if c.path == "/auth" {
+        let b = json_body<AuthBody>(c)?
+        let host = registry_host(b.serveraddress)
+        let k = creds_of(b)?
+        let ok = try check_login(host, k)
+        if ok is .Err(e) { fail no(if e.msg.contains("does not accept") { 401 } else { 500 }, e.msg) }
+        // Docker's clients keep the login themselves; `save=1`, which Docker does not have, keeps it here.
+        if flag(c, "save") { keep_creds(host, k)? }
+        reply(c, 200, r#"{"Status":"Login Succeeded","IdentityToken":""}"#)
+        return
+    }
     if top == "volumes" { api_volumes(c, p)?; return }
     if c.path == "/system/df" { reply(c, 200, std.json.encode(room_taken()?)); return }
     if c.path == "/commit" {
@@ -337,6 +348,16 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
             for f in filters(c, ["dangling"])? { if f.1 == "false" || f.1 == "0" { all = true } }
             let f = prune_images(all)?
             reply(c, 200, std.json.encode(Cleaned { ImagesDeleted: .Some(removals(f.names)), SpaceReclaimed: f.bytes }))
+            return
+        }
+        if n > 3 && last == "push" && c.method == "POST" {
+            let name = unescape(std.text.join(p.slice(2, n - 1), "/"))
+            let tag = c.query.lookup("tag") ?? ""
+            let full: str = if tag.is_empty() { name } else { "$name:$tag" }
+            let _ = need_image(full)?
+            let creds = creds_from(c.headers.lookup("x-registry-auth") ?? "", parse_ref(full)?.host)?
+            open_reply(mut c, "application/json")
+            let _ = push(full, Teller { to: c.fd }, creds)?
             return
         }
         if n > 3 && last == "tag" && c.method == "POST" {
@@ -364,7 +385,8 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
             let name: str = if tag.is_empty() { from } else if tag.starts_with("sha256:") { "$from@$tag" } else { "$from:$tag" }
             if name.is_empty() { fail no(501, "Bloody Container cannot import a file as an image yet; use load") }
             open_reply(mut c, "application/json")
-            let _ = pull(if name.starts_with("docker.io/library/") { name[18..name.len()].clone() } else { name }, Teller { to: c.fd })?
+            let bare: str = if name.starts_with("docker.io/library/") { name[18..name.len()].clone() } else { name }
+            let _ = pull_as(bare, Teller { to: c.fd }, creds_from(c.headers.lookup("x-registry-auth") ?? "", parse_ref(bare)?.host)?)?
             return
         }
         if c.path == "/images/get" || (last == "get" && n > 3) {
@@ -403,7 +425,7 @@ fn api_archive(mut c: Call, k: Container) needs { Kernel, std.sys.Host } fails {
         defer remove_tree(tmp)
         body_to(c, "$tmp/in.tar", 1 << 36)?
         // `cp` always sends it plain, but other clients may not.
-        let plain: str = if is_gzip("$tmp/in.tar")? { gunzip("$tmp/in.tar", "$tmp/plain.tar")?; "$tmp/plain.tar" } else { "$tmp/in.tar" }
+        let plain: str = if unsqueeze("$tmp/in.tar", "$tmp/plain.tar")? { "$tmp/plain.tar" } else { "$tmp/in.tar" }
         copy_in(k, path, plain)?
         reply(c, 200, "")
         return
