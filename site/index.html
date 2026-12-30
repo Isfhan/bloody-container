@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bloody Container</title>
+<meta name="description" content="An open source container engine and desktop app, written in Blood. Use the commands you know from Docker.">
+<meta name="theme-color" content="#97adbc">
+<meta property="og:title" content="Bloody Container">
+<meta property="og:description" content="An open source container engine and desktop app, written in Blood.">
+<link rel="icon" href="img/logo.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/anybody.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script>
+// Decided before the first paint, so that the still pictures do not flash.
+if (!matchMedia('(prefers-reduced-motion: reduce)').matches && window.WebGL2RenderingContext) document.documentElement.classList.add('live')
+</script>
+<script type="module" src="main.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header>
+  <a class="home" href="#top" aria-label="Bloody Container, top of the page"><img src="img/logo.svg" width="44" height="44" alt=""></a>
+  <nav aria-label="Page">
+    <a href="#inside">What happens inside</a>
+    <a href="#commands">Commands</a>
+    <a href="#app">The app</a>
+    <a href="#build">Build it</a>
+    <a href="https://github.com/Isfhan/bloody-container">Source code</a>
+  </nav>
+</header>
+
+<main id="main">
+<div class="story" id="top">
+  <div class="hold" aria-hidden="true"><div class="view">
+    <canvas></canvas>
+    <div class="tags">
+      <span class="tag" data-at="memory" data-from="1.8" data-to="2.35">memory</span>
+      <span class="tag" data-at="cpu" data-from="1.8" data-to="2.35">CPU</span>
+      <span class="tag" data-at="procs" data-from="1.8" data-to="2.35">processes</span>
+      <span class="tag" data-at="address" data-from="2.75" data-to="3.3">10.83.0.2</span>
+      <span class="tag" data-at="bridge" data-from="2.85" data-to="3.3">bloody0</span>
+      <span class="tag" data-at="layers" data-from="3.75" data-to="4.3">read-only</span>
+      <span class="tag" data-at="own" data-from="3.95" data-to="4.3">yours to change</span>
+      <span class="tag" data-at="one" data-from="4.85" data-to="5.2">process 1</span>
+      <span class="tag" data-at="web" data-from="5.75" data-to="9">web</span>
+      <span class="tag" data-at="api" data-from="5.75" data-to="9">api</span>
+      <span class="tag" data-at="db" data-from="5.75" data-to="9">db</span>
+    </div>
+  </div></div>
+
+  <section class="beat hero">
+    <h1>Bloody Container</h1>
+    <figure class="still-pic"><img loading="lazy" src="img/still-0.webp" width="1000" height="800" alt="A steel shipping container with a red drop on its side"></figure>
+    <div class="words">
+      <p class="lead">An open source container engine and desktop app, written in <a href="https://github.com/anomalyco/blood">Blood</a>. If you know Docker’s commands, type <code>bctl</code> and carry on.</p>
+      <p class="go"><a class="button" href="#build">Build it from source</a></p>
+      <p class="small">Early work, and not for production. There is no release to download yet.</p>
+    </div>
+  </section>
+
+  <section class="beat" id="inside">
+    <div class="words">
+      <h2>Your program is the drop</h2>
+      <p>A container is an ordinary Linux process that has been given its own view of the machine. There is no virtual machine in it.</p>
+      <p>Keep scrolling to see what <code>bctl run</code> sets up, in the order it does it.</p>
+    </div>
+    <figure class="still-pic"><img loading="lazy" src="img/still-1.webp" width="1000" height="800" alt="The container open and empty, with the red drop above it"></figure>
+  </section>
+
+  <section class="beat">
+    <div class="words">
+      <h2>First come the limits</h2>
+      <p>You decide how much memory, processor time and how many processes the box may use. The kernel holds it to that.</p>
+      <p class="cmd"><code>bctl run -m 256m --cpus 1 --pids-limit 100 nginx</code></p>
+    </div>
+    <figure class="still-pic"><img loading="lazy" src="img/still-2.webp" width="1000" height="800" alt="Three gauges on the back wall, each with a red stop"></figure>
+  </section>
+
+  <section class="beat">
+    <div class="words">
+      <h2>Then a cable</h2>
+      <p>The box gets an address of its own and a virtual cable to a bridge. Publish a port, and your machine can reach what listens inside.</p>
+      <p class="cmd"><code>bctl run -p 8080:80 nginx</code></p>
+    </div>
+    <figure class="still-pic"><img loading="lazy" src="img/still-3.webp" width="1000" height="800" alt="A cable from the container's side to a bar on the ground"></figure>
+  </section>
+
+  <section class="beat">
+    <div class="words">
+      <h2>Then the files</h2>
+      <p>An image is a stack of layers. They go in read-only, with one private layer on top that takes every change. Two images that share a layer share the files.</p>
+      <p>Each download is checked against its digest. One wrong byte, and the pull fails.</p>
+    </div>
+    <figure class="still-pic"><img loading="lazy" src="img/still-4.webp" width="1000" height="800" alt="Four plates stacked on the floor of the container"></figure>
+  </section>
+
+  <section class="beat">
+    <div class="words">
+      <h2>Last, your program</h2>
+      <p>It gives up most of root’s powers, gets a filter on its system calls, and starts as process 1. The files of the machine around it are out of reach.</p>
+      <p>Its output goes to a log, and it is started again if you asked for that.</p>
+    </div>
+    <figure class="still-pic"><img loading="lazy" src="img/still-5.webp" width="1000" height="800" alt="The red drop standing inside the open container"></figure>
+  </section>
+
+  <section class="beat">
+    <div class="words">
+      <h2>One file, several boxes</h2>
+      <p><code>bctl compose up</code> reads a Compose file, puts its services on a network of their own and can wait for health checks. Containers there find each other by name.</p>
+    </div>
+    <figure class="still-pic"><img loading="lazy" src="img/still-6.webp" width="1000" height="800" alt="Three open containers, each with a drop, joined to one bar"></figure>
+  </section>
+</div>
+
+<section class="commands" id="commands">
+  <h2>You already know the rest of the line</h2>
+  <div class="swap">
+    <p class="big" aria-hidden="true">bctl</p>
+    <ul>
+      <li><code><i>bctl </i>run -d -p 8080:80 nginx</code><span>Start a web server in the background</span></li>
+      <li><code><i>bctl </i>ps -a</code><span>See what is there</span></li>
+      <li><code><i>bctl </i>exec -it web sh</code><span>Get a shell inside</span></li>
+      <li><code><i>bctl </i>logs -f --tail 100 web</code><span>Follow what it prints</span></li>
+      <li><code><i>bctl </i>build -t mine .</code><span>Build from a Dockerfile</span></li>
+      <li><code><i>bctl </i>volume create data</code><span>Keep data when the container goes</span></li>
+      <li><code><i>bctl </i>push registry.example.com/mine</code><span>Send an image to a registry</span></li>
+      <li><code><i>bctl </i>compose up -d</code><span>Start everything in a Compose file</span></li>
+    </ul>
+  </div>
+  <p class="after">Put <code>sudo</code> in front: the engine needs root. Not everything Docker has is here. An option we lack is an error, never quietly ignored. <a href="https://github.com/Isfhan/bloody-container/blob/main/docs/docker-commands.md">Every Docker command, one by one</a>.</p>
+</section>
+
+<section class="app" id="app">
+  <div class="app-words">
+    <h2>The same containers, in a window</h2>
+    <p>The desktop app is written in Blood too, down to the drawing. It runs on Windows and talks to the engine inside WSL 2, over a socket and never a network port.</p>
+  </div>
+  <figure class="wide"><img loading="lazy" src="img/containers-dark.webp" width="1196" height="739" alt="The Containers screen: six containers with their status, ports, CPU and memory"><figcaption>What runs, and what it uses, live</figcaption></figure>
+  <figure><img loading="lazy" src="img/terminal-dark.webp" width="1196" height="739" alt="A terminal inside an nginx container, in the app"><figcaption>A terminal inside a container</figcaption></figure>
+  <figure><img loading="lazy" src="img/pull-dark.webp" width="1196" height="739" alt="The Images screen while python:3.13 downloads, 4 of 7 layers done"><figcaption>A download, layer by layer, that you can cancel</figcaption></figure>
+</section>
+
+<section class="plate" id="numbers">
+  <div class="plate-in">
+    <h2>What it weighs</h2>
+    <table>
+      <tr><th scope="row">The engine<small>One file, command and daemon together</small></th><td>4.5 <b>MB</b></td></tr>
+      <tr><th scope="row">The daemon, idle<small>Resident memory. It only serves other programs, so you can do without</small></th><td>2.8 <b>MB</b></td></tr>
+      <tr><th scope="row">Each running container<small>A helper process beside your program, its share of memory</small></th><td>0.65 <b>MB</b></td></tr>
+      <tr><th scope="row">Start, run and clean up, no network<small>Median of 21 runs of <code>bctl run --rm --net none alpine true</code></small></th><td>6.3 <b>ms</b></td></tr>
+      <tr><th scope="row">The same with a network<small>Median of 21 runs on the default network</small></th><td>189 <b>ms</b></td></tr>
+    </table>
+    <p>Measured on one laptop with an Intel i7-1165G7, in WSL 2, with the image already there. We have not compared it with Docker, so we do not claim to be faster.</p>
+  </div>
+</section>
+
+<section class="early" id="early">
+  <h2>It is young. Treat it that way.</h2>
+  <ul>
+    <li><b>Not for production.</b> Nobody has audited its security, and Blood itself is pre-alpha. Do not run images you distrust with it.</li>
+    <li><b>It needs root.</b> There is no rootless mode yet.</li>
+    <li><b>The engine runs on x86-64 Linux,</b> which includes WSL 2 on Windows.</li>
+    <li><b>It leaves Docker alone.</b> Images and containers are its own, so the two can live side by side.</li>
+  </ul>
+</section>
+
+<section class="build" id="build">
+  <div>
+    <h2>Build it</h2>
+    <p>You need Linux with glibc 2.34 or newer, Clang 16 or newer, <code>iptables</code>, root, and Blood 0.0.28. <a href="https://github.com/Isfhan/bloody-container#install">The README</a> has every step, for Windows as well.</p>
+    <p>Then tell us what broke. That is the most useful thing you can do, and <a href="https://github.com/Isfhan/bloody-container/blob/main/CONTRIBUTING.md">contributing</a> says how.</p>
+  </div>
+  <div class="code">
+    <button type="button" data-copy="steps" hidden>Copy</button>
+<pre tabindex="0" aria-label="Build steps"><code id="steps">git clone https://github.com/Isfhan/bloody-container
+cd bloody-container
+blood build -o bctl
+sudo install bctl /usr/local/bin/bctl
+sudo bctl run --rm alpine echo hello</code></pre>
+  </div>
+</section>
+</main>
+
+<footer>
+  <img src="img/logo.svg" width="72" height="72" alt="">
+  <p>Bloody Container is free software under the <a href="https://github.com/Isfhan/bloody-container/blob/main/LICENSE">GNU AGPL, version 3</a>. Anyone may use, study, change and share it, and changed versions stay open too.</p>
+  <p>Docker is a trademark of Docker, Inc. This project is not affiliated with it or endorsed by it. <a href="licences.html">Licences of what this page uses</a>.</p>
+</footer>
+</body>
+</html>
