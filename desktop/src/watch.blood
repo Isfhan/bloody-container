@@ -120,11 +120,25 @@ pub fn work(d: Desk) needs { Win, std.sys.Process, std.sys.Clock } {
             let j = d.jobs.recv() catch { _ => return }
             let r = try carry_out(mut line, j)
             let error: Option<str> = if r is .Err(e) { .Some(e.msg.clone()) } else { .None }
-            let lost = if r is .Err(e) { e.status == 0 } else { false }
+            if r is .Ok(text) {
+                if j.act == .Look { d.post.tell(.Facts { id: j.id.clone(), text: text.clone() }); continue }
+                if j.act == .Pictures || j.act == .Pull || j.act == .Unload {
+                    let got = try list_images(mut line, d.post.at)
+                    if got is .Ok(all) { if (try std.json.decode<Vec<Picture>>(all)) is .Ok(list) { d.post.tell(.Pictures { list: list.clone() }) } }
+                }
+            }
+            let lost = line.over || if r is .Err(e) { e.status == 0 } else { false }
             d.post.tell(.Done { id: j.id.clone(), name: j.name.clone(), act: j.act, error })
             if lost { break }
         }
     }
+}
+
+fn list_images(mut line: Line, at: Place) -> str needs { std.sys.Process, std.sys.Clock } fails { Trouble } {
+    if !line.over { return line.call("GET", "/images/json")? }
+    let other = dial(at)?
+    defer other.hang_up()
+    other.call("GET", "/images/json")?
 }
 
 fn carry_out(mut line: Line, j: Job) -> str fails { Trouble } {
@@ -133,5 +147,42 @@ fn carry_out(mut line: Line, j: Job) -> str fails { Trouble } {
         .Stop => line.call("POST", "/containers/${j.id}/stop")?,
         .Restart => line.call("POST", "/containers/${j.id}/restart")?,
         .Remove => line.call("DELETE", "/containers/${j.id}?force=1")?,
+        .Look => line.call("GET", "/containers/${j.id}/json")?,
+        .Pictures => "",
+        .Pull => line.call("POST", "/images/create?fromImage=${j.id}")?,
+        .Unload => line.call("DELETE", "/images/${j.id}")?,
+        .Create => {
+            let made: Made = std.json.decode(line.call("POST", "/containers/create${if j.name.is_empty() { "" } else { "?name=${j.name}" }}", j.body)?) catch { _ => fail Trouble { msg: "The engine's answer makes no sense." } }
+            line.call("POST", "/containers/${made.Id}/start")?
+        }
+    }
+}
+
+@derive(std.Json) struct Made { Id: str }
+
+pub struct Reader { pub post: Post, pub wanted: std.sync.Receiver<str> }
+
+pub fn Reader.release(move r: Reader) { let Reader { post, wanted } = move r; wanted.release(); post.release() }
+
+/// Reads the log of whichever container is being looked at, and none otherwise.
+pub fn watch_log(r: Reader) needs { Win, std.sys.Process, std.sys.Clock } {
+    let id: str = ""
+    while true {
+        if id.is_empty() { id = r.wanted.recv() catch { _ => return }; continue }
+        let next: str = ""
+        let got: Result<(), Trouble> = try {
+            let l = dial(r.post.at)?
+            defer l.hang_up()
+            l.follow("/containers/$id/logs?stdout=1&stderr=1&follow=1&tail=20000")?
+            r.post.tell(.LogStart { id: id.clone() })
+            while true {
+                let rows = l.frames()
+                if rows.len() > 0 { r.post.tell(.LogRows { id: id.clone(), rows }) }
+                if r.wanted.try_recv() is .Ok(other) { next = other.clone(); break }
+                let _ = l.wait_more(100)?
+            }
+        }
+        if got.is_err() { r.post.tell(.LogEnd { id: id.clone() }) }
+        id = next
     }
 }

@@ -13,5 +13,5 @@ Package {
         symbols: ["GetCurrentThreadId", "PostThreadMessageW", "ShellExecuteW", "RegGetValueW"]
         windows: Link { libs: ["user32", "shell32", "advapi32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
-    windows: Windows { product: "Bloody Container", description: "Bloody Container" }
+    windows: Windows { icon: "bloody-container.ico", product: "Bloody Container", description: "Bloody Container" }
 }

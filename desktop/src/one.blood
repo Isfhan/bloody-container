@@ -1,0 +1,170 @@
+/// One container: its log, its use of the machine, and how it is set up.
+namespace desk
+
+const LINE_H: f32 = 19.0
+
+pub fn LOG_FIND() -> ui.Id { ui.key("root").child("all").child("main").child("bar").child("find") }
+
+fn one(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(b) = s.box(s.at) else { return }
+    let on = b.state == "running"
+    v.row("top", ui.Box { align: .Center, gap: 10.0, h: .Fixed { pt: 36.0 } }) { mut v =>
+        tool(mut v, k, "back", "chevron.left", "Back to all containers", k.soft, .Leave)
+        dot(mut v, k, on)
+        line(mut v, "name", b.name, .Hug, 20.0, ui.FACE_SEMIBOLD, k.ink)
+        line(mut v, "what", "${b.image}, ${std.text.lower(status_of(s, b))}", .Fill, 12.5, ui.FACE_REGULAR, k.faint)
+        v.row("ports", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v => ports(k, b, on, mut v) }
+        if s.busy.contains(b.id) { ui.kit.spinner(mut v, "wait", 14.0, k.soft) } else {
+            if on {
+                action(mut v, k, "restart", "Restart", .Quiet, .Do { act: .Restart, id: b.id.clone() })
+                action(mut v, k, "stop", "Stop", .Quiet, .Do { act: .Stop, id: b.id.clone() })
+            } else { action(mut v, k, "start", "Start", .Quiet, .Do { act: .Start, id: b.id.clone() }) }
+            action(mut v, k, "delete", "Delete", .Quiet, .Ask { id: b.id.clone() })
+        }
+    }
+    if !s.error.is_empty() { trouble(s, k, mut v) }
+    v.row("bar", ui.Box { align: .Center, gap: 10.0, h: .Fixed { pt: 56.0 } }) { mut v =>
+        ui.kit.segments(mut v, "tabs", ["Logs", "Stats", "Details"], match s.tab { .Logs => 0, .Stats => 1, .Details => 2 }, 240.0, k.kit) { i => .Turn { tab: if i == 0 { .Logs } else if i == 1 { .Stats } else { .Details } } }
+        v.spacer("s", .Fill, .Fixed { pt: 1.0 })
+        if s.tab == .Logs {
+            entry(mut v, k, "find", "Search this log", s.log_find, .Fixed { pt: 220.0 }) { move change => .Type { field: .LogFind, change } }
+            if !s.log_follow { action(mut v, k, "newest", "Go to newest", .Quiet, .Follow { on: true }) }
+            if s.hits.len() > 0 { action(mut v, k, "copy", if s.log_find.value.is_empty() { "Copy all" } else { "Copy matches" }, .Quiet, .CopyLog) }
+        }
+        if s.tab == .Details && !s.facts_text.is_empty() { action(mut v, k, "copy", "Copy as JSON", .Quiet, .Copy { text: s.facts_text.clone() }) }
+    }
+    match s.tab { .Logs => log_view(s, k, on, mut v), .Stats => stats_view(s, k, b, on, mut v), .Details => details(s, k, mut v) }
+}
+
+/// How many lines fit in a window this high.
+fn log_fit(s: State, h: f32) -> u64 {
+    let room = h - 18.0 - 36.0 - 56.0 - 34.0 - 16.0 - if s.error.is_empty() { 0.0 } else { 44.0 }
+    std.num.max(room / LINE_H, 1.0).to_u64()
+}
+
+/// The keys that move through a log. They belong to the window, so that they work wherever the focus is.
+fn log_keys(s: State, mut v: ui.View<Msg>) {
+    let fit = log_fit(s, v.vp().h)
+    let page = (std.num.max(fit, 2) - 1).to_f32()
+    v.key(.PageUp, ui.Mods {}, .Scroll { by: -page, fit })
+    v.key(.PageDown, ui.Mods {}, .Scroll { by: page, fit })
+    v.key(.Home, ui.Mods { cmd: true }, .Scroll { by: -1.0e9, fit })
+    v.key(.End, ui.Mods { cmd: true }, .Follow { on: true })
+}
+
+/// Only the lines in sight are drawn, so a long log costs no more than a short one.
+fn log_view(s: State, k: Look, on: bool, mut v: ui.View<Msg>) {
+    if s.hits.len() == 0 {
+        if s.log.len() > 0 { nothing(mut v, k, "No line matches", "Press Esc to clear the search.") } else { nothing(mut v, k, "Nothing logged yet", if on { "What the container prints appears here at once." } else { "This container has printed nothing." }) }
+        return
+    }
+    let fit = log_fit(s, v.vp().h)
+    let first = s.log_first(fit)
+    let end = std.num.min(first + fit, s.hits.len())
+    let st = v.style(ui.Style { bg: .Some(k.raised), radius: 8.0, clip_children: true })
+    v.col("log", ui.Box { h: .Fill, pad: ui.Insets.xy(14.0, 8.0), style: st }) { mut v =>
+        for i in first..end {
+            let r = s.log[s.hits[i]]
+            let ink = v.style(ui.Style { font: ui.Font { size_pt: 12.5, face: ui.FACE_MONO }, color: .Some(if r.err { ui.Color.over_srgb(k.ink, k.accent, 0.55) } else { k.ink }), clip_children: true })
+            v.text_box("l${i - first}", r.text, .Fill, .Fixed { pt: LINE_H }, ink)
+        }
+    }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Scroll { by: dy / LINE_H, fit }) } else { .Pass } }
+    v.row("count", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center }) { mut v =>
+        line(mut v, "t", "Lines ${first + 1} to $end of ${s.hits.len()}${if s.hits.len() < s.log.len() { " that match" } else { "" }}", .Fill, 12.0, ui.FACE_REGULAR, k.faint)
+        line(mut v, "live", if s.log_live && on { if s.log_follow { "Following" } else { "Paused here while new lines arrive" } } else { "The log has ended" }, .Hug, 12.0, ui.FACE_REGULAR, k.faint)
+    }
+}
+
+fn stats_view(s: State, k: Look, b: Box, on: bool, mut v: ui.View<Msg>) {
+    let .Some(t) = s.trends.get_view(b.id) else { nothing(mut v, k, if on { "Measuring" } else { "Not running" }, if on { "" } else { "Start the container to see what it uses." }); return }
+    let w = v.vp().w - SIDE_W - 2.0 * EDGE
+    v.col("stats", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        chart(mut v, k, "cpu", "CPU", percent(latest(t.cpu)), "Highest ${percent(highest(t.cpu, 0.0))}. 100% is one whole CPU.", w, t.cpu, highest(t.cpu, 10.0) * 1.1, k.live)
+        chart(mut v, k, "mem", "Memory", human(t.memory), "Highest ${human(highest(t.mem, 0.0).to_u64())}. It may use up to ${human(t.limit)}.", w, t.mem, highest(t.mem, 1.0) * 1.1, k.steel)
+        line(mut v, "pids", if t.pids == 1 { "1 process" } else { "${t.pids} processes" }, .Fill, 13.0, ui.FACE_REGULAR, k.soft)
+    }
+}
+
+fn chart(mut v: ui.View<Msg>, k: Look, key: str, name: str, now: str, note: str, w: f32, past: Vec<f32>, top: f32, ink: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(k.raised), radius: 8.0 })
+    v.col(key, ui.Box { gap: 10.0, pad: ui.Insets.xy(16.0, 14.0), style: st }) { mut v =>
+        v.row("words", ui.Box { align: .End, gap: 12.0 }) { mut v =>
+            line(mut v, "name", name, .Hug, 13.0, ui.FACE_MEDIUM, k.soft)
+            line(mut v, "now", now, .Hug, 24.0, ui.FACE_SEMIBOLD, k.ink)
+            line(mut v, "note", note, .Fill, 12.5, ui.FACE_REGULAR, k.faint)
+        }
+        ribs(mut v, k, "past", w - 32.0, 120.0, (w - 32.0) / KEPT.to_f32(), past, top, ink)
+    }
+}
+
+fn details(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(f) = s.facts else { nothing(mut v, k, "Asking the engine", ""); return }
+    v.scroll("facts", ui.Box { h: .Fill, gap: 22.0, pad: ui.Insets { bottom: 20.0 } }) { mut v =>
+        group(mut v, k, "general", "General", [
+            ("ID", f.Id.clone()), ("Command", std.text.join(f.Config.Cmd, " ")), ("Created", when(f.Created)), ("Started", when(f.State.StartedAt)),
+            ("Working folder", or_say(f.Config.WorkingDir, "/")), ("User", or_say(f.Config.User, "root")),
+            ("Ended", if f.State.Status == "exited" { "With code ${f.State.ExitCode}${if f.State.OOMKilled { ", because it ran out of memory" } else { "" }}" } else { "" }),
+        ])
+        let nets: Vec<(str, str)> = [("Host name", f.Config.Hostname.clone())]
+        for n in f.NetworkSettings.Networks.keys_view() { if f.NetworkSettings.Networks.get_view(n) is .Some(net) { nets.push(("Address on ${tame(n)}", net.IPAddress.clone())) } }
+        group(mut v, k, "network", "Network", nets)
+        group(mut v, k, "limits", "Limits and rights", [
+            ("Memory", if f.HostConfig.Memory == 0 { "No limit" } else { human(f.HostConfig.Memory) }),
+            ("CPU", if f.HostConfig.NanoCpus == 0 { "No limit" } else { "${percent(f.HostConfig.NanoCpus.to_f32() / 1.0e7)} of one CPU" }),
+            ("Processes", if f.HostConfig.PidsLimit == 0 { "No limit" } else { "${f.HostConfig.PidsLimit}" }),
+            ("Files", if f.HostConfig.ReadonlyRootfs { "Read-only" } else { "Can be changed" }),
+            ("Rights", if f.HostConfig.Privileged { "Privileged: it can control this Linux" } else { "Restricted" }),
+        ])
+        let mounts: Vec<(str, str)> = []
+        for m in f.Mounts { mounts.push((m.Destination.clone(), "${m.Source}${if m.RW { "" } else { " (read-only)" }}")) }
+        group(mut v, k, "mounts", "Folders and volumes", mounts)
+        let env: Vec<(str, str)> = []
+        for e in f.Config.Env { let cut = e.find("=") ?? e.len(); env.push((e[0..cut].clone(), if cut < e.len() { e[cut + 1..e.len()].clone() } else { "" })) }
+        group(mut v, k, "env", "Environment", env)
+    }
+}
+
+/// "2026-12-30T18:00:14.08Z" without what nobody reads. A container never started says year 1.
+fn when(s: str) -> str { if s.len() < 19 || s.starts_with("0001") || s.starts_with("1970") { "" } else { "${s[0..10]} ${s[11..19]} UTC" } }
+
+fn or_say(s: str, other: str) -> str { if s.is_empty() { other.clone() } else { s.clone() } }
+
+/// Names and values; those without a value are left out, and so is a group with none.
+fn group(mut v: ui.View<Msg>, k: Look, key: str, title: str, facts: Vec<(str, str)>) {
+    let any = false
+    for f in facts { if !f.1.is_empty() { any = true } }
+    if !any { return }
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        line(mut v, "title", title, .Fill, 14.0, ui.FACE_SEMIBOLD, k.ink)
+        let i: u64 = 0
+        for f in facts {
+            i += 1
+            if f.1.is_empty() { continue }
+            v.row("f$i", ui.Box { gap: 16.0 }) { mut v =>
+                line(mut v, "n", tame(f.0), .Fixed { pt: 190.0 }, 13.0, ui.FACE_REGULAR, k.faint)
+                let st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(k.ink) })
+                v.text_box("v", tame(f.1), .Fill, .Hug, st)
+            }
+        }
+    }
+}
+
+test "a row opens the container, and Esc goes back" {
+    let s = State { link: .Up }
+    s.hear(.Boxes { list: [sample("a1", "web", "running")] })
+    let w = ui.Scene.open<Msg>(512, 1180.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("all").child("main").child("rows").child("a1") }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.at == "a1" && s.want_log == .Some("a1")
+    s.hear(.LogStart { id: "a1" })
+    let rows: Vec<LogRow> = []
+    for i in 0..5000 { rows.push(LogRow { text: "line $i" }) }
+    s.hear(.LogRows { id: "a1", rows })
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .PageUp, mods: ui.Mods {} }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert !s.log_follow && s.log_top > 4900.0
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.at.is_empty() && s.want_log == .Some("")
+}

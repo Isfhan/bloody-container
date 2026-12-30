@@ -10,11 +10,16 @@ pub fn main() -> u8 {
         // Stopping can take ten seconds, so it has a thread of its own.
         let quick = std.sync.Channel.unbounded<Job>()
         let slow = std.sync.Channel.unbounded<Job>()
+        // An image can take minutes to arrive.
+        let pulls = std.sync.Channel.unbounded<Job>()
+        let logs = std.sync.Channel.unbounded<str>()
         let window = Win.thread_id()
         let t1 = std.sys.Thread.spawn(Post { out: news.sink(), window, at: at.clone() }) { move p => { watch_events(p); p.release() } }
         let t2 = std.sys.Thread.spawn(Post { out: news.sink(), window, at: at.clone() }) { move p => { watch_loads(p); p.release() } }
         let t3 = std.sys.Thread.spawn(Desk { post: Post { out: news.sink(), window, at: at.clone() }, jobs: quick.with_receiver({ r => r.share() }) }) { move d => { work(d); d.release() } }
         let t4 = std.sys.Thread.spawn(Desk { post: Post { out: news.sink(), window, at: at.clone() }, jobs: slow.with_receiver({ r => r.share() }) }) { move d => { work(d); d.release() } }
+        let t5 = std.sys.Thread.spawn(Desk { post: Post { out: news.sink(), window, at: at.clone() }, jobs: pulls.with_receiver({ r => r.share() }) }) { move d => { work(d); d.release() } }
+        let t6 = std.sys.Thread.spawn(Reader { post: Post { out: news.sink(), window, at: at.clone() }, wanted: logs.with_receiver({ r => r.share() }) }) { move d => { watch_log(d); d.release() } }
 
         let s = State { light: windows_is_light() }
         let r = ui.app.Runner.open<Win1, Msg>()
@@ -23,12 +28,20 @@ pub fn main() -> u8 {
             while news.try_recv() is .Ok(n) { s.hear(move n); heard = true }
             if heard { r.invalidate(.Main) }
             for j in s.jobs {
-                let job = Job { act: j.act, id: j.id.clone(), name: j.name.clone() }
-                if j.act == .Stop || j.act == .Restart { let _ = slow.try_send(move job) } else { let _ = quick.try_send(move job) }
+                let job = Job { act: j.act, id: j.id.clone(), name: j.name.clone(), body: j.body.clone() }
+                if j.act == .Pull { let _ = pulls.try_send(move job) } else if j.act == .Stop || j.act == .Restart { let _ = slow.try_send(move job) } else { let _ = quick.try_send(move job) }
             }
             s.jobs.clear()
             for p in s.open { open_port(p) }
             s.open.clear()
+            if s.want_log is .Some(id) { let _ = logs.try_send(id.clone()); s.want_log = .None }
+            if !s.copy.is_empty() { let text = s.copy.clone(); s.copy = ""; let _ = r.with_window(.Main) { mut w => let _ = w.clipboard_write(text) } }
+            if s.mark.is_none() {
+                let got: Option<ui.ImageId> = .None
+                let _ = r.with_window(.Main) { mut w => got = .Some(w.upload_image(mark_pixels().view_of(), MARK_SIZE, MARK_SIZE)) }
+                s.mark = got
+                r.invalidate(.Main)
+            }
         }
         r.close()
         // The threads may be waiting on the engine; the process takes them with it.
@@ -37,7 +50,11 @@ pub fn main() -> u8 {
         match move t2 { .Ok(t) => t.join(), .Err(e) => { let std.sys.Thread.SpawnError { arg, error } = move e; let _ = error; arg.release() } }
         match move t3 { .Ok(t) => t.join(), .Err(e) => { let std.sys.Thread.SpawnError { arg, error } = move e; let _ = error; arg.release() } }
         match move t4 { .Ok(t) => t.join(), .Err(e) => { let std.sys.Thread.SpawnError { arg, error } = move e; let _ = error; arg.release() } }
+        match move t5 { .Ok(t) => t.join(), .Err(e) => { let std.sys.Thread.SpawnError { arg, error } = move e; let _ = error; arg.release() } }
+        match move t6 { .Ok(t) => t.join(), .Err(e) => { let std.sys.Thread.SpawnError { arg, error } = move e; let _ = error; arg.release() } }
         news.release()
+        pulls.release()
+        logs.release()
         quick.release()
         slow.release()
         0

@@ -1,5 +1,5 @@
-/// Colours and small parts shared by every screen. One accent: the red of the name. It marks
-/// what is selected and what destroys; everything else is a warm grey.
+/// Colours and small parts shared by every screen, taken from the logo: a steel container and
+/// one red drop. Red marks what is selected and what destroys; everything else is steel.
 namespace desk
 
 @derive(Copy)
@@ -7,7 +7,7 @@ pub struct Look {
     pub kit: ui.tokens.Theme
     pub ground: ui.Color, pub panel: ui.Color, pub raised: ui.Color, pub rule: ui.Color
     pub ink: ui.Color, pub soft: ui.Color, pub faint: ui.Color
-    pub accent: ui.Color, pub on_accent: ui.Color, pub live: ui.Color
+    pub accent: ui.Color, pub on_accent: ui.Color, pub live: ui.Color, pub steel: ui.Color
 }
 
 fn rgb(v: u32) -> ui.Color { ui.Color.from_rgb(v, 1.0) }
@@ -15,13 +15,13 @@ fn rgb(v: u32) -> ui.Color { ui.Color.from_rgb(v, 1.0) }
 pub fn look(light: bool) -> Look {
     if light {
         Look {
-            kit: .Light, ground: rgb(0xfbfaf9), panel: rgb(0xf2f0ee), raised: rgb(0xffffff), rule: rgb(0xe1ddd9),
-            ink: rgb(0x1f1b19), soft: rgb(0x625b56), faint: rgb(0x79716b), accent: rgb(0xb3263a), on_accent: rgb(0xffffff), live: rgb(0x1f8a57),
+            kit: .Light, ground: rgb(0xf3f6f8), panel: rgb(0xe3e9ed), raised: rgb(0xffffff), rule: rgb(0xd0d9e0),
+            ink: rgb(0x18212a), soft: rgb(0x4a5866), faint: rgb(0x5f6e7c), accent: rgb(0xc4112c), on_accent: rgb(0xffffff), live: rgb(0x14804f), steel: rgb(0x5c6b78),
         }
     } else {
         Look {
-            kit: .Dark, ground: rgb(0x171514), panel: rgb(0x1e1b1a), raised: rgb(0x282423), rule: rgb(0x34302e),
-            ink: rgb(0xeeeae7), soft: rgb(0xb3aaa4), faint: rgb(0x948a84), accent: rgb(0xe0526a), on_accent: rgb(0x1c0a0e), live: rgb(0x4fbf86),
+            kit: .Dark, ground: rgb(0x161c22), panel: rgb(0x1d252d), raised: rgb(0x222c35), rule: rgb(0x33404c),
+            ink: rgb(0xe9eef2), soft: rgb(0xafbbc6), faint: rgb(0x8b9aa8), accent: rgb(0xf0405a), on_accent: rgb(0x20060b), live: rgb(0x47c78b), steel: rgb(0xa3b3c1),
         }
     }
 }
@@ -47,3 +47,45 @@ fn tool(mut v: ui.View<Msg>, k: Look, key: str, symbol: str, label: str, ink: ui
         }
     }
 }
+
+@derive(Copy, Eq) enum Weight { Quiet, Main, Danger }
+
+/// A button with words. The red one destroys.
+fn action(mut v: ui.View<Msg>, k: Look, key: str, words: str, weight: Weight, move msg: Msg) {
+    let bg = match weight { .Quiet => k.raised, .Main => k.ink, .Danger => k.accent }
+    let ink = match weight { .Quiet => k.ink, .Main => k.ground, .Danger => k.on_accent }
+    let st = v.style(ui.Style {
+        bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(bg, ink, 0.1)), pressed_bg: .Some(ui.Color.over_srgb(bg, ink, 0.2)), color: .Some(ink)
+        border_w: 1.0, border: .Some(if weight == .Quiet { k.rule } else { bg }), radius: 6.0, font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), pad: ui.Insets.xy(12.0, 5.0), focus_for: v.scope_id().child(key)
+    })
+    v.button_box(key, words, .Hug, .Fixed { pt: 32.0 }, st, move msg)
+}
+
+/// A single-line field. `id` is where it sits, for its focus ring.
+fn entry(mut v: ui.View<Msg>, k: Look, key: str, hint: str, f: ui.TextField, w: ui.Sizing, send: (move ui.FieldChange) -> Msg) {
+    let st = v.style(ui.Style { bg: .Some(k.raised), color: .Some(if f.value.is_empty() { k.faint } else { k.ink }), caret_ink: .Some(k.ink), border_w: 1.0, border: .Some(k.rule), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child(key) })
+    v.text_field(key, hint, f, ui.FieldSpec { w, h: .Fixed { pt: 32.0 }, style: st }) { move change => send(move change) }
+}
+
+/// Readings as the ribs of a container's wall, newest on the right. A second each; a slot with
+/// no reading yet is a stub.
+fn ribs(mut v: ui.View<Msg>, k: Look, key: str, w: f32, h: f32, pitch: f32, values: Vec<f32>, top: f32, ink: ui.Color) {
+    let stub = k.rule
+    let slots = std.num.min(std.num.max(w / pitch, 1.0).to_u64(), KEPT)
+    let have = values.len()
+    v.canvas(key, ui.Size { w, h }) { mut c, _t =>
+        let r = c.bounds
+        let foot = r.y + r.h
+        for i in 0..slots {
+            let x = r.x + r.w - (i.to_f32() + 0.5) * pitch
+            c.line(ui.canvas.Pt.new(x, foot), ui.canvas.Pt.new(x, foot - 2.0), ui.canvas.StrokeStyle { width: pitch * 0.6, ink: stub })
+            if i < have && top > 0.0 {
+                let share = std.num.min(values[have - 1 - i] / top, 1.0)
+                if share > 0.0 { c.line(ui.canvas.Pt.new(x, foot), ui.canvas.Pt.new(x, foot - std.num.max(share * r.h, 2.0)), ui.canvas.StrokeStyle { width: pitch * 0.6, ink }) }
+            }
+        }
+    }
+}
+
+fn highest(values: Vec<f32>, least: f32) -> f32 { let top = least; for x in values { if x > top { top = x } }; top }
+fn latest(values: Vec<f32>) -> f32 { if values.len() == 0 { 0.0 } else { values[values.len() - 1] } }

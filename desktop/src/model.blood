@@ -11,11 +11,38 @@ namespace desk
 pub struct Box { pub id: str, pub name: str, pub image: str, pub state: str, pub status: str, pub ports: Vec<Port> }
 
 /// The last readings of one running container.
-pub struct Trend { pub up_s: u64, pub cpu_ns: u64, pub time_ns: i64, pub memory: u64, pub limit: u64, pub cpu: Vec<f32> }
-const KEPT: u64 = 40
+pub struct Trend { pub up_s: u64, pub cpu_ns: u64, pub time_ns: i64, pub memory: u64, pub limit: u64, pub pids: u64, pub cpu: Vec<f32>, pub mem: Vec<f32> }
+/// How many readings are kept: two minutes of them.
+const KEPT: u64 = 120
 
-@derive(Copy, Eq) pub enum Act { Start, Stop, Restart, Remove }
-pub struct Job { pub act: Act, pub id: str, pub name: str }
+@derive(std.Json, Eq) pub struct Picture { Id: str, RepoTags: Vec<str> = [], Created: i64 = 0, Size: u64 = 0 }
+
+// What `inspect` says, as far as the app shows it.
+@derive(std.Json) pub struct Facts { Id: str, Created: str = "", State: FactState = FactState {}, HostConfig: FactHost = FactHost {}, Mounts: Vec<FactMount> = [], Config: FactConfig = FactConfig {}, NetworkSettings: FactNets = FactNets {} }
+@derive(std.Json) pub struct FactState { Status: str = "", Pid: i64 = 0, ExitCode: i64 = 0, OOMKilled: bool = false, StartedAt: str = "" }
+@derive(std.Json) pub struct FactHost { NetworkMode: str = "", Memory: u64 = 0, NanoCpus: u64 = 0, PidsLimit: u64 = 0, ReadonlyRootfs: bool = false, Privileged: bool = false }
+@derive(std.Json) pub struct FactMount { Source: str = "", Destination: str = "", RW: bool = true }
+@derive(std.Json) pub struct FactConfig { Hostname: str = "", User: str = "", Env: Vec<str> = [], Cmd: Vec<str> = [], WorkingDir: str = "" }
+@derive(std.Json) pub struct FactNets { Networks: Map<str, FactNet> = Map.new() }
+@derive(std.Json) pub struct FactNet { IPAddress: str = "" }
+
+// What `create` is asked for.
+@derive(std.Json) struct NewBox { Image: str, Env: Vec<str>, HostConfig: NewHost }
+@derive(std.Json) struct NewHost { PortBindings: Map<str, Vec<NewPort>> }
+@derive(std.Json) struct NewPort { HostPort: str }
+
+/// `Look` asks for the facts of a container, `Pictures` for the images, `Unload` deletes one,
+/// `Create` makes a container and starts it.
+@derive(Copy, Eq) pub enum Act { Start, Stop, Restart, Remove, Look, Pictures, Pull, Unload, Create }
+pub struct Job { pub act: Act, pub id: str, pub name: str, pub body: str = "" }
+
+pub struct LogRow { pub text: str, pub err: bool = false }
+/// Older lines than this many are let go.
+const LOG_KEPT: u64 = 100_000
+
+@derive(Copy, Eq) pub enum Page { Containers, Images }
+@derive(Copy, Eq) pub enum Tab { Logs, Stats, Details }
+@derive(Copy, Eq) pub enum Field { Find, LogFind, Pull, Name, Ports, Env }
 
 /// What the background threads report.
 pub enum News {
@@ -24,13 +51,29 @@ pub enum News {
     Down { why: str }
     Boxes { list: Vec<Listed> }
     Loads { now: Loads }
+    Pictures { list: Vec<Picture> }
+    Facts { id: str, text: str }
+    LogStart { id: str }
+    LogRows { id: str, rows: Vec<LogRow> }
+    LogEnd { id: str }
     Done { id: str, name: str, act: Act, error: Option<str> }
 }
 
 @derive(Copy, Eq) pub enum Link { Joining, Up, Down }
 
 pub enum Msg {
-    Find { change: ui.FieldChange }
+    Type { field: Field, change: ui.FieldChange }
+    Go { page: Page }
+    Enter { id: str }
+    Leave
+    Turn { tab: Tab }
+    Scroll { by: f32, fit: u64 }
+    Follow { on: bool }
+    Copy { text: str }
+    CopyLog
+    Pull
+    AskRun { image: str }
+    Run
     Seek
     Clear
     Show { which: u64 }
@@ -60,6 +103,41 @@ pub struct State {
     /// For the main loop to carry out: `update` itself does nothing outside this record.
     pub jobs: Vec<Job> = []
     pub open: Vec<u32> = []
+    pub copy: str = ""
+    /// The container whose log is wanted now; "" for none.
+    pub want_log: Option<str> = .None
+    pub mark: Option<ui.ImageId> = .None
+
+    pub page: Page = .Containers
+    pub cpus: u64 = 0
+    pub all_cpu: Vec<f32> = []
+    pub all_mem: Vec<f32> = []
+
+    /// The container being looked at, and what is known of it.
+    pub at: str = ""
+    pub tab: Tab = .Logs
+    pub facts: Option<Facts> = .None
+    pub facts_text: str = ""
+    pub log: Vec<LogRow> = []
+    /// Which lines match the search.
+    pub hits: Vec<u64> = []
+    pub log_find: ui.TextField = ui.TextField {}
+    pub log_live: bool = false
+    pub log_top: f32 = 0.0
+    pub log_follow: bool = true
+
+    pub pictures: Vec<Picture> = []
+    pub pictured: bool = false
+    pub pull: ui.TextField = ui.TextField {}
+    /// The image to delete.
+    pub doomed_image: str = ""
+
+    /// The image to run, while its form is open.
+    pub run: str = ""
+    pub run_name: ui.TextField = ui.TextField {}
+    pub run_ports: ui.TextField = ui.TextField {}
+    pub run_env: ui.TextField = ui.TextField {}
+    pub run_why: str = ""
 }
 
 /// Text from an image or a container is not trusted: no control or direction-changing
@@ -94,6 +172,74 @@ pub fn State.shown(s: State) -> Vec<u64> {
     out
 }
 
+/// A line of a log: no colour codes, tabs as spaces, and nothing that could disturb the screen.
+pub fn plain(s: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    // 0: text, 1: after the escape character, 2: inside a code.
+    let mode: u32 = 0
+    for c in s.chars() {
+        let u: u32 = c
+        if mode == 1 { mode = if u == 91 { 2 } else { 0 }; continue }
+        if mode == 2 { if u >= 64 && u <= 126 { mode = 0 }; continue }
+        if u == 27 { mode = 1; continue }
+        if u == 10 || u == 13 { continue }
+        if n >= 2000 { out.push("…"); break }
+        n += 1
+        if u == 9 { out.push("    ") } else if u < 32 || (u >= 127 && u < 160) || (u >= 0x200b && u <= 0x200f) || (u >= 0x2028 && u <= 0x202e) || (u >= 0x2060 && u <= 0x206f) || u == 0xfeff { out.push("·") } else { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+fn State.note_hits(mut s: State, from: u64) {
+    let want = std.text.lower(s.log_find.value.trim())
+    for i in from..s.log.len() { if want.is_empty() || std.text.lower(s.log[i].text).contains(want) { s.hits.push(i) } }
+}
+
+/// The first line to show when `fit` of them fit.
+pub fn State.log_first(s: State, fit: u64) -> u64 {
+    let last = if s.hits.len() > fit { s.hits.len() - fit } else { 0 }
+    if s.log_follow { last } else { std.num.min(s.log_top.to_u64(), last) }
+}
+
+fn State.ask(mut s: State, act: Act, id: str, name: str) { s.jobs.push(Job { act, id: id.clone(), name: name.clone() }) }
+
+/// The ports of the form, "8080:80 53:53/udp", as `create` wants them.
+fn ports_of(text: str) -> Result<Map<str, Vec<NewPort>>, str> {
+    let out: Map<str, Vec<NewPort>> = Map.new()
+    for w in words(text) {
+        let cut = w.split(":")
+        let end = if cut.len() == 2 { cut[1].split("/") } else { [] }
+        let kind: str = if end.len() == 2 { end[1].clone() } else { "tcp" }
+        let ok = cut.len() == 2 && is_port(cut[0]) && end.len() >= 1 && end.len() <= 2 && is_port(end[0]) && (kind == "tcp" || kind == "udp")
+        if !ok { return .Err("\"$w\" is not a port pair. Write the port on this computer, a colon, then the port in the container: 8080:80") }
+        out.insert("${end[0]}/$kind", [NewPort { HostPort: cut[0].clone() }])
+    }
+    .Ok(out)
+}
+
+fn is_port(s: str) -> bool { let n = std.num.parse_u64(s) ?? 0; n > 0 && n < 65536 }
+fn words(text: str) -> Vec<str> { let out: Vec<str> = []; for w in text.split(" ") { if !w.trim().is_empty() { out.push(w.trim().clone()) } }; out }
+
+/// Whether `s` can stand in a request's address as it is.
+fn is_safe(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || "-_./:@".contains(s[i..i + 1])) { return false }
+    }
+    !s.is_empty()
+}
+
+/// The command that does what the form does.
+pub fn State.run_command(s: State) -> str {
+    let out: str = "bctl run -d"
+    if !s.run_name.value.trim().is_empty() { out.push(" --name ${s.run_name.value.trim()}") }
+    for p in words(s.run_ports.value) { out.push(" -p $p") }
+    for e in words(s.run_env.value) { out.push(" -e $e") }
+    out.push(" ${s.run}")
+    out
+}
+
 /// Takes in what a thread reported.
 pub fn State.hear(mut s: State, move n: News) {
     match move n {
@@ -112,41 +258,156 @@ pub fn State.hear(mut s: State, move n: News) {
             }
             s.boxes = boxes
             if !s.doomed.is_empty() && s.box(s.doomed).is_none() { s.doomed = "" }
+            if !s.at.is_empty() {
+                if s.box(s.at) is .Some(b) {
+                    let up = b.state == "running"
+                    let id = s.at.clone()
+                    s.ask(.Look, id, "")
+                    // Started again: its log goes on.
+                    if up && !s.log_live && s.want_log.is_none() { s.want_log = .Some(id) }
+                } else { s.leave() }
+            }
         }
         .Loads { now } => {
             let next: Map<str, Trend> = Map.new()
+            let (cpu, mem, seen) = (0.0f32, 0.0f32, false)
+            s.cpus = now.cpus
             for l in now.containers {
-                let t = Trend { up_s: if now.time_ns > l.started_ns { ((now.time_ns - l.started_ns) / 1_000_000_000).to_u64() } else { 0 }, cpu_ns: l.cpu_ns, time_ns: now.time_ns, memory: l.memory, limit: l.limit, cpu: [] }
+                let t = Trend { up_s: if now.time_ns > l.started_ns { ((now.time_ns - l.started_ns) / 1_000_000_000).to_u64() } else { 0 }, cpu_ns: l.cpu_ns, time_ns: now.time_ns, memory: l.memory, limit: l.limit, pids: l.pids, cpu: [], mem: [] }
                 if s.trends.get_view(l.id) is .Some(was) {
                     t.cpu = was.cpu.clone()
+                    t.mem = was.mem.clone()
+                    seen = true
                     if now.time_ns > was.time_ns && l.cpu_ns >= was.cpu_ns {
                         t.cpu.push(((l.cpu_ns - was.cpu_ns).to_f64() * 100.0 / (now.time_ns - was.time_ns).to_f64()).to_f32())
                     }
-                    if t.cpu.len() > KEPT { t.cpu = t.cpu.slice(t.cpu.len() - KEPT, t.cpu.len()) }
                 }
+                t.mem.push(l.memory.to_f32())
+                trim(mut t.cpu)
+                trim(mut t.mem)
+                cpu += latest(t.cpu)
+                mem += l.memory.to_f32()
                 next.insert(l.id.clone(), t)
             }
             s.trends = next
+            if seen || now.containers.len() == 0 { s.all_cpu.push(cpu); s.all_mem.push(mem); trim(mut s.all_cpu); trim(mut s.all_mem) }
         }
+        .Pictures { list } => { s.pictures = list; s.pictured = true }
+        .Facts { id, text } => if id == s.at { if (try std.json.decode<Facts>(text)) is .Ok(f) { s.facts = .Some(f.clone()) }; s.facts_text = text }
+        .LogStart { id } => if id == s.at { s.log = []; s.hits = []; s.log_live = true }
+        .LogRows { id, rows } => if id == s.at {
+            let from = s.log.len()
+            for r in rows { s.log.push(LogRow { text: r.text.clone(), err: r.err }) }
+            if s.log.len() > LOG_KEPT {
+                s.log = s.log.slice(s.log.len() - LOG_KEPT * 9 / 10, s.log.len())
+                s.hits = []
+                from = 0
+            }
+            s.note_hits(from)
+        }
+        .LogEnd { id } => if id == s.at { s.log_live = false }
         .Done { id, name, act, error } => {
             let _ = s.busy.remove(id)
+            if act == .Create && error.is_none() { s.page = .Containers }
             if error is .Some(e) {
-                let what: str = match act { .Start => "start", .Stop => "stop", .Restart => "restart", .Remove => "delete" }
-                s.error = "Could not $what $name: ${tame(e)}"
+                let what: str = match act { .Start => "start", .Stop => "stop", .Restart => "restart", .Remove | .Unload => "delete", .Pull => "get", .Create => "run", .Look => "inspect", .Pictures => "list images" }
+                let said = tame(e)
+                // The engine names an image as it was asked to: by its ID.
+                if act == .Unload { said = said.replace(id, name) }
+                s.error = "Could not $what $name: $said"
             }
         }
     }
 }
 
+fn trim(mut v: Vec<f32>) { if v.len() > KEPT { v = v.slice(v.len() - KEPT, v.len()) } }
+
+fn State.leave(mut s: State) {
+    s.at = ""
+    s.facts = .None
+    s.facts_text = ""
+    s.log = []
+    s.hits = []
+    s.log_live = false
+    s.want_log = .Some("")
+}
+
 /// Changes the state as the user asked.
 pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     match move m {
-        .Find { change } => { let _ = s.find.apply_change(change) }
-        .Seek => cmds.focus(FIND_FIELD())
-        .Clear => { if !s.error.is_empty() { s.error = "" } else { s.find.set("") } }
+        .Type { field, change } => match field {
+            .Find => { let _ = s.find.apply_change(change) }
+            .LogFind => { let _ = s.log_find.apply_change(change); s.hits = []; s.note_hits(0); s.log_top = 0.0 }
+            .Pull => { let _ = s.pull.apply_change(change) }
+            .Name => { let _ = s.run_name.apply_change(change); s.run_why = "" }
+            .Ports => { let _ = s.run_ports.apply_change(change); s.run_why = "" }
+            .Env => { let _ = s.run_env.apply_change(change); s.run_why = "" }
+        }
+        .Go { page } => {
+            if !s.at.is_empty() { s.leave() }
+            s.page = page
+            if page == .Images { s.ask(.Pictures, "", "") }
+        }
+        .Enter { id } => {
+            s.leave()
+            s.at = id.clone()
+            s.tab = .Logs
+            s.log_follow = true
+            s.log_find.set("")
+            s.want_log = .Some(id.clone())
+            s.ask(.Look, id, "")
+        }
+        .Leave => s.leave()
+        .Turn { tab } => { s.tab = tab }
+        .Scroll { by, fit } => {
+            let last = if s.hits.len() > fit { (s.hits.len() - fit).to_f32() } else { 0.0 }
+            let from = if s.log_follow { last } else { std.num.min(s.log_top, last) }
+            s.log_top = std.num.max(std.num.min(from + by, last), 0.0)
+            s.log_follow = s.log_top >= last
+        }
+        .Follow { on } => { s.log_follow = on }
+        .Copy { text } => { s.copy = text }
+        .CopyLog => { for i in s.hits { s.copy.push(s.log[i].text); s.copy.push("\r\n") } }
+        .Pull => {
+            let name = s.pull.value.trim().clone()
+            if name.is_empty() || s.busy.contains(name) { return }
+            if !is_safe(name) { s.error = "\"${tame(name)}\" is not an image name. Try nginx or postgres:17"; return }
+            s.error = ""
+            s.busy.insert(name.clone(), .Pull)
+            s.ask(.Pull, name, name)
+            s.pull.set("")
+        }
+        .AskRun { image } => { s.run = image; s.run_why = ""; s.run_name.set(""); s.run_ports.set(""); s.run_env.set("") }
+        .Run => {
+            let name = s.run_name.value.trim().clone()
+            if !name.is_empty() && (!is_safe(name) || name.contains("/") || name.contains(":") || name.contains("@")) { s.run_why = "A name can have letters, digits, dots, dashes and underscores."; return }
+            for e in words(s.run_env.value) { if !e.contains("=") { s.run_why = "\"$e\" is not a variable. Write KEY=value"; return } }
+            match ports_of(s.run_ports.value) {
+                .Err(why) => { s.run_why = why }
+                .Ok(ports) => {
+                    let body = std.json.encode(NewBox { Image: s.run.clone(), Env: words(s.run_env.value), HostConfig: NewHost { PortBindings: ports } })
+                    s.jobs.push(Job { act: .Create, id: s.run.clone(), name: name, body })
+                    s.error = ""
+                    s.run = ""
+                }
+            }
+        }
+        .Seek => cmds.focus(if s.at.is_empty() { FIND_FIELD() } else { LOG_FIND() })
+        .Clear => {
+            if !s.run.is_empty() { s.run = "" } else if !s.doomed_image.is_empty() { s.doomed_image = "" } else if !s.error.is_empty() { s.error = "" } else if !s.at.is_empty() {
+                if s.log_find.value.is_empty() { s.leave() } else { s.log_find.set(""); s.hits = []; s.note_hits(0) }
+            } else { s.find.set("") }
+        }
         .Show { which } => { s.only_running = which == 1 }
         .Do { act, id } => {
             s.doomed = ""
+            if act == .Unload {
+                let name: str = "this image"
+                for p in s.pictures { if bare(p.Id) == id { name = name_of(p) } }
+                s.doomed_image = ""
+                if s.link == .Up && !s.busy.contains(id) { s.error = ""; s.busy.insert(id.clone(), act); s.ask(act, id, name) }
+                return
+            }
             if s.link != .Up || s.busy.contains(id) { return }
             if s.box(id) is .Some(b) {
                 s.error = ""
@@ -154,8 +415,8 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.jobs.push(Job { act, id, name: b.name.clone() })
             }
         }
-        .Ask { id } => { s.doomed = id }
-        .Keep => { s.doomed = "" }
+        .Ask { id } => { if s.page == .Images && s.at.is_empty() { s.doomed_image = id } else { s.doomed = id } }
+        .Keep => { s.doomed = ""; s.doomed_image = ""; s.run = "" }
         .Open { port } => s.open.push(port)
         .Light => { s.light = !s.light }
         .Heard => ()
@@ -227,3 +488,40 @@ test "a container does one thing at a time, and a failure is shown" {
 }
 
 test "sizes" { assert human(512) == "512 B" && human(5 << 20) == "5.0 MB" && human(3 << 30) == "3.0 GB" && human(300 << 20) == "300 MB" && percent(12.34) == "12.3%" && up_text(61) == "Up 1 minute" && up_text(7200) == "Up 2 hours" }
+
+test "a log loses its colours, is searched, and scrolls" {
+    assert plain("\u{1b}[31mred\u{1b}[0m\tx\n") == "red    x"
+    let s = State { at: "a1" }
+    let c = ui.Cmds.new<Msg>()
+    s.hear(.LogStart { id: "a1" })
+    s.hear(.LogRows { id: "a1", rows: [LogRow { text: "one" }, LogRow { text: "Two" }, LogRow { text: "three" }] })
+    s.hear(.LogRows { id: "other", rows: [LogRow { text: "no" }] })
+    assert s.log.len() == 3 && s.log_first(2) == 1
+    update(mut s, .Scroll { by: -5.0, fit: 2 }, mut c)
+    assert s.log_first(2) == 0 && !s.log_follow
+    update(mut s, .Scroll { by: 9.0, fit: 2 }, mut c)
+    assert s.log_follow
+    s.log_find.set("TWO")
+    s.hits = []
+    s.note_hits(0)
+    assert s.hits == [1]
+}
+
+test "the run form becomes a request, or says what is wrong" {
+    let s = State { link: .Up }
+    let c = ui.Cmds.new<Msg>()
+    update(mut s, .AskRun { image: "nginx:latest" }, mut c)
+    s.run_ports.set("8080")
+    update(mut s, .Run, mut c)
+    assert s.jobs.len() == 0 && s.run_why.contains("8080:80")
+    s.run_ports.set("8080:80  53:53/udp")
+    s.run_env.set("A=1")
+    s.run_name.set("web")
+    assert s.run_command() == "bctl run -d --name web -p 8080:80 -p 53:53/udp -e A=1 nginx:latest"
+    update(mut s, .Run, mut c)
+    assert s.jobs.len() == 1 && s.jobs[0].name == "web" && s.jobs[0].body.contains("\"80/tcp\":[{\"HostPort\":\"8080\"}]") && s.run.is_empty()
+}
+
+test "an image name cannot change the request" {
+    assert is_safe("ghcr.io/a/b:1.2") && is_safe("a@sha256:0f") && !is_safe("a&tag=b") && !is_safe("a b") && !is_safe("")
+}
