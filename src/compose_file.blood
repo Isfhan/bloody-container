@@ -234,7 +234,7 @@ fn size_of_text(s: str, what: str) -> u64 fails { Oops } {
     parse_size(low) catch { e => fail Oops { msg: "$what: ${e.msg}" } }
 }
 
-pub struct BuildWish { pub context: str, pub file: str, pub args: Vec<str> = [] }
+pub struct BuildWish { pub context: str, pub file: str, pub plan: Plan = Plan {}, pub tags: Vec<str> = [] }
 pub struct Need { pub service: str, pub when: str = "service_started", pub required: bool = true }
 pub struct NetWish { pub key: str, pub name: str, pub external: bool = false, pub wish: NetworkWish = NetworkWish {} }
 pub struct VolumeWish { pub key: str, pub name: str, pub external: bool = false, pub labels: Map<str, str> = Map.new() }
@@ -350,10 +350,10 @@ fn Reader.health(r: Reader, n: Node, what: str) -> HealthConfig fails { Oops } {
         let w = "$what ${f.key}"
         match f.key {
             "test" => { h.probe = .Some(if f.value is .Text(s) { ["CMD-SHELL", s.clone()] } else { texts_of(f.value, w)? }) }
-            "interval" => { h.interval = span_ns(text_of(f.value, w)?)? }
-            "timeout" => { h.timeout = span_ns(text_of(f.value, w)?)? }
-            "start_period" => { h.start_period = span_ns(text_of(f.value, w)?)? }
-            "start_interval" => { h.start_interval = span_ns(text_of(f.value, w)?)? }
+            "interval" => { h.interval = need_span(text_of(f.value, w)?)? }
+            "timeout" => { h.timeout = need_span(text_of(f.value, w)?)? }
+            "start_period" => { h.start_period = need_span(text_of(f.value, w)?)? }
+            "start_interval" => { h.start_interval = need_span(text_of(f.value, w)?)? }
             "retries" => { h.retries = .Some(number_of(f.value, w)?.to_i64()) }
             "disable" => if yes_of(f.value, w)? { h.probe = .Some(["NONE"]) },
             _ => fail not_yet(w),
@@ -370,7 +370,11 @@ fn Reader.build(r: Reader, n: Node, what: str) -> BuildWish needs { std.sys.Host
         match f.key {
             "context" => { b.context = full_path(text_of(f.value, w)?, r.dir) }
             "dockerfile" => { b.file = text_of(f.value, w)? }
-            "args" => for p in pairs_of(f.value, w)? { if p.1.clone() is .Some(v) { b.args.push("${p.0}=$v") } else if r.scope.look(p.0) is .Some(v) { b.args.push("${p.0}=$v") } },
+            "args" => for p in pairs_of(f.value, w)? { if p.1.clone() is .Some(v) { b.plan.args.push("${p.0}=$v") } else if r.scope.look(p.0) is .Some(v) { b.plan.args.push("${p.0}=$v") } },
+            "target" => { b.plan.target = text_of(f.value, w)? }
+            "labels" => for p in pairs_of(f.value, w)? { b.plan.labels.insert(p.0.clone(), p.1.clone() ?? "") },
+            "tags" => { b.tags = texts_of(f.value, w)? }
+            "no_cache" => { b.plan.fresh = yes_of(f.value, w)? }
             _ => fail not_yet(w),
         }
     }

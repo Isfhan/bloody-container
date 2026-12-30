@@ -3,7 +3,7 @@
 # static busybox. Usage: tests/compose.sh ./bctl [BUSYBOX]
 V=$(realpath "${1:?which bctl binary?}"); BB=$(realpath "${2:-/bin/busybox}")
 W=$(mktemp -d); export BLOODY_ROOT=$W/root; ok=0; bad=0
-finish() { [ -n "$D" ] && kill $D 2>/dev/null; for c in $($V ps -aq); do $V rm -f $c >/dev/null; done; $V network prune >/dev/null; rm -rf "$W"; }
+finish() { [ -n "$D" ] && kill $D 2>/dev/null; for c in $($V ps -aq); do $V rm -f $c >/dev/null; done; $V network prune -f >/dev/null; rm -rf "$W"; }
 trap finish EXIT
 is() { if [ "$2" == "$3" ]; then ok=$((ok+1)); else bad=$((bad+1)); echo "FAIL $1"; echo "  want: $3"; echo "  got:  $2"; fi; }
 has() { if [[ "$2" == *"$3"* ]]; then ok=$((ok+1)); else bad=$((bad+1)); echo "FAIL $1"; echo "  want: ...$3..."; echo "  got:  $2"; fi; }
@@ -14,7 +14,7 @@ mkdir "$W/base"; cp "$BB" "$W/base/busybox"; cat > "$W/base/Dockerfile" <<'D'
 FROM scratch
 COPY busybox /bin/busybox
 RUN ["/bin/busybox", "--install", "-s", "/bin"]
-RUN mkdir -p /etc /tmp /root && echo root:x:0:0:root:/root:/bin/sh > /etc/passwd
+RUN mkdir -p /etc /tmp /root && echo root:x:0:0:root:/root:/bin/sh > /etc/passwd && echo well:x:1000:1000::/tmp:/bin/sh >> /etc/passwd && chmod 1777 /tmp
 CMD ["sh"]
 D
 $V build -t t "$W/base" >/dev/null 2>&1; is "build from scratch" $? 0
@@ -57,7 +57,7 @@ is "--add-host" "$($V run --rm --add-host far:10.9.8.7 t grep far /etc/hosts | t
 has "a used network stays" "$($V network rm one 2>&1)" "in use by"
 for i in 1 2 3 4 5 6 7 8; do $V run -d --name n$i --network one t sleep 60 >/dev/null & done; wait
 is "8 at once, 8 addresses, all known" "$(for i in 1 2 3 4 5 6 7 8; do $V exec b sh -c "grep -w n$i /etc/hosts"; done | awk '{print $1}' | sort -u | wc -l)" 8
-IDS=$($V network ls -q | wc -l); for c in $($V ps -aq); do $V rm -f $c >/dev/null; done; $V network prune >/dev/null
+has "network prune asks first" "$($V network prune </dev/null 2>&1)" "nothing deleted"; for c in $($V ps -aq); do $V rm -f $c >/dev/null; done; $V network prune -f >/dev/null
 is "networks go, and leave nothing behind" "$($V network ls -q | wc -l) $(iptables-save | grep -c '10.99.7') $(ip -o link | grep -c "$BR")" "3 0 0"
 
 # Healthchecks
@@ -71,7 +71,12 @@ until_ok eval "$V ps | grep slow | grep -q unhealthy"; has "a test that takes to
 printf 'FROM t\nHEALTHCHECK --interval=1s CMD ["true"]\nCMD ["sleep","60"]\n' > "$W/base/H"; $V build -t withhealth -f "$W/base/H" "$W/base" >/dev/null 2>&1
 $V run -d --name fromimage withhealth >/dev/null; until_ok eval "$V ps | grep fromimage | grep -q '(healthy)'"; has "a healthcheck from the image" "$($V ps | grep fromimage)" "(healthy)"
 $V run -d --name none --no-healthcheck withhealth >/dev/null; is "--no-healthcheck" "$($V ps | grep -w none | grep -c health:)" 0
-P=$(pgrep -fc "$V run -d --name h "); $V rm -f h slow fromimage none >/dev/null; sleep 0.3; is "no healthcheck outlives its container" "$(pgrep -fc -- '--name (h|slow|fromimage) ')" 0
+# HEALTHCHECK in a Dockerfile is run, with its times, in the image's shell form and as the image's user.
+printf 'FROM t\nUSER well\nENV MARK=/tmp/ok\nHEALTHCHECK --interval=300ms --retries=2 --start-period=0s CMD test -f $MARK && id -un > /tmp/who\nCMD ["sleep","60"]\n' > "$W/base/H2"; $V build -t shellhealth -f "$W/base/H2" "$W/base" >/dev/null 2>&1; is "build with HEALTHCHECK" $? 0
+$V run -d --name sick shellhealth >/dev/null; until_ok eval "$V ps | grep sick | grep -q unhealthy"; has "HEALTHCHECK fails when its test does" "$($V ps | grep sick)" "(unhealthy)"
+$V exec sick touch /tmp/ok; until_ok eval "$V ps | grep sick | grep -q '(healthy)'"; has "and gets well" "$($V ps | grep sick) $($V exec sick cat /tmp/who)" "(healthy)"; is "as the image's user" "$($V exec sick cat /tmp/who)" well
+is "HEALTHCHECK's times" "$($V inspect sick | field "['Config']['Healthcheck']['Interval']") $($V inspect sick | field "['Config']['Healthcheck']['Retries']")" "300000000 2"; $V rm -f sick >/dev/null
+$V rm -f h slow fromimage none >/dev/null; sleep 0.3; is "no healthcheck outlives its container" "$(pgrep -fc -- '--name (h|slow|fromimage) ')" 0
 
 # The API
 $V daemon -H "$W/s" 2>/dev/null & D=$!; until_ok curl -sf --unix-socket "$W/s" http://x/_ping
@@ -118,6 +123,9 @@ networks: {front: , back: {internal: true}}
 volumes: {data: }
 Y
 C="$V compose"
+mkdir "$W/stages"; printf 'FROM t AS small\nARG WHAT\nRUN echo $WHAT > /what\nCMD ["cat","/what"]\nFROM t\nRUN false\n' > "$W/stages/Dockerfile"
+printf 'services: {one: {build: {context: ., target: small, args: [WHAT=stage], tags: ["also:this"], labels: {l: m}}}}\n' > "$W/stages/compose.yaml"
+(cd "$W/stages"; $C build >/dev/null 2>&1); is "build with a target, arguments and more tags" "$($V run --rm also:this) $($V run --rm stages-one) $($V inspect stages-one | grep -c '"l": "m"')" "stage stage 1"
 $C up -d > "$W/up" 2>&1; is "compose up" $? 0; [ -s "$W/up" ] && has "waits for a healthy service" "$(cat "$W/up")" "shop-db-1  Healthy"
 has "ps" "$($C ps)" "shop-web-1"; has "ps shows health" "$($C ps)" "(healthy)"
 until_ok curl -sf --noproxy '*' http://127.0.0.1:18093/; is "built, bound and published" "$(curl -s --noproxy '*' http://127.0.0.1:18093/)" hello

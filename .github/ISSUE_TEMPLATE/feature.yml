@@ -1,0 +1,21 @@
+name: An idea
+description: Something Bloody Container should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to get done?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should happen?
+      description: If Docker has it, name the command or option.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you manage without it now?

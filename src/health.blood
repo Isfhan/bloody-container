@@ -14,18 +14,6 @@ pub struct Health {
     pub retries: u64 = 3
 }
 
-/// As images and the API have it, with times in nanoseconds; 0 or nothing means the default.
-@derive(std.Json)
-@std.Json(rename_all: "PascalCase")
-pub struct HealthConfig {
-    @std.Json(omit_empty: true, rename: "Test") pub probe: Option<Vec<str>> = .None
-    @std.Json(omit_empty: true) pub interval: Option<i64> = .None
-    @std.Json(omit_empty: true) pub timeout: Option<i64> = .None
-    @std.Json(omit_empty: true) pub start_period: Option<i64> = .None
-    @std.Json(omit_empty: true) pub start_interval: Option<i64> = .None
-    @std.Json(omit_empty: true) pub retries: Option<i64> = .None
-}
-
 @derive(std.Json) pub struct HealthTry { pub Start: str, pub End: str, pub ExitCode: i32, pub Output: str }
 /// How it is going; the names are Docker's.
 @derive(std.Json) pub struct HealthState { pub Status: str = "starting", pub FailingStreak: u64 = 0, pub Log: Vec<HealthTry> = [] }
@@ -59,26 +47,10 @@ fn pick_time(a: Option<i64>, b: Option<i64>, or: u64) -> u64 fails { Oops } {
 }
 
 /// "1m30s", "500ms" or "1.5h", in milliseconds.
-pub fn parse_span(s: str) -> u64 fails { Oops } {
-    let bad = Oops { msg: "bad length of time: $s (want something like 30s, 1m30s or 500ms)" }
-    let sum = 0.0
-    let i: u64 = 0
-    if s == "0" { return 0 }
-    if s.is_empty() { fail bad }
-    while i < s.len() {
-        let from = i
-        while i < s.len() && ((s.byte(i) >= '0' && s.byte(i) <= '9') || s.byte(i) == '.') { i += 1 }
-        let n = std.num.parse_f64(s[from..i].clone()) ?? fail bad
-        let unit = i
-        while i < s.len() && s.byte(i) >= 'a' && s.byte(i) <= 'z' { i += 1 }
-        let ms = match s[unit..i].clone() { "ms" => 1.0, "s" => 1000.0, "m" => 60_000.0, "h" => 3_600_000.0, "us" => 0.001, "d" => 86_400_000.0, _ => fail bad }
-        sum += n * ms
-    }
-    if !(sum >= 0.0 && sum < 1.0e12) { fail bad }
-    (sum + 0.5).to_u64()
-}
+pub fn parse_span(s: str) -> u64 fails { Oops } { ((need_span(s)? ?? 0) / 1_000_000).to_u64() }
 
-pub fn span_ns(s: str) -> Option<i64> fails { Oops } { .Some(parse_span(s)?.to_i64() * 1_000_000) }
+/// The same in nanoseconds, for a HealthConfig.
+pub fn need_span(s: str) -> Option<i64> fails { Oops } { .Some(span_ns(s) ?? fail Oops { msg: "bad length of time: $s (want something like 30s, 1m30s or 500ms)" }) }
 
 fn health_file(id: str) -> str needs { std.sys.Host } { "${home_of(id)}/health.json" }
 

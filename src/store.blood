@@ -1,8 +1,10 @@
 /// Everything Bloody Container keeps on disk:
 ///
 ///     layers/<sha256>/layer.tar   the layer exactly as it was hashed
+///     layers/<sha256>/blob.json   how the layer travels: digest, size and kind of its compressed form
 ///     layers/<sha256>/fs/         the same layer unpacked, ready to be an overlayfs lower directory
 ///     images/<sha256>/config.json the image config, byte for byte; its hash is the image ID
+///     auth.json                   logins for registries, readable by root only
 ///     tags.json                   "name:tag" to image ID
 ///     containers/<id>/            spec.json, state.json, log.json, upper/, work/, merged/
 namespace bloody
@@ -41,9 +43,14 @@ pub fn random_hex(bytes: u64) -> str needs { std.sys.Host } fails { Oops } {
 }
 
 pub fn temp_dir() -> str needs { Kernel, std.sys.Host } fails { Oops } {
-    let dir = "${root()}/tmp/${random_hex(8)?}"
+    let dir = "${root()}/tmp/${Kernel.getpid()}-${random_hex(8)?}"
     mkdirs(dir, 448)?
     dir
+}
+
+/// Removes the temporary folders of a process that was killed and so could not do it itself.
+fn drop_temp_of(pid: i32) needs { Kernel, std.sys.Host } {
+    for name in list_dir("${root()}/tmp") ?? [] { if name.starts_with("$pid-") { remove_tree("${root()}/tmp/$name") } }
 }
 
 pub fn remove_tree(path: str) needs { std.sys.Host } { std.sys.Fs.remove_tree(path) ?? () }
@@ -73,15 +80,23 @@ pub fn hash_file(path: str) -> str needs { Kernel } fails { Oops } {
 
 pub fn sha256_hex(bytes: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(bytes)) }
 
-fn is_gzip(path: str) -> bool needs { Kernel } fails { Oops } {
+/// How a file is compressed, by its first bytes.
+@derive(Eq, Show)
+enum Squeeze { Plain, Gzip, Zstd }
+
+fn squeeze_of(path: str) -> Squeeze needs { Kernel } fails { Oops } {
     let fd = open_read(path)?
     let b: Vec<u8> = Vec.filled(4, 0)
     let n = read_some(fd, mut b.items.slice_mut(0, 4))?
     shut(fd)
-    if n == 4 && b[0] == 0x28 && b[1] == 0xb5 && b[2] == 0x2f && b[3] == 0xfd {
-        fail Oops { msg: "zstd-compressed layers are not supported yet" }
-    }
-    n >= 2 && b[0] == 0x1f && b[1] == 0x8b
+    if n == 4 && b[0] == 0x28 && b[1] == 0xb5 && b[2] == 0x2f && b[3] == 0xfd { return .Zstd }
+    if n >= 2 && b[0] == 0x1f && b[1] == 0x8b { .Gzip } else { .Plain }
+}
+
+/// Uncompresses `from` into `to`; false, and nothing written, if it is not compressed.
+fn unsqueeze(from: str, to: str) -> bool needs { Kernel } fails { Oops } {
+    match squeeze_of(from)? { .Plain => { return false }, .Gzip => gunzip(from, to)?, .Zstd => unzstd(from, to)? }
+    true
 }
 
 /// The most one layer may unpack to, so that a small malicious file cannot grow without end.
@@ -112,7 +127,33 @@ fn gunzip(from: str, to: str) needs { Kernel } fails { Oops } {
     shut(dst)
 }
 
-/// Adds the layer in the file `blob` (tar or tar.gz) to the store and returns its diff ID: the
+fn unzstd(from: str, to: str) needs { Kernel } fails { Oops } {
+    let src = open_read(from)?
+    let dst = open_write(to)?
+    // 128 MiB is the widest window the `zstd` command makes without being told to.
+    let dec = std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions { max_out: MAX_LAYER, max_window: 1 << 27 })
+    let buf: Vec<u8> = Vec.filled(1 << 17, 0)
+    let out: Vec<u8> = []
+    while true {
+        let n = read_some(src, mut buf.items.slice_mut(0, buf.len()))?
+        if n == 0 { break }
+        let at: u64 = 0
+        while true {
+            let (used, made) = dec.push_bounded(buf.view_of()[at..n], 1 << 20, mut out) catch { e => fail Oops { msg: "layer is not valid zstd: $e" } }
+            write_all(dst, out.view_of())?
+            out.clear()
+            at += used
+            if used == 0 && made == 0 { break }
+        }
+        if at < n { fail Oops { msg: "layer is not valid zstd" } }
+    }
+    let _ = dec.finish(mut out) catch { e => fail Oops { msg: "layer is not valid zstd: $e" } }
+    write_all(dst, out.view_of())?
+    shut(src)
+    shut(dst)
+}
+
+/// Adds the layer in the file `blob` (tar, tar.gz or tar.zst) to the store and returns its diff ID: the
 /// SHA-256 of the uncompressed tar. Takes the file away.
 pub fn add_layer(blob: str) -> str needs { Kernel, std.sys.Host } fails { Oops } {
     let tmp = temp_dir()?
@@ -122,8 +163,7 @@ pub fn add_layer(blob: str) -> str needs { Kernel, std.sys.Host } fails { Oops }
 
 /// The same with `tmp`, an empty folder in the store, to work in.
 pub fn add_layer_by(blob: str, tmp: str) -> str needs { Kernel, std.sys.Host } fails { Oops } {
-    let plain: str = if is_gzip(blob)? { "$tmp/layer.tar" } else { blob.clone() }
-    if plain != blob { gunzip(blob, plain)? }
+    let plain: str = if unsqueeze(blob, "$tmp/layer.tar")? { "$tmp/layer.tar" } else { blob.clone() }
     let id = hash_file(plain)?
     let home = "${root()}/layers/$id"
     if exists(home) { return id }

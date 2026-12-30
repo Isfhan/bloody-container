@@ -152,7 +152,12 @@ pub fn cmd_network(mut a: Args) needs { Kernel, std.sys.Host } fails { Oops } {
         }
         "inspect" => { let all = all_containers()?; for n in a.some("network")? { say(pretty(std.json.encode(network_info(some_network(n)?, all))))? } }
         "rm" | "remove" => for n in a.some("network")? { remove_network(n)?; say(n)? },
-        "prune" => for n in prune_networks({ _ => false })? { say(n)? },
+        "prune" => {
+            let sure = false
+            while a.option() is .Some(o) { if o == "-f" || o == "--force" { sure = true } else { fail unknown(o) } }
+            if !sure { ask("all networks that no container uses")? }
+            for n in prune_networks({ _ => false })? { say(n)? }
+        }
         "connect" => {
             let l = Link { network: "" }
             while a.option() is .Some(o) { match o { "--alias" => l.aliases.push(a.value(o)?), "--ip" => { l.ip = a.value(o)? }, _ => fail unknown(o) } }

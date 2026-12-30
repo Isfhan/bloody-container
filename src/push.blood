@@ -1,0 +1,171 @@
+/// Pushing images to a registry over the OCI distribution protocol.
+namespace bloody
+
+/// How a layer travels: its compressed form, which registries know it by. Noted next to the layer
+/// when it comes in or first goes out, so that it need not be compressed again to be recognised.
+@derive(std.Json) struct Blob { digest: str, size: u64, media: str }
+
+const LAYER_KIND: str = "application/vnd.oci.image.layer.v1.tar"
+
+fn blob_note(layer: str) -> str needs { std.sys.Host } { "${root()}/layers/$layer/blob.json" }
+fn note_blob(layer: str, b: Blob) needs { std.sys.Host } { let _ = try write_file(blob_note(layer), std.json.encode(b)) }
+fn noted_blob(layer: str) -> Option<Blob> needs { std.sys.Host } {
+    let b = std.json.decode<Blob>(read_file(blob_note(layer)) ?? return .None) ?? return .None
+    if is_digest(bare_digest(b.digest)) && b.digest.starts_with("sha256:") { .Some(b) } else { .None }
+}
+
+/// The media type of a layer as it is in the file `path`.
+fn pack_kind(path: str) -> str needs { Kernel } fails { Oops } {
+    match squeeze_of(path)? { .Gzip => "$LAYER_KIND+gzip", .Zstd => "$LAYER_KIND+zstd", .Plain => LAYER_KIND.clone() }
+}
+
+@derive(std.Json) struct Sent { mediaType: str, digest: str, size: u64 }
+@derive(std.Json) struct SentManifest { schemaVersion: u64, mediaType: str, config: Sent, layers: Vec<Sent> }
+const MANIFEST_KIND: str = "application/vnd.oci.image.manifest.v1+json"
+@derive(std.Json) struct PushedAs { Tag: str, Digest: str, Size: u64 }
+@derive(std.Json) struct PushedLine { progressDetail: Nothing, aux: PushedAs }
+
+/// Pushes an image under `name` and returns the manifest's digest. The manifest goes last, so that
+/// the registry never shows an image with a part missing.
+pub fn push(name: str, tell: Teller, creds: Option<Creds>) -> str needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    let img = need_image(name)?
+    let s = Session { r: parse_ref(name)?, creds: creds.clone(), scope: "pull,push", tell }
+    if s.r.tag.starts_with("sha256:") { fail Oops { msg: "push needs a name with a tag, not a digest" } }
+    let base = "${home_url(s.r.host)}v2/${s.r.repo}"
+    let ids: Vec<str> = []
+    let todo: Vec<str> = []
+    for d in img.config.rootfs.diff_ids { let id = bare_digest(d); if !todo.contains(id) { todo.push(id.clone()) }; ids.push(id) }
+    tell.say("The push refers to repository [${if s.r.host == "registry-1.docker.io" { "docker.io" } else { s.r.host.clone() }}/${s.r.repo}]", "", .None)?
+    for id in todo { tell.say("Preparing", id[0..12], .None)? }
+    // Logs in once, before the layers go side by side.
+    let first = call(mut s, "HEAD", "$base/blobs/sha256:${img.id}", "", [])?
+    if first.status == 401 || first.status == 403 { fail refused(s) }
+    side_by_side(todo.len()) { k => try push_layer(s, base, todo[k]) }?
+    let config = std.bytes.of_str(read_file("${root()}/images/${img.id}/config.json")?)
+    if first.status != 200 {
+        let tmp = temp_dir()?
+        defer remove_tree(tmp)
+        write_file("$tmp/config", read_file("${root()}/images/${img.id}/config.json")?)?
+        upload(mut s, base, "$tmp/config", "sha256:${img.id}", config.len())?
+    }
+    let layers: Vec<Sent> = []
+    for id in ids { let b = noted_blob(id) ?? fail Oops { msg: "layer $id was not noted" }; layers.push(Sent { mediaType: b.media, digest: b.digest, size: b.size }) }
+    let m = std.json.encode(SentManifest { schemaVersion: 2, mediaType: MANIFEST_KIND.clone(), config: Sent { mediaType: "application/vnd.oci.image.config.v1+json", digest: "sha256:${img.id}", size: config.len() }, layers })
+    let digest = "sha256:${sha256_hex(std.bytes.of_str(m))}"
+    let body: Vec<u8> = []
+    for b in std.bytes.of_str(m) { body.push(b) }
+    let a = call(mut s, "PUT", "$base/manifests/${s.r.tag}", MANIFEST_KIND, body)?
+    if a.status == 401 || a.status == 403 { fail refused(s) }
+    if a.status != 201 && a.status != 200 { fail Oops { msg: "${s.r.host} did not take the manifest (HTTP ${a.status})${said(a)}" } }
+    if !a.digest.is_empty() && a.digest != digest { fail Oops { msg: "${s.r.host} stored something else: ${a.digest} instead of $digest" } }
+    image_event("push", "sha256:${img.id}", full_name(name))
+    tell.say("${s.r.tag}: digest: $digest size: ${m.len()}", "", .None)?
+    if tell.to >= 0 { let _ = try write_all(tell.to, std.bytes.of_str("${std.json.encode(PushedLine { progressDetail: Nothing {}, aux: PushedAs { Tag: s.r.tag.clone(), Digest: digest.clone(), Size: m.len() } })}\r\n")) }
+    digest
+}
+
+fn refused(s: Session) -> Oops {
+    Oops { msg: if s.creds.is_some() { "your login may not push to ${s.r.host}/${s.r.repo}" } else { "${s.r.host} does not let everybody push to ${s.r.repo}; use bctl login" } }
+}
+
+/// The registry's own words for a refusal, on one line and not too many of them.
+fn said(a: Answer) -> str {
+    let t = a.text.trim().replace("\n", " ")
+    if t.is_empty() { return "" }
+    ": ${t[0..t.floor_char_boundary(std.num.min(300, t.len()))]}"
+}
+
+/// Whether the registry has the blob already.
+fn has_blob(mut s: Session, base: str, digest: str) -> bool needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    // Some keep blobs elsewhere, and answer with where.
+    let n = call(mut s, "HEAD", "$base/blobs/$digest", "", [])?.status
+    n == 200 || n == 302 || n == 307
+}
+
+fn push_layer(s: Session, base: str, id: str) needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    let mine = s.with_id(id[0..12].clone())
+    if noted_blob(id) is .Some(b) { if has_blob(mut mine, base, b.digest)? { mine.tell.say("Layer already exists", mine.id, .None)?; return } }
+    let tmp = temp_dir()?
+    defer remove_tree(tmp)
+    let b = gzip_file("${root()}/layers/$id/layer.tar", "$tmp/layer.gz", id)?
+    if has_blob(mut mine, base, b.digest)? { note_blob(id, b); mine.tell.say("Layer already exists", mine.id, .None)?; return }
+    upload(mut mine, base, "$tmp/layer.gz", b.digest, b.size)?
+    note_blob(id, b)
+    mine.tell.say("Pushed", mine.id, .None)?
+}
+
+/// Compresses a layer a few megabytes at a time, each a gzip member of its own; together they are
+/// one gzip file. Checks on the way that the layer still is what its name says.
+fn gzip_file(from: str, to: str, want: str) -> Blob needs { Kernel } fails { Oops } {
+    let (src, dst) = (open_read(from)?, open_write(to)?)
+    let (plain, packed) = (std.crypto.Sha256.new(), std.crypto.Sha256.new())
+    let buf: Vec<u8> = Vec.filled(1 << 22, 0)
+    let out: Vec<u8> = []
+    let size: u64 = 0
+    while true {
+        let have: u64 = 0
+        while have < buf.len() { let n = read_some(src, mut buf.items.slice_mut(have, buf.len()))?; if n == 0 { break }; have += n }
+        if have == 0 && size > 0 { break }
+        plain.update(buf.view_of()[0..have])
+        out.clear()
+        let _ = std.compress.gzip.compress_into(buf.view_of()[0..have], mut out)
+        packed.update(out.view_of())
+        write_all(dst, out.view_of())?
+        size += out.len()
+        if have < buf.len() { break }
+    }
+    shut(src)
+    shut(dst)
+    if std.enc.hex_str(plain.finish()) != want { fail Oops { msg: "layer $want is damaged on disk" } }
+    Blob { digest: "sha256:${std.enc.hex_str(packed.finish())}", size, media: "$LAYER_KIND+gzip" }
+}
+
+/// How much of a blob goes in one request.
+const UPLOAD_STEP: u64 = 1 << 24
+
+/// Uploads a file as the blob `digest`: all at once if it is small, or else piece by piece.
+fn upload(mut s: Session, base: str, path: str, digest: str, size: u64) needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    let a = call(mut s, "POST", "$base/blobs/uploads/", "application/octet-stream", [])?
+    if a.status == 401 || a.status == 403 { fail refused(s) }
+    if a.status != 202 { fail Oops { msg: "${s.r.host} did not begin an upload (HTTP ${a.status})${said(a)}" } }
+    let at = next_place(s, a)?
+    let fd = open_read(path)?
+    defer shut(fd)
+    let done: u64 = 0
+    while true {
+        let n = std.num.min(UPLOAD_STEP, size - done)
+        let piece: Vec<u8> = Vec.filled(n, 0)
+        let have: u64 = 0
+        while have < n { let k = read_some(fd, mut piece.items.slice_mut(have, n))?; if k == 0 { fail Oops { msg: "$path changed meanwhile" } }; have += k }
+        let last = done + n == size
+        if last && done == 0 {
+            finish_upload(mut s, at, digest, piece)?
+            done = size
+        } else {
+            s.range = "$done-${done + n - 1}"
+            let a = try call(mut s, "PATCH", at, "application/octet-stream", piece)
+            s.range = ""
+            let a = a?
+            if a.status != 202 && a.status != 204 && a.status != 201 { fail Oops { msg: "${s.r.host} did not take a piece of $digest (HTTP ${a.status})${said(a)}" } }
+            at = next_place(s, a)?
+            done += n
+            if last { finish_upload(mut s, at, digest, [])? }
+        }
+        if !s.id.is_empty() { s.tell.say("Pushing", s.id, .Some(Amount { current: done, total: size }))? }
+        if last { return }
+    }
+}
+
+/// The registry checks the digest itself before it keeps the blob.
+fn finish_upload(mut s: Session, at: str, digest: str, body: Vec<u8>) needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    let a = call(mut s, "PUT", "$at${if at.contains("?") { "&" } else { "?" }}digest=$digest", "application/octet-stream", body)?
+    if a.status != 201 && a.status != 204 { fail Oops { msg: "${s.r.host} did not keep $digest (HTTP ${a.status})${said(a)}" } }
+}
+
+/// Where the registry wants the next piece.
+fn next_place(s: Session, a: Answer) -> str fails { Oops } {
+    if a.location.is_empty() { fail Oops { msg: "${s.r.host} does not say where to upload to" } }
+    if a.location.starts_with("/") { let home = home_url(s.r.host); return "${home[0..home.len() - 1]}${a.location}" }
+    if !a.location.starts_with("https://") && !(is_local(s.r.host) && a.location.starts_with(home_url(s.r.host))) { fail Oops { msg: "${s.r.host} wants the upload over clear text" } }
+    a.location.clone()
+}

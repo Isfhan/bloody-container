@@ -5,9 +5,11 @@ const USAGE: str = """
 Bloody Container, a container engine written in Blood
 
   bctl pull NAME                            get an image from a registry
+  bctl push NAME                            send an image to a registry
+  bctl login [-u USER] [--password-stdin] [REGISTRY] | logout [REGISTRY]
   bctl load FILE.tar | save -o FILE NAME    read or write a docker save archive
   bctl compose up | down | ps | logs ...    run a compose file (bctl compose help)
-  bctl build [-t NAME] [-f FILE] DIR        build an image from a Dockerfile
+  bctl build [-t NAME] [-f FILE] [--build-arg K=V] [--target STAGE] [--label K=V] [--no-cache] DIR
   bctl images | rmi NAME...                 list or remove images
   bctl tag NAME NEW | history NAME
   bctl volume ls | create | inspect | rm | prune
@@ -107,7 +109,10 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
             "ls" | "list" => if argv[0] == "image" { "images" } else { "ps" },
             "rm" | "remove" => if argv[0] == "image" { "rmi" } else { "rm" },
             "prune" => {
-                let all = argv.contains("-a") || argv.contains("--all")
+                let all = false
+                let sure = false
+                for w in argv.slice(2, argv.len()) { match w { "-a" | "--all" => { all = true }, "-f" | "--force" => { sure = true }, "-af" | "-fa" => { all = true; sure = true }, _ => fail unknown(w) } }
+                if !sure { ask(if argv[0] == "container" { "all stopped containers" } else if all { "all images that no container uses" } else { "all images without a name" })? }
                 if argv[0] == "image" { freed("images", prune_images(all)?)? } else { freed("containers", prune_containers({ _ => false })?)? }
                 return 0
             }
@@ -124,6 +129,9 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
         "exec" => return cmd_exec(mut a)?,
         "compose" => return cmd_compose(argv)?,
         "pull" => for n in a.some("image")? { say(pull(n, Teller {})?)? },
+        "push" => for n in a.some("image")? { say(push(n, Teller {}, creds_for(parse_ref(n)?.host)?)?)? },
+        "login" => cmd_login(mut a)?,
+        "logout" => { let r = a.rest(); let host = registry_host(if r.len() > 0 { r[0].clone() } else { "" }); say(if forget_creds(host)? { "Logged out of $host" } else { "There was no login for $host" })? }
         "load" => {
             while a.option() is .Some(o) { if o != "-i" && o != "--input" { fail unknown(o) } }
             for f in a.some("archive")? { for n in load_archive(f)? { say("Loaded image: $n")? } }
@@ -135,22 +143,23 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
             save_archive(a.some("image")?, to)?
         }
         "build" => {
-            let tag = ""
+            let tags: Vec<str> = []
             let file = ""
-            let args: Vec<str> = []
-            let fresh = false
+            let plan = Plan {}
             while a.option() is .Some(o) {
                 match o {
-                    "-t" | "--tag" => { tag = a.value(o)? }
+                    "-t" | "--tag" => tags.push(a.value(o)?),
                     "-f" | "--file" => { file = a.value(o)? }
-                    "--build-arg" => args.push(a.value(o)?),
-                    "--no-cache" => { fresh = true }
+                    "--build-arg" => plan.args.push(build_arg(a.value(o)?)),
+                    "--target" => { plan.target = a.value(o)? }
+                    "--label" => { let v = a.value(o)?; let cut = v.find("=") ?? v.len(); plan.labels.insert(v[0..cut].clone(), if cut < v.len() { v[cut + 1..v.len()].clone() } else { "" }) }
+                    "--no-cache" => { plan.fresh = true }
                     _ => fail unknown(o),
                 }
             }
             let dir = a.some("directory")?[0].clone()
-            let id = build(dir, if file.is_empty() { "$dir/Dockerfile" } else { file }, args, fresh)?
-            if !tag.is_empty() { set_tag(tag, id)? }
+            let id = build_by(dir, if file.is_empty() { "$dir/Dockerfile" } else { file }, plan)?
+            for t in tags { set_tag(t, id)? }
             say("sha256:$id")?
         }
         "images" => {
@@ -201,8 +210,9 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
             let words = a.rest()
             if words.len() == 0 || !(words[0] == "df" || words[0] == "prune" || words[0] == "info") { fail Oops { msg: "try: bctl system df, or bctl system prune [-a] [--volumes]" } }
             if words[0] == "info" { say(pretty(std.json.encode(engine_info()?)))? } else if words[0] == "df" { cmd_df()? } else {
-                let (all, volumes) = (false, false)
-                for w in words.slice(1, words.len()) { match w { "-a" | "--all" => { all = true }, "--volumes" => { volumes = true }, "-af" | "-fa" => { all = true }, "-f" | "--force" => {}, _ => fail unknown(w) } }
+                let (all, volumes, sure) = (false, false, false)
+                for w in words.slice(1, words.len()) { match w { "-a" | "--all" => { all = true }, "--volumes" => { volumes = true }, "-af" | "-fa" => { all = true; sure = true }, "-f" | "--force" => { sure = true }, _ => fail unknown(w) } }
+                if !sure { ask("all stopped containers, all networks that no container uses, ${if volumes { "all volumes that no container uses, " } else { "" }}and all images ${if all { "that no container uses" } else { "without a name" }}")? }
                 freed("containers", prune_containers({ _ => false })?)?
                 for n in prune_networks({ _ => false })? { say("network $n")? }
                 if volumes { freed("volumes", prune_volumes()?)? }
@@ -277,6 +287,14 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
     0
 }
 
+/// Goes on only if the person says yes.
+fn ask(what: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    std.sys.Stdio.eprintln("This will delete $what. Go on? [y/N]")
+    let buf: Vec<u8> = Vec.filled(64, 0)
+    let n = read_some(0, mut buf.items.slice_mut(0, 64)) ?? 0
+    if n == 0 || (buf[0] != 'y' && buf[0] != 'Y') { fail Oops { msg: "nothing deleted (-f goes on without asking)" } }
+}
+
 fn freed(what: str, f: Freed) needs { std.sys.Host } fails { Oops } {
     for n in f.names { say(n)? }
     say("Freed ${human(f.bytes)} from ${f.names.len()} $what")?
@@ -297,7 +315,7 @@ fn cmd_volume(mut a: Args) needs { Kernel, std.sys.Host } fails { Oops } {
         "create" => { let name: str = if names.len() > 0 { names[0].clone() } else { random_hex(32)? }; let _ = make_volume(name, Map.new())?; say(name)? }
         "rm" => for n in names { remove_volume(n)?; say(n)? },
         "inspect" => for n in names { say(pretty(std.json.encode(volume_info(find_volume(n)?))))? },
-        "prune" => freed("volumes", prune_volumes()?)?,
+        "prune" => { if !names.contains("-f") && !names.contains("--force") { ask("all volumes that no container uses, with what is in them")? }; freed("volumes", prune_volumes()?)? }
         _ => fail Oops { msg: "try: bctl volume ls | create | inspect | rm | prune" },
     }
 }
@@ -379,10 +397,10 @@ fn cmd_run(mut a: Args, start: bool) -> i32 needs { Kernel, std.sys.Host, std.sy
             "--add-host" => r.extra_hosts.push(a.value(o)?),
             "--stop-signal" => { r.stop_signal = a.value(o)? }
             "--health-cmd" => { health.probe = .Some(["CMD-SHELL", a.value(o)?]); asked_health = true }
-            "--health-interval" => { health.interval = span_ns(a.value(o)?)?; asked_health = true }
-            "--health-timeout" => { health.timeout = span_ns(a.value(o)?)?; asked_health = true }
-            "--health-start-period" => { health.start_period = span_ns(a.value(o)?)?; asked_health = true }
-            "--health-start-interval" => { health.start_interval = span_ns(a.value(o)?)?; asked_health = true }
+            "--health-interval" => { health.interval = need_span(a.value(o)?)?; asked_health = true }
+            "--health-timeout" => { health.timeout = need_span(a.value(o)?)?; asked_health = true }
+            "--health-start-period" => { health.start_period = need_span(a.value(o)?)?; asked_health = true }
+            "--health-start-interval" => { health.start_interval = need_span(a.value(o)?)?; asked_health = true }
             "--health-retries" => { let v = a.value(o)?; health.retries = .Some(std.num.parse_i64(v) ?? fail Oops { msg: "bad number of retries: $v" }); asked_health = true }
             "--no-healthcheck" => { health.probe = .Some(["NONE"]); asked_health = true }
             "-h" | "--hostname" => { r.hostname = a.value(o)? }
@@ -422,6 +440,41 @@ fn cmd_run(mut a: Args, start: bool) -> i32 needs { Kernel, std.sys.Host, std.sy
         return 0
     }
     start_here(id)?
+}
+
+/// `--build-arg NAME` alone takes the value from here.
+fn build_arg(s: str) -> str needs { std.sys.Host } { if s.contains("=") { s.clone() } else if std.sys.Env.var(s) is .Some(v) { "$s=$v" } else { s.clone() } }
+
+fn cmd_login(mut a: Args) needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    let c = Creds {}
+    let piped = false
+    while a.option() is .Some(o) {
+        match o {
+            "-u" | "--username" => { c.username = a.value(o)? }
+            "--password-stdin" => { piped = true }
+            // Anyone on the machine can read a command line. What followed is not repeated here.
+            "-p" | "--password" => fail Oops { msg: "a password on the command line can be seen by others; leave -p out to be asked for it, or use --password-stdin" },
+            _ => fail unknown(o),
+        }
+    }
+    let r = a.rest()
+    let host = registry_host(if r.len() > 0 { r[0].clone() } else { "" })
+    if c.username.is_empty() {
+        if piped || Kernel.isatty(0) != 1 { fail Oops { msg: "login needs -u USER" } }
+        std.sys.Stdio.write_err_bytes(std.bytes.of_str("User name for $host: ")) catch { _ => () }
+        let buf: Vec<u8> = Vec.filled(1024, 0)
+        let n = read_some(0, mut buf.items.slice_mut(0, 1024))?
+        c.username = std.text.from_utf8_lossy(buf.view_of()[0..n]).trim().clone()
+    }
+    if c.username.is_empty() || c.username.contains(":") { fail Oops { msg: "bad user name" } }
+    if !piped && Kernel.isatty(0) != 1 { fail Oops { msg: "there is no terminal to ask for the password on; use --password-stdin" } }
+    let given = if piped { std.sys.Stdio.read_all_bytes(1 << 16) catch { _ => fail Oops { msg: "cannot read the password" } } } else { std.sys.Tty.prompt_no_echo("Password or access token: ", 1 << 16) catch { _ => fail Oops { msg: "cannot read the password" } } }
+    c.password = given.to_str() catch { _ => fail Oops { msg: "the password is not text" } }
+    while c.password.ends_with("\n") || c.password.ends_with("\r") { c.password = c.password[0..c.password.len() - 1].clone() }
+    if c.password.is_empty() { fail Oops { msg: "no password given" } }
+    check_login(host, c)?
+    keep_creds(host, c)?
+    say("Logged in to $host. The login is kept in ${creds_path()}, which only root can read.")?
 }
 
 fn cmd_exec(mut a: Args) -> i32 needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
