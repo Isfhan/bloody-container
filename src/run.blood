@@ -480,7 +480,12 @@ pub fn exec_in(name: str, argv: Vec<str>, user: str, cwd: str, extra_env: Vec<st
             for fd in fds { let _ = Kernel.setns(fd, 0) catch { e => fail sys_oops("join the container", e) } }
             // A PID namespace takes effect only for children.
             let inner = do_fork()?
-            if inner != 0 { shut(bad_w); Kernel.exit_now(wait_for(inner)?) }
+            if inner != 0 {
+                // Keeping the terminal's outer end here would hide it from the program when the person leaves.
+                if console is .Some(t) { shut(t.outer); shut(t.inner) }
+                shut(bad_w)
+                Kernel.exit_now(wait_for(inner)?)
+            }
             let _ = Kernel.prctl(1, 9, 0, 0, 0) catch { e => fail sys_oops("prctl", e) }
             // Only the program itself is in the terminal's session, so Ctrl-C reaches nothing of ours.
             if console is .Some(t) { t.take_over()? }
