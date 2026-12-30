@@ -1,0 +1,5 @@
+Bloody Container
+
+The system-call allowlist in src/sandbox.blood is generated from
+seccomp/default.json in moby/profiles (https://github.com/moby/profiles),
+which is licensed under the Apache License, Version 2.0.

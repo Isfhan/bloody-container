@@ -88,4 +88,7 @@ Not exercised so far: memory, CPU and process limits under cgroup v2. The GitHub
 
 Docker is a trademark of Docker, Inc. This project is not affiliated with it.
 
-The system-call allowlist in `sandbox.blood` is generated from moby/profiles (Apache-2.0).
+## Licence
+
+Apache 2.0, see `LICENSE`. The system-call allowlist in `sandbox.blood` is generated from moby/profiles, also
+Apache 2.0, see `NOTICE`. What comes next is in `ROADMAP.md`.
