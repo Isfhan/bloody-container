@@ -115,3 +115,12 @@ pub fn prune_volumes() -> Freed needs { Kernel, std.sys.Host } fails { Oops } {
     }
     out
 }
+
+/// Forgets what builds have kept to be faster the next time: which step made which layer, and the
+/// folders of `RUN --mount=type=cache`. Returns the bytes freed.
+pub fn forget_builds() -> u64 needs { Kernel, std.sys.Host } fails { Oops } {
+    let n = size_of("${root()}/buildmounts")
+    remove_tree("${root()}/buildmounts")
+    remove_tree("${root()}/buildcache")
+    n
+}

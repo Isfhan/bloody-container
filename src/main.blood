@@ -8,7 +8,7 @@ Bloody Container, a container engine written in Blood
   bctl push NAME                            send an image to a registry
   bctl login [-u USER] [--password-stdin] [REGISTRY] | logout [REGISTRY]
   bctl load FILE.tar | save -o FILE NAME    read or write a docker save archive
-  bctl build [-t NAME] [-f FILE] DIR        build an image from a Dockerfile
+  bctl build [-t NAME] [-f FILE] [--build-arg K=V] [--target STAGE] [--label K=V] [--no-cache] DIR
   bctl images | rmi NAME...                 list or remove images
   bctl tag NAME NEW | history NAME
   bctl volume ls | create | inspect | rm | prune
@@ -134,22 +134,23 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
             save_archive(a.some("image")?, to)?
         }
         "build" => {
-            let tag = ""
+            let tags: Vec<str> = []
             let file = ""
-            let args: Vec<str> = []
-            let fresh = false
+            let plan = Plan {}
             while a.option() is .Some(o) {
                 match o {
-                    "-t" | "--tag" => { tag = a.value(o)? }
+                    "-t" | "--tag" => tags.push(a.value(o)?),
                     "-f" | "--file" => { file = a.value(o)? }
-                    "--build-arg" => args.push(a.value(o)?),
-                    "--no-cache" => { fresh = true }
+                    "--build-arg" => plan.args.push(build_arg(a.value(o)?)),
+                    "--target" => { plan.target = a.value(o)? }
+                    "--label" => { let v = a.value(o)?; let cut = v.find("=") ?? v.len(); plan.labels.insert(v[0..cut].clone(), if cut < v.len() { v[cut + 1..v.len()].clone() } else { "" }) }
+                    "--no-cache" => { plan.fresh = true }
                     _ => fail unknown(o),
                 }
             }
             let dir = a.some("directory")?[0].clone()
-            let id = build(dir, if file.is_empty() { "$dir/Dockerfile" } else { file }, args, fresh)?
-            if !tag.is_empty() { set_tag(tag, id)? }
+            let id = build_by(dir, if file.is_empty() { "$dir/Dockerfile" } else { file }, plan)?
+            for t in tags { set_tag(t, id)? }
             say("sha256:$id")?
         }
         "images" => {
@@ -398,6 +399,9 @@ fn cmd_run(mut a: Args, start: bool) -> i32 needs { Kernel, std.sys.Host, std.sy
     }
     start_here(id)?
 }
+
+/// `--build-arg NAME` alone takes the value from here.
+fn build_arg(s: str) -> str needs { std.sys.Host } { if s.contains("=") { s.clone() } else if std.sys.Env.var(s) is .Some(v) { "$s=$v" } else { s.clone() } }
 
 fn cmd_login(mut a: Args) needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
     let c = Creds {}
