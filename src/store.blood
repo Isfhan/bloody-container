@@ -84,10 +84,14 @@ fn is_gzip(path: str) -> bool needs { Kernel } fails { Oops } {
     n >= 2 && b[0] == 0x1f && b[1] == 0x8b
 }
 
+/// The most one layer may unpack to, so that a small malicious file cannot grow without end.
+/// The decoder's own default is 64 MiB, which many ordinary layers exceed.
+const MAX_LAYER: u64 = 1 << 36
+
 fn gunzip(from: str, to: str) needs { Kernel } fails { Oops } {
     let src = open_read(from)?
     let dst = open_write(to)?
-    let dec = std.compress.gzip.Decoder.new()
+    let dec = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: MAX_LAYER })
     let buf: Vec<u8> = Vec.filled(1 << 17, 0)
     let out: Vec<u8> = []
     while true {

@@ -1,5 +1,5 @@
 """Writes docker-save archives that try to break out of the engine. Usage: hostile.py OUTDIR BUSYBOX"""
-import hashlib, io, json, sys, tarfile, os
+import gzip, hashlib, io, json, sys, tarfile, os
 out, busybox = sys.argv[1], open(sys.argv[2], 'rb').read()
 
 def layer(*entries, busy=True):
@@ -10,13 +10,13 @@ def layer(*entries, busy=True):
     for e in entries: add(*e[:1], **e[1])
     t.close(); return b.getvalue()
 
-def image(name, *layers, lie=False):
+def image(name, *layers, lie=False, zipped=False):
     ids = [hashlib.sha256(l).hexdigest() for l in layers]
     if lie: ids[0] = 'ab' * 32
     cfg = json.dumps({'architecture': 'amd64', 'os': 'linux', 'config': {'Cmd': ['sh', '-c', 'echo ran']}, 'rootfs': {'type': 'layers', 'diff_ids': ['sha256:' + i for i in ids]}}).encode()
     with tarfile.open(f'{out}/{name}.tar', 'w') as t:
         def add(n, d): i = tarfile.TarInfo(n); i.size = len(d); t.addfile(i, io.BytesIO(d))
-        add('c.json', cfg); [add(f'{k}.tar', l) for k, l in enumerate(layers)]
+        add('c.json', cfg); [add(f'{k}.tar', gzip.compress(l, 1) if zipped else l) for k, l in enumerate(layers)]
         add('manifest.json', json.dumps([{'Config': 'c.json', 'RepoTags': [f'{name}:latest'], 'Layers': [f'{k}.tar' for k in range(len(layers))]}]).encode())
 
 S, L = tarfile.SYMTYPE, tarfile.LNKTYPE
@@ -31,3 +31,5 @@ image('proclink', layer(('proc', {'kind': S, 'link': '/.old/tmp/victim'})))
 image('devlink', layer(('dev', {'kind': S, 'link': '../../.old/tmp/victim'})))
 image('oldlink', layer(('.old', {'kind': S, 'link': '/tmp/victim'})))
 image('liar', layer(), lie=True)
+# Not hostile, only large: more than the 64 MiB at which the gzip decoder stops by default.
+image('big', layer(('big', {'data': bytes(80 << 20)})), zipped=True)

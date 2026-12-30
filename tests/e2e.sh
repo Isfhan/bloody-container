@@ -96,9 +96,12 @@ for h in dotdot absolute vialink vialink2 hardlink etclink proclink devlink oldl
 done
 has "a lying image is refused" "$($V load "$W/h/liar.tar" 2>&1)" "but the image says"
 rmdir /tmp/victim
+$V load "$W/h/big.tar" >/dev/null 2>&1; is "a zipped layer over 64 MiB" "$(run --net none big ls -l /big | awk '{print $5}')" 83886080
 
 # The docker command, if there is one
-if command -v docker >/dev/null; then
+# In WSL, a `docker` under /mnt is Docker Desktop's Windows program, which cannot reach a socket in here.
+if [[ $(command -v docker) == /mnt/* ]]; then echo "SKIPPED the docker command: only the Windows one is here (install docker-ce-cli)"
+elif command -v docker >/dev/null; then
   $V daemon -H "$W/s" 2>/dev/null & D=$!; sleep 0.5; K="docker -H unix://$W/s"
   is "docker run" "$($K run --rm t sh -c 'echo a; exit 0')" a
   $K run --rm t sh -c 'exit 9'; is "docker run exit code" $? 9
