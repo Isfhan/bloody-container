@@ -1,6 +1,6 @@
 #!/bin/bash
-# End-to-end tests. Needs root, curl, python3 and a static busybox. Usage: tests/e2e.sh ./bloody [BUSYBOX]
-V=$(realpath "${1:?which bloody binary?}"); BB=$(realpath "${2:-/bin/busybox}"); HERE=$(dirname "$(realpath "$0")")
+# End-to-end tests. Needs root, curl, python3 and a static busybox. Usage: tests/e2e.sh ./bctl [BUSYBOX]
+V=$(realpath "${1:?which bctl binary?}"); BB=$(realpath "${2:-/bin/busybox}"); HERE=$(dirname "$(realpath "$0")")
 W=$(mktemp -d); export BLOODY_ROOT=$W/root; ok=0; bad=0
 finish() { for c in $($V ps -a | tail -n +2 | awk '{print $1}'); do $V rm -f $c >/dev/null; done; [ -n "$D" ] && kill $D 2>/dev/null; rm -rf "$W"; }
 trap finish EXIT
@@ -82,10 +82,11 @@ $V stop -t 1 web >/dev/null; has "stopped" "$($V ps -a)" "Exited (137)"
 $V start web >/dev/null; until_ok curl -sf --noproxy '*' http://127.0.0.1:18080/; is "restarted, port and all" "$(curl -s --noproxy '*' http://127.0.0.1:18080/)" page
 M=$($V exec web cat /sys/class/net/eth0/address); $V stop -t 0 web >/dev/null; $V start web >/dev/null
 is "one address keeps one hardware address" "$($V exec web cat /sys/class/net/eth0/address)" "$M"
-is "restarted at once, ten times" "$(for i in $(seq 10); do $V stop -t 0 web; $V start web; done 2>&1 | grep -c -e exists -e bloody:)" 0
+is "restarted at once, ten times" "$(for i in $(seq 10); do $V stop -t 0 web; $V start web; done 2>&1 | grep -c -e exists -e bctl:)" 0
 $V stop -t 0 web >/dev/null; is "a stopped container's cable is gone" "$(ip -o link | grep -c "ve$($V inspect web | grep -oE '"Id": "[0-9a-f]{10}' | cut -c8-)")" 0
 $V rm -f web >/dev/null; is "port rules are gone" "$(iptables-save | grep -c 18080)" 0
 C=$($V run -d t sh -c 'echo one; echo two >&2; sleep 0.3; echo three'); is "logs follow to the end" "$($V logs -f $C 2>&1)" $'one\ntwo\nthree'
+is "only the last logs" "$($V logs -n 2 $C 2>&1; $V logs --tail 0 $C 2>&1; $V logs --tail=all $C 2>&1 | wc -l)" $'two\nthree\n3'
 is "wait" "$($V wait $C)" 0
 C=$($V run -d t sleep 60); S=$(sed 's/.*"shim":\([0-9]*\).*/\1/' "$BLOODY_ROOT/containers/$C/state.json"); P=$(sed 's/.*"pid":\([0-9]*\).*/\1/' "$BLOODY_ROOT/containers/$C/state.json")
 kill -9 $S; sleep 0.3; has "a killed shim takes its container along" "$($V ps -a)" "Exited (137)"; is "nothing left behind" "$(ps -o stat= -p $P | grep -vc Z)" 0

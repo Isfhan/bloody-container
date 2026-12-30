@@ -25,7 +25,7 @@ pub fn serve(path: str) needs { Kernel, std.sys.Host, std.os.Libc, std.sys.ProcS
     // 0600: only root may connect.
     let _ = try Kernel.unlink(z(path))
     let sock = std.os.unix_listen_with_mode(path, 128, 384) catch { e => fail sys_oops("listen on $path", e) }
-    std.sys.Stdio.eprintln("bloody: serving the Docker API on $path")
+    std.sys.Stdio.eprintln("bctl: serving the Docker API on $path")
     while true {
         let c = std.os.unix_accept(sock) catch { _ => continue }
         let fd = std.os.into_raw(move c)
@@ -274,16 +274,18 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
                 let _ = try write_all(c.fd, std.bytes.of_str("{\"StatusCode\":$code}"))
             }
             "logs" => {
+                let tail = c.query.lookup("tail") ?? "all"
+                let last: Option<u64> = if tail == "all" || tail.is_empty() { .None } else { .Some(std.num.parse_u64(tail) ?? fail no(400, "tail must be a number or \"all\"")) }
                 open_reply(mut c, "application/vnd.docker.multiplexed-stream")
-                read_logs(id, flag(c, "follow"), false, { l => if flag(c, l.stream) { let _ = try write_all(c.fd, frame(l.stream, std.bytes.of_str(l.log))) } })?
+                read_logs(id, Wanted { follow: flag(c, "follow"), last, reader: c.fd }, { l => if flag(c, l.stream) { let _ = try write_all(c.fd, frame(l.stream, std.bytes.of_str(l.log))) } })?
             }
             "attach" => {
                 hijack(mut c)
-                read_logs(id, true, true, { l => if flag(c, l.stream) { let _ = try write_all(c.fd, frame(l.stream, std.bytes.of_str(l.log))) } })?
+                read_logs(id, Wanted { follow: true, last: .Some(0) }, { l => if flag(c, l.stream) { let _ = try write_all(c.fd, frame(l.stream, std.bytes.of_str(l.log))) } })?
             }
             "exec" => {
                 let e = json_body<ExecBody>(c)?
-                if e.tty ?? false { fail no(501, "Bloody Container's API cannot give a process a terminal yet; use: bloody exec -it") }
+                if e.tty ?? false { fail no(501, "Bloody Container's API cannot give a process a terminal yet; use: bctl exec -it") }
                 let x = Exec { container: id, argv: e.cmd.clone() ?? [], user: e.user.clone() ?? "", cwd: e.working_dir.clone() ?? "", env: e.env.clone() ?? [] }
                 if x.argv.len() == 0 { fail no(400, "no command") }
                 let eid = random_hex(32)?
@@ -440,7 +442,7 @@ fn positive(v: Option<i64>) -> u64 { let n = v ?? 0; if n > 0 { n.to_u64() } els
 fn api_create(c: Call) needs { Kernel, std.sys.Host } fails { Http, Oops } {
     let b = json_body<CreateBody>(c)?
     let h = b.host_config.clone() ?? HostConfig {}
-    if b.tty ?? false { fail no(501, "Bloody Container's API cannot give a process a terminal yet; use: bloody run -it") }
+    if b.tty ?? false { fail no(501, "Bloody Container's API cannot give a process a terminal yet; use: bctl run -it") }
     if h.mounts != "null" && h.mounts != "[]" { fail no(501, "Bloody Container does not have --mount yet; use -v") }
     let r = Request { image: b.image.clone(), name: c.query.lookup("name") ?? "" }
     r.argv = b.cmd.clone() ?? []

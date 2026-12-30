@@ -1,22 +1,22 @@
-/// The `bloody` command.
+/// The `bctl` command.
 namespace bloody
 
 const USAGE: str = """
 Bloody Container, a container engine written in Blood
 
-  bloody pull NAME                          get an image from a registry
-  bloody load FILE.tar | save -o FILE NAME  read or write a docker save archive
-  bloody build [-t NAME] [-f FILE] DIR      build an image from a Dockerfile
-  bloody images | rmi NAME...               list or remove images
-  bloody run [OPTIONS] IMAGE [CMD...]       create and start a container
-  bloody create [OPTIONS] IMAGE [CMD...]    create one without starting it
-  bloody start | stop | restart | rm [-f] NAME...
-  bloody kill [-s SIGNAL] NAME...
-  bloody ps [-a] | logs [-f] NAME | inspect NAME | stats
-  bloody exec [-u USER] [-w DIR] [-e K=V] NAME CMD...
-  bloody wait NAME...
-  bloody daemon [-H SOCKET]                 serve the Docker API
-  bloody dial-stdio [-H SOCKET]             join stdin and stdout to that API
+  bctl pull NAME                            get an image from a registry
+  bctl load FILE.tar | save -o FILE NAME    read or write a docker save archive
+  bctl build [-t NAME] [-f FILE] DIR        build an image from a Dockerfile
+  bctl images | rmi NAME...                 list or remove images
+  bctl run [OPTIONS] IMAGE [CMD...]         create and start a container
+  bctl create [OPTIONS] IMAGE [CMD...]      create one without starting it
+  bctl start | stop | restart | rm [-f] NAME...
+  bctl kill [-s SIGNAL] NAME...
+  bctl ps [-a] | logs [-f] [-n LINES] NAME | inspect NAME | stats
+  bctl exec [-u USER] [-w DIR] [-e K=V] NAME CMD...
+  bctl wait NAME...
+  bctl daemon [-H SOCKET]                   serve the Docker API
+  bctl dial-stdio [-H SOCKET]               join stdin and stdout to that API
 
 Options for run and create:
   -d  --rm  -i  -t  --name N  -e K=V  -v /HOST:/IN[:ro]  -p HOST:IN[/udp]  -w DIR  -u USER
@@ -28,7 +28,7 @@ Options for run and create:
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, Kernel, std.sys.ProcSys, http.DnsLookup, tls.Unaudited, http.tls.Live } {
         try { command(std.os.args())?.to_u8() } catch {
-            Oops { msg, code } => { std.sys.Stdio.eprintln("bloody: $msg"); code }
+            Oops { msg, code } => { std.sys.Stdio.eprintln("bctl: $msg"); code }
         }
     }
 }
@@ -57,7 +57,7 @@ fn Args.option(mut a: Args) -> Option<str> {
     } else if w.len() > 2 {
         // -it is -i -t, and -p80:80 is -p 80:80.
         let first = w[0..2].clone()
-        let takes_value = "evpwumlfsoHc".contains(w[1..2])
+        let takes_value = "evpwumlfsoHcn".contains(w[1..2])
         a.words[a.at] = if takes_value { w[2..w.len()].clone() } else { "-${w[2..w.len()].clone()}" }
         return .Some(first)
     }
@@ -86,7 +86,7 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
     let a = Args.new(argv)
     match argv[0] {
         "help" | "-h" | "--help" => { say(USAGE)?; return 0 }
-        "version" | "--version" => { say("bloody 0.1.0")?; return 0 }
+        "version" | "--version" => { say("bctl 0.1.0")?; return 0 }
         _ => {}
     }
     if (std.os.current_euid() ?? 1) != 0 { fail Oops { msg: "must run as root; rootless containers are not supported yet" } }
@@ -152,9 +152,15 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
             for n in a.some("container")? { let _ = remove_container(n, force)?; say(n)? }
         }
         "logs" => {
-            let follow = false
-            while a.option() is .Some(o) { match o { "-f" | "--follow" => { follow = true }, _ => fail unknown(o) } }
-            read_logs(find_container(a.some("container")?[0])?.spec.id, follow, false, { l =>
+            let want = Wanted {}
+            while a.option() is .Some(o) {
+                match o {
+                    "-f" | "--follow" => { want.follow = true }
+                    "-n" | "--tail" => { let v = a.value(o)?; if v != "all" { want.last = .Some(std.num.parse_u64(v) ?? fail Oops { msg: "$o needs a number or \"all\"" }) } }
+                    _ => fail unknown(o)
+                }
+            }
+            read_logs(find_container(a.some("container")?[0])?.spec.id, want, { l =>
                 let _ = try write_all(if l.stream == "stderr" { 2 } else { 1 }, std.bytes.of_str(l.log))
             })?
         }
@@ -181,7 +187,7 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
             while a.option() is .Some(o) { match o { "-H" | "--host" => { at = a.value(o)? }, _ => fail unknown(o) } }
             dial_stdio(if at.starts_with("unix://") { at[7..at.len()].clone() } else { at })?
         }
-        _ => fail Oops { msg: "unknown command: ${argv[0]} (try bloody help)" },
+        _ => fail Oops { msg: "unknown command: ${argv[0]} (try bctl help)" },
     }
     0
 }

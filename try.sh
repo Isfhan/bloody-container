@@ -4,7 +4,7 @@ cd "$(dirname "$0")" || exit 1
 [ "$(id -u)" = 0 ] || { echo "run it as: sudo bash try.sh"; exit 1; }
 exec > >(tee try-log.txt) 2>&1
 # Windows folders do not keep the executable bit, so work from a copy.
-B=$(mktemp -d)/bloody; cp bloody "$B"; chmod +x "$B"
+B=$(mktemp -d)/bctl; cp bctl "$B"; chmod +x "$B"
 step() { echo; echo "== $*"; }
 result() { if [ "$1" = 0 ]; then echo "   OK"; else echo "   FAILED ($1)"; fi; }
 step "This machine"; uname -srm; grep PRETTY /etc/os-release; echo "cgroup: $(stat -fc %T /sys/fs/cgroup)"

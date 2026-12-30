@@ -12,10 +12,10 @@ command to drive it.
 Needs x86-64 Linux with glibc 2.34 or newer (Ubuntu 22.04 and later), root and `iptables`.
 
 ```sh
-sudo ./bloody run --rm alpine echo hello
-sudo ./bloody run -d --name web -p 8080:80 nginx
-sudo ./bloody build -t mine .
-sudo ./bloody ps
+sudo ./bctl run --rm alpine echo hello
+sudo ./bctl run -d --name web -p 8080:80 nginx
+sudo ./bctl build -t mine .
+sudo ./bctl ps
 ```
 
 State lives in `/var/lib/bloody`; set `BLOODY_ROOT` to move it.
@@ -42,12 +42,12 @@ separate. WSL distributions share one Linux network, where Bloody Container adds
 ## Drive it with the `docker` command
 
 ```sh
-sudo ./bloody daemon &
+sudo ./bctl daemon &
 sudo docker -H unix:///run/bloody.sock ps
 ```
 
 `run`, `ps`, `logs`, `exec`, `stop`, `rm`, `images`, `pull`, `load`, `save` and `inspect` work. `docker build` and
-`docker compose` do not: use `bloody build`.
+`docker compose` do not: use `bctl build`.
 
 ## Build it
 
@@ -55,8 +55,8 @@ Needs Clang 16+ and Blood 0.0.28.
 
 ```sh
 blood test                       # unit tests
-blood build -o bloody
-sudo tests/e2e.sh ./bloody       # end-to-end tests
+blood build -o bctl
+sudo tests/e2e.sh ./bctl       # end-to-end tests
 ```
 
 ## Where things are

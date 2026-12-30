@@ -7,8 +7,8 @@ A container engine written in Blood 0.0.28, with no C. An experiment, not for pr
 ```sh
 blood check                                      # types and ownership
 blood test                                       # unit tests
-blood build -o bloody                            # needs Clang 16+
-sudo tests/e2e.sh ./bloody "$(command -v busybox)"   # end-to-end tests; needs a static busybox
+blood build -o bctl                            # needs Clang 16+
+sudo tests/e2e.sh ./bctl "$(command -v busybox)"   # end-to-end tests; needs a static busybox
 sudo bash try.sh                                 # all of it, with Docker Hub; writes try-log.txt
 ```
 

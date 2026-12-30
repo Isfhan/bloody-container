@@ -19,7 +19,7 @@ jobs:
           grep "  $a\$" SHA256SUMS.txt | sha256sum -c
           mkdir blood && tar xzf $a -C blood && echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: sudo apt-get update && sudo apt-get install -y busybox-static
-      - run: blood check && blood test && blood build -o bloody
+      - run: blood check && blood test && blood build -o bctl
       - name: Try it, Docker Hub and cgroup v2 included
         run: |
           sudo bash try.sh
