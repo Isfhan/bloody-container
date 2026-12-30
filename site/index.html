@@ -25,6 +25,7 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches && window.WebGL2Rend
     <a href="#inside">What happens inside</a>
     <a href="#commands">Commands</a>
     <a href="#app">The app</a>
+    <a href="docs/">Documentation</a>
     <a href="#build">Build it</a>
     <a href="https://github.com/Isfhan/bloody-container">Source code</a>
   </nav>
@@ -54,7 +55,7 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches && window.WebGL2Rend
     <figure class="still-pic"><img loading="lazy" src="img/still-0.webp" width="1000" height="800" alt="A steel shipping container with a red drop on its side"></figure>
     <div class="words">
       <p class="lead">An open source container engine and desktop app, written in <a href="https://github.com/anomalyco/blood">Blood</a>. If you know Docker’s commands, type <code>bctl</code> and carry on.</p>
-      <p class="go"><a class="button" href="#build">Build it from source</a></p>
+      <p class="go"><a class="button" href="docs/">Read the documentation</a></p>
       <p class="small">Early work, and not for production. There is no release to download yet.</p>
     </div>
   </section>
@@ -128,7 +129,7 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches && window.WebGL2Rend
       <li><code><i>bctl </i>compose up -d</code><span>Start everything in a Compose file</span></li>
     </ul>
   </div>
-  <p class="after">Put <code>sudo</code> in front: the engine needs root. Not everything Docker has is here. An option we lack is an error, never quietly ignored. <a href="https://github.com/Isfhan/bloody-container/blob/main/docs/docker-commands.md">Every Docker command, one by one</a>.</p>
+  <p class="after">Put <code>sudo</code> in front: the engine needs root. Not everything Docker has is here. An option we lack is an error, never quietly ignored. <a href="docs/commands.html">Every Docker command, one by one</a>.</p>
 </section>
 
 <section class="app" id="app">
@@ -168,8 +169,8 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches && window.WebGL2Rend
 <section class="build" id="build">
   <div>
     <h2>Build it</h2>
-    <p>You need Linux with glibc 2.34 or newer, Clang 16 or newer, <code>iptables</code>, root, and Blood 0.0.28. <a href="https://github.com/Isfhan/bloody-container#install">The README</a> has every step, for Windows as well.</p>
-    <p>Then tell us what broke. That is the most useful thing you can do, and <a href="https://github.com/Isfhan/bloody-container/blob/main/CONTRIBUTING.md">contributing</a> says how.</p>
+    <p>You need Linux with glibc 2.34 or newer, Clang 16 or newer, <code>iptables</code>, root, and Blood 0.0.28. <a href="docs/#install">The README</a> has every step, for Windows as well.</p>
+    <p>Then tell us what broke. That is the most useful thing you can do, and <a href="docs/contributing.html">contributing</a> says how.</p>
   </div>
   <div class="code">
     <button type="button" data-copy="steps" hidden>Copy</button>

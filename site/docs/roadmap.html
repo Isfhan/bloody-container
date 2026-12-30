@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roadmap, Bloody Container</title>
+<link rel="icon" href="../img/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../docs.css">
+</head>
+<body class="docs">
+<a class="skip" href="#main">Skip to the text</a>
+<header>
+  <a class="home" href="../"><img src="../img/logo.svg" width="44" height="44" alt="">Bloody Container</a>
+  <nav aria-label="Site"><a href="https://github.com/Isfhan/bloody-container">Source code</a></nav>
+</header>
+<div class="cols">
+  <details class="toc" open><summary>Documentation</summary>
+    <nav aria-label="Documentation"><ul>
+      <li><a href="./">Get started</a></li>
+      <li><a href="commands.html">Commands</a></li>
+      <li><a href="desktop.html">The desktop app</a></li>
+      <li><a href="how-it-works.html">How it works</a></li>
+      <li><a href="what-works.html">What works, and what is missing</a></li>
+      <li><a href="roadmap.html" aria-current="page">Roadmap</a><ul><li><a href="#now">Now</a></li><li><a href="#next">Next</a></li><li><a href="#later">Later</a></li><li><a href="#no-plans">No plans</a></li></ul></li>
+      <li><a href="changelog.html">Changelog</a></li>
+      <li><a href="contributing.html">Help out</a></li>
+      <li><a href="security.html">Security</a></li>
+    </ul></nav>
+  </details>
+  <main id="main">
+<h1 id="roadmap">Roadmap</h1>
+<p>Plans, not promises. The <a href="what-works.html#what-works">README</a> says what works today.</p>
+<h2 id="now">Now</h2>
+<ol>
+<li>The desktop app on Linux and macOS, and <code>bctl</code> in a normal Windows or macOS terminal</li>
+<li>Ready-made downloads, built by GitHub Actions</li>
+</ol>
+<h2 id="next">Next</h2>
+<ol>
+<li>A fair comparison with Docker: start time, memory, disk use and building, published with the script that did it</li>
+<li>Setting up WSL from the app, a tray icon, and installers</li>
+<li>A look inside an image's layers, and importing an archive in the app</li>
+<li>A DNS server for container names</li>
+</ol>
+<h2 id="later">Later</h2>
+<ul>
+<li>Rootless mode and user namespaces</li>
+<li>Automatic updates</li>
+</ul>
+<h2 id="no-plans">No plans</h2>
+<p>Kubernetes, Swarm, extensions, accounts and telemetry.</p>
+
+<p class="edit"><a href="https://github.com/Isfhan/bloody-container/blob/main/ROADMAP.md">See this text on GitHub</a></p>
+  </main>
+</div>
+<script>if (innerWidth < 900) document.querySelector('.toc').open = false</script>
+</body>
+</html>

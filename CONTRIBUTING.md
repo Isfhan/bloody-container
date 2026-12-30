@@ -37,6 +37,8 @@ already planned.
 The end-to-end tests need root and a static busybox, use fixed ports and share one bridge, so run one copy at a time.
 They work in a folder of their own and do not touch your images.
 
+The documentation on the web page is made from the Markdown files. After changing one, run `node tools/site-docs.mjs`.
+
 ## House rules
 
 - **It is all Blood.** No C, no scripts at run time, no web view in the app.

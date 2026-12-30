@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Commands, Bloody Container</title>
+<link rel="icon" href="../img/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../docs.css">
+</head>
+<body class="docs">
+<a class="skip" href="#main">Skip to the text</a>
+<header>
+  <a class="home" href="../"><img src="../img/logo.svg" width="44" height="44" alt="">Bloody Container</a>
+  <nav aria-label="Site"><a href="https://github.com/Isfhan/bloody-container">Source code</a></nav>
+</header>
+<div class="cols">
+  <details class="toc" open><summary>Documentation</summary>
+    <nav aria-label="Documentation"><ul>
+      <li><a href="./">Get started</a></li>
+      <li><a href="commands.html" aria-current="page">Commands</a><ul><li><a href="#containers">Containers</a></li><li><a href="#images">Images</a></li><li><a href="#volumes-and-the-system">Volumes and the system</a></li><li><a href="#networks-and-registries">Networks and registries</a></li><li><a href="#compose-files">Compose files</a></li><li><a href="#no-plans-yet">No plans yet</a></li><li><a href="#options-for-run">Options for run</a></li><li><a href="#dockerfiles">Dockerfiles</a></li><li><a href="#the-docker-command-itself">The docker command itself</a></li></ul></li>
+      <li><a href="desktop.html">The desktop app</a></li>
+      <li><a href="how-it-works.html">How it works</a></li>
+      <li><a href="what-works.html">What works, and what is missing</a></li>
+      <li><a href="roadmap.html">Roadmap</a></li>
+      <li><a href="changelog.html">Changelog</a></li>
+      <li><a href="contributing.html">Help out</a></li>
+      <li><a href="security.html">Security</a></li>
+    </ul></nav>
+  </details>
+  <main id="main">
+<h1 id="dockers-commands-one-by-one">Docker's commands, one by one</h1>
+<p>What happens if you type <code>bctl</code> where you would type <code>docker</code>. <strong>Works</strong> means the everyday use is there, not every option Docker has:
+an option we lack is an error, never ignored. All of them need root.</p>
+<h2 id="containers">Containers</h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Docker</th>
+<th>Here</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>
+<code>run</code>, <code>create</code>
+</td>
+<td>works</td>
+<td><a href="#options-for-run">Options</a></td>
+</tr>
+<tr>
+<td><code>start</code></td>
+<td>works</td>
+<td>without <code>-a</code> and <code>-i</code>: use <code>bctl attach</code>
+</td>
+</tr>
+<tr>
+<td>
+<code>stop</code>, <code>restart</code>
+</td>
+<td>works</td>
+<td><code>-t SECONDS</code></td>
+</tr>
+<tr>
+<td><code>kill</code></td>
+<td>works</td>
+<td><code>-s SIGNAL</code></td>
+</tr>
+<tr>
+<td><code>rm</code></td>
+<td>works</td>
+<td><code>-f</code></td>
+</tr>
+<tr>
+<td>
+<code>ps</code>, <code>container ls</code>
+</td>
+<td>works</td>
+<td>
+<code>-a</code>, <code>-q</code>; no <code>--filter</code> or <code>--format</code>
+</td>
+</tr>
+<tr>
+<td><code>logs</code></td>
+<td>works</td>
+<td>
+<code>-f</code>, <code>-n</code> or <code>--tail</code>; no <code>--since</code> or <code>-t</code>
+</td>
+</tr>
+<tr>
+<td><code>exec</code></td>
+<td>works</td>
+<td>
+<code>-i</code>, <code>-t</code>, <code>-u</code>, <code>-w</code>, <code>-e</code>; no <code>-d</code>, though the API has it</td>
+</tr>
+<tr>
+<td><code>attach</code></td>
+<td>works</td>
+<td>for containers with <code>-t</code> or <code>-i</code>; no Ctrl-P Ctrl-Q to leave</td>
+</tr>
+<tr>
+<td><code>cp</code></td>
+<td>works</td>
+<td>no <code>-</code> for a tar on stdin or stdout; for a path in a volume the container must be running</td>
+</tr>
+<tr>
+<td><code>inspect</code></td>
+<td>works</td>
+<td>containers and images; no <code>--format</code>
+</td>
+</tr>
+<tr>
+<td>
+<code>pause</code>, <code>unpause</code>, <code>rename</code>, <code>wait</code>, <code>top</code>, <code>port</code>, <code>diff</code>
+</td>
+<td>works</td>
+<td>
+<code>top</code> takes no <code>ps</code> options</td>
+</tr>
+<tr>
+<td><code>commit</code></td>
+<td>works</td>
+<td>
+<code>-m</code>; not <code>-c</code>
+</td>
+</tr>
+<tr>
+<td><code>stats</code></td>
+<td>differs</td>
+<td>prints memory once; live numbers are in the app and the API</td>
+</tr>
+<tr>
+<td><code>container prune</code></td>
+<td>works</td>
+<td>asks first; <code>-f</code>
+</td>
+</tr>
+<tr>
+<td><code>update</code></td>
+<td>missing</td>
+<td></td>
+</tr>
+<tr>
+<td><code>export</code></td>
+<td>missing</td>
+<td></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="images">Images</h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Docker</th>
+<th>Here</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pull</code></td>
+<td>works</td>
+<td>Linux images, for the CPU it runs on (amd64 or arm64)</td>
+</tr>
+<tr>
+<td>
+<code>images</code>, <code>image ls</code>
+</td>
+<td>works</td>
+<td>
+<code>-q</code>; no <code>--filter</code> or <code>--format</code>
+</td>
+</tr>
+<tr>
+<td>
+<code>rmi</code>, <code>image rm</code>
+</td>
+<td>works</td>
+<td>not <code>-f</code>; an image a container uses is not deleted</td>
+</tr>
+<tr>
+<td>
+<code>tag</code>, <code>history</code>
+</td>
+<td>works</td>
+<td></td>
+</tr>
+<tr>
+<td><code>save</code></td>
+<td>works</td>
+<td>needs <code>-o FILE</code>
+</td>
+</tr>
+<tr>
+<td><code>load</code></td>
+<td>works</td>
+<td>
+<code>bctl load FILE</code> or <code>-i FILE</code>; not from stdin</td>
+</tr>
+<tr>
+<td><code>build</code></td>
+<td>works</td>
+<td>
+<code>-t</code>, <code>-f</code>, <code>--build-arg</code>, <code>--target</code>, <code>--label</code>, <code>--no-cache</code>; from a folder, not a URL or stdin. <a href="#dockerfiles">Dockerfiles</a>
+</td>
+</tr>
+<tr>
+<td><code>image prune</code></td>
+<td>works</td>
+<td>
+<code>-a</code>; asks first; <code>-f</code>
+</td>
+</tr>
+<tr>
+<td>
+<code>import</code>, <code>search</code>
+</td>
+<td>missing</td>
+<td></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="volumes-and-the-system">Volumes and the system</h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Docker</th>
+<th>Here</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>
+<code>volume ls</code>, <code>create</code>, <code>inspect</code>, <code>rm</code>
+</td>
+<td>works</td>
+<td>local volumes only; <code>create</code> takes only a name</td>
+</tr>
+<tr>
+<td><code>volume prune</code></td>
+<td>differs</td>
+<td>removes named volumes that no container uses; asks first; <code>-f</code>
+</td>
+</tr>
+<tr>
+<td><code>system df</code></td>
+<td>works</td>
+<td></td>
+</tr>
+<tr>
+<td><code>system prune</code></td>
+<td>differs</td>
+<td>
+<code>-a</code>, <code>--volumes</code>, <code>-f</code>; there is no build cache clean-up</td>
+</tr>
+<tr>
+<td><code>events</code></td>
+<td>works</td>
+<td>no <code>--since</code> or <code>--filter</code>; the API has both</td>
+</tr>
+<tr>
+<td>
+<code>info</code>, <code>system info</code>
+</td>
+<td>works</td>
+<td>as JSON</td>
+</tr>
+<tr>
+<td><code>version</code></td>
+<td>works</td>
+<td>prints one line</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="networks-and-registries">Networks and registries</h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Docker</th>
+<th>Here</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>
+<code>network ls</code>, <code>create</code>, <code>inspect</code>, <code>rm</code>, <code>connect</code>, <code>disconnect</code>
+</td>
+<td>works</td>
+<td>bridge networks only</td>
+</tr>
+<tr>
+<td><code>network prune</code></td>
+<td>works</td>
+<td>asks first; <code>-f</code>
+</td>
+</tr>
+<tr>
+<td>
+<code>login</code>, <code>logout</code>
+</td>
+<td>works</td>
+<td>
+<code>-u</code>, <code>--password-stdin</code>; <code>-p</code> is refused, because other users of the machine could read it</td>
+</tr>
+<tr>
+<td><code>push</code></td>
+<td>works</td>
+<td>tried against a test registry, not yet against one on the internet</td>
+</tr>
+</tbody>
+</table></div>
+<p>Containers on a network of your own find each other by name through <code>/etc/hosts</code>. There is no DNS server, so a program that asks
+one directly does not find them.</p>
+<h2 id="compose-files">Compose files</h2>
+<p><code>bctl compose</code> has <code>up</code>, <code>down</code>, <code>ps</code>, <code>logs</code>, <code>start</code>, <code>stop</code>, <code>restart</code>, <code>exec</code>, <code>pull</code>, <code>build</code> and <code>config</code>. There is no <code>run</code>, <code>cp</code> or <code>top</code>.</p>
+<p>A key it does not support stops it with that key's name: <code>tmpfs</code>, <code>init: true</code>, <code>ulimits</code>, <code>sysctls</code>, <code>secrets</code>, <code>configs</code>, <code>extends</code>,
+<code>include</code>, <code>links</code>, <code>driver_opts</code>, more than one replica, and ports without a number for this machine. <code>logging</code> options give a
+warning. <code>expose</code>, <code>develop</code>, <code>annotations</code> and resource <code>reservations</code> are read and have no effect.</p>
+<h2 id="no-plans-yet">No plans yet</h2>
+<p><code>swarm</code>, <code>service</code>, <code>stack</code>, <code>node</code>, <code>secret</code>, <code>config</code>, <code>context</code>, <code>plugin</code>, <code>buildx</code>, <code>manifest</code>, <code>trust</code>, <code>scout</code>.</p>
+<h2 id="options-for-run">Options for run</h2>
+<p>These work as in Docker:</p>
+<p><code>-d</code> <code>--rm</code> <code>-i</code> <code>-t</code> <code>--name</code> <code>-e</code> <code>-v</code> <code>--mount</code> <code>-p</code> <code>-w</code> <code>-u</code> <code>-m</code> <code>--cpus</code> <code>--pids-limit</code> <code>--network</code> <code>--hostname</code>
+<code>--network-alias</code> <code>--ip</code> <code>--add-host</code> <code>--stop-signal</code> <code>--health-cmd</code> <code>--no-healthcheck</code>
+<code>--entrypoint</code> <code>--read-only</code> <code>--privileged</code> <code>--cap-add</code> <code>--cap-drop</code> <code>--security-opt no-new-privileges</code> <code>-l</code> <code>--restart</code></p>
+<p>With small differences:</p>
+<ul>
+<li>
+<code>-p</code> wants both ports, as in <code>8080:80</code>; there are no ranges and no <code>-P</code>.</li>
+<li>
+<code>-v</code> wants a full path or a volume's name in front; not <code>./here</code>, and no volume without a name.</li>
+<li>
+<code>--mount</code> takes <code>type=bind</code> and <code>type=volume</code>, not <code>tmpfs</code>.</li>
+<li>
+<code>--restart</code> is for containers in the background. After a reboot they come back when <code>bctl daemon</code> starts.</li>
+<li>An image's <code>VOLUME</code> lines do not make volumes.</li>
+</ul>
+<p>Any other option is an error. Often missed: <code>--env-file</code>, <code>--init</code>, <code>--device</code>, <code>--tmpfs</code>, <code>--ulimit</code>, <code>--pull</code>, <code>--platform</code>.</p>
+<h2 id="dockerfiles">Dockerfiles</h2>
+<p><code>FROM</code> (with stages and <code>AS</code>), <code>ARG</code>, <code>RUN</code>, <code>COPY</code>, <code>ADD</code>, <code>ENV</code>, <code>LABEL</code>, <code>WORKDIR</code>, <code>USER</code>, <code>CMD</code>, <code>ENTRYPOINT</code>, <code>SHELL</code>, <code>STOPSIGNAL</code>,
+<code>EXPOSE</code>, <code>HEALTHCHECK</code> and <code>VOLUME</code> work, and so do heredocs and <code>.dockerignore</code>.
+<code>TARGETARCH</code>, <code>TARGETOS</code>, <code>TARGETPLATFORM</code> and their <code>BUILD</code> twins are filled in.</p>
+<ul>
+<li>
+<code>COPY</code> takes <code>--from</code>, <code>--chown</code>, <code>--chmod</code> and <code>--link</code>.</li>
+<li>
+<code>ADD</code> also unpacks local archives; it does not fetch URLs.</li>
+<li>
+<code>RUN --mount</code> takes <code>type=cache</code> and <code>type=bind</code>, not secrets or SSH keys.</li>
+<li>
+<code>VOLUME</code> is written down in the image; running it does not make a volume.</li>
+<li>Not supported: <code>ONBUILD</code>.</li>
+</ul>
+<h2 id="the-docker-command-itself">The docker command itself</h2>
+<p><code>sudo bctl daemon</code> lets the real <code>docker</code> command use this engine: <code>sudo docker -H unix:///run/bloody.sock ps</code>. The test suite covers <code>run</code>, <code>exec</code>, <code>ps</code>,
+<code>rm</code>, <code>stats</code> and <code>events</code> that way, on machines that have a Linux <code>docker</code> command. The API also answers what <code>images</code>, <code>pull</code>, <code>load</code>, <code>save</code>,
+<code>inspect</code>, <code>logs</code>, <code>stop</code>, <code>cp</code>, <code>commit</code>, <code>top</code>, <code>diff</code>, <code>volume</code> and <code>system df</code> ask for.</p>
+<p><code>docker build</code> that way has not been tried: use <code>bctl build</code>.</p>
+
+<p class="edit"><a href="https://github.com/Isfhan/bloody-container/blob/main/docs/docker-commands.md">See this text on GitHub</a></p>
+  </main>
+</div>
+<script>if (innerWidth < 900) document.querySelector('.toc').open = false</script>
+</body>
+</html>

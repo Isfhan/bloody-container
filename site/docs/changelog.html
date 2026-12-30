@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Changelog, Bloody Container</title>
+<link rel="icon" href="../img/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../docs.css">
+</head>
+<body class="docs">
+<a class="skip" href="#main">Skip to the text</a>
+<header>
+  <a class="home" href="../"><img src="../img/logo.svg" width="44" height="44" alt="">Bloody Container</a>
+  <nav aria-label="Site"><a href="https://github.com/Isfhan/bloody-container">Source code</a></nav>
+</header>
+<div class="cols">
+  <details class="toc" open><summary>Documentation</summary>
+    <nav aria-label="Documentation"><ul>
+      <li><a href="./">Get started</a></li>
+      <li><a href="commands.html">Commands</a></li>
+      <li><a href="desktop.html">The desktop app</a></li>
+      <li><a href="how-it-works.html">How it works</a></li>
+      <li><a href="what-works.html">What works, and what is missing</a></li>
+      <li><a href="roadmap.html">Roadmap</a></li>
+      <li><a href="changelog.html" aria-current="page">Changelog</a><ul><li><a href="#unreleased">Unreleased</a></li></ul></li>
+      <li><a href="contributing.html">Help out</a></li>
+      <li><a href="security.html">Security</a></li>
+    </ul></nav>
+  </details>
+  <main id="main">
+<h1 id="changelog">Changelog</h1>
+<p>What changed for people who use Bloody Container. Nothing has been released yet, so all of it is under one heading.</p>
+<h2 id="unreleased">Unreleased</h2>
+<h3 id="engine">Engine</h3>
+<ul>
+<li>Runs, builds, pulls, loads and saves images; publishes ports; limits memory, CPU and processes</li>
+<li>Terminals and stdin over the API, and <code>bctl attach</code>
+</li>
+<li>Named volumes with <code>bctl volume</code>; a new one starts with what the image has in its place</li>
+<li>
+<code>--restart</code> policies and <code>--mount</code>
+</li>
+<li>
+<code>bctl pause</code>, <code>unpause</code>, <code>rename</code>, <code>top</code>, <code>port</code>, <code>diff</code>, <code>cp</code>, <code>commit</code>, <code>tag</code>, <code>history</code>, <code>info</code> and <code>events</code>
+</li>
+<li>
+<code>bctl system df</code>, and <code>prune</code> for containers, images, volumes or all of it</li>
+<li>Pulls fetch several layers side by side and report progress over the API</li>
+<li><code>bctl logs --tail</code></li>
+<li>Networks with names of your own, and containers finding each other by name</li>
+<li><code>bctl compose</code></li>
+<li>Runs on arm64 Linux as well as x86-64</li>
+<li>The system-call filter allows only the socket families in Docker's profile; it blocked too few</li>
+<li>Health checks, from a Dockerfile, <code>bctl run</code> or a compose file</li>
+<li>
+<code>bctl login</code>, <code>logout</code> and <code>push</code>
+</li>
+<li>
+<code>.dockerignore</code>, heredocs, <code>RUN --mount</code>, <code>HEALTHCHECK</code>, <code>--target</code> and <code>--label</code> in builds</li>
+<li>Layers compressed with zstd</li>
+<li>Closing a terminal ends the program in it</li>
+<li>The command is now called <code>bctl</code>; it was <code>bloody</code>
+</li>
+</ul>
+<h3 id="desktop-app">Desktop app</h3>
+<ul>
+<li>First version, for Windows: containers, one container with its logs, numbers and details, images, and a form to run them</li>
+<li>A terminal in each container, download progress with a way to cancel, volumes, cleaning up, and settings</li>
+</ul>
+<h3 id="project">Project</h3>
+<ul>
+<li>The licence is now the GNU AGPL, version 3; it was Apache 2.0</li>
+</ul>
+
+<p class="edit"><a href="https://github.com/Isfhan/bloody-container/blob/main/CHANGELOG.md">See this text on GitHub</a></p>
+  </main>
+</div>
+<script>if (innerWidth < 900) document.querySelector('.toc').open = false</script>
+</body>
+</html>

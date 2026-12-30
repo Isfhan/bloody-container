@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What works, and what is missing, Bloody Container</title>
+<link rel="icon" href="../img/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../docs.css">
+</head>
+<body class="docs">
+<a class="skip" href="#main">Skip to the text</a>
+<header>
+  <a class="home" href="../"><img src="../img/logo.svg" width="44" height="44" alt="">Bloody Container</a>
+  <nav aria-label="Site"><a href="https://github.com/Isfhan/bloody-container">Source code</a></nav>
+</header>
+<div class="cols">
+  <details class="toc" open><summary>Documentation</summary>
+    <nav aria-label="Documentation"><ul>
+      <li><a href="./">Get started</a></li>
+      <li><a href="commands.html">Commands</a></li>
+      <li><a href="desktop.html">The desktop app</a></li>
+      <li><a href="how-it-works.html">How it works</a></li>
+      <li><a href="what-works.html" aria-current="page">What works, and what is missing</a><ul><li><a href="#what-works">What works</a></li><li><a href="#size-and-memory">Size and memory</a></li></ul></li>
+      <li><a href="roadmap.html">Roadmap</a></li>
+      <li><a href="changelog.html">Changelog</a></li>
+      <li><a href="contributing.html">Help out</a></li>
+      <li><a href="security.html">Security</a></li>
+    </ul></nav>
+  </details>
+  <main id="main">
+<h1 id="what-works-and-what-is-missing">What works, and what is missing</h1>
+<h2 id="what-works">What works</h2>
+<ul>
+<li>
+<strong>Containers:</strong> run, stop, restart, pause, rename, inspect; logs, live numbers, <code>exec</code>, terminals, copying files; restart policies
+and health checks</li>
+<li>
+<strong>Images:</strong> pull and push, registry logins, every download checked against its digest, <code>docker save</code> archives both ways</li>
+<li>
+<strong>Builds:</strong> Dockerfiles with stages, a cache, heredocs, <code>RUN --mount</code> and <code>.dockerignore</code>
+</li>
+<li>
+<strong>Networks:</strong> published ports, networks of your own, containers finding each other by name</li>
+<li>
+<strong>Compose:</strong> <code>up</code>, <code>down</code>, <code>ps</code>, <code>logs</code>, <code>exec</code>, <code>build</code> and more, for <a href="commands.html#compose-files">most compose files</a>
+</li>
+<li>
+<strong>Storage and limits:</strong> named volumes, bind mounts, limits on memory, CPU and processes</li>
+<li>
+<strong>Confinement:</strong> Docker's default capabilities and system-call list, hidden kernel files and <code>nodev</code> mounts</li>
+<li>
+<strong>The desktop app on Windows:</strong> containers, terminals, logs, numbers, images, volumes and cleaning up</li>
+</ul>
+<h3 id="missing">Missing</h3>
+<ul>
+<li>
+<strong>Safety:</strong> rootless mode, user namespaces, AppArmor and SELinux</li>
+<li>
+<strong>Machines:</strong> the desktop app on Linux and macOS</li>
+<li>
+<strong>Images:</strong> registry proxies; file capabilities and other extended attributes in layers; device nodes in layers are left out</li>
+<li>
+<strong>Running:</strong> IPv6, a DNS server for container names (they are in <code>/etc/hosts</code>), Swarm</li>
+<li>
+<strong>App:</strong> a tray icon, installers</li>
+</ul>
+<p>Not tried so far: logging in or pushing to a registry on the internet (only to a test one), and the real <code>docker compose</code> command against
+this engine.</p>
+<p>What comes next is in <a href="roadmap.html">the roadmap</a>, and what changed in <a href="changelog.html">the changelog</a>.</p>
+<h2 id="size-and-memory">Size and memory</h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>What</th>
+<th>Measured</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The engine and <code>bctl</code>, one file</td>
+<td>4.5 MB</td>
+</tr>
+<tr>
+<td>The desktop app, one file</td>
+<td>4.1 MB</td>
+</tr>
+<tr>
+<td>The engine's daemon, idle</td>
+<td>2.8 MB of memory</td>
+</tr>
+<tr>
+<td>What each running container adds, besides your program</td>
+<td>about 0.65 MB</td>
+</tr>
+<tr>
+<td>
+<code>bctl run --rm --net none alpine true</code>, start to finish</td>
+<td>6.3 ms</td>
+</tr>
+<tr>
+<td>The same with a network of its own</td>
+<td>189 ms</td>
+</tr>
+</tbody>
+</table></div>
+<p>Times are the middle one of 21 runs, with the image already there. All of it was measured on 30 December 2026 on one laptop
+(Core i7-1165G7, WSL 2, kernel 5.15), and will differ on yours. On Windows, WSL needs memory of its own on top.</p>
+<p><strong>We have not compared it with Docker yet</strong>, so we do not say it is faster. That needs both doing the same work on the same
+machine, and it is on <a href="roadmap.html">the roadmap</a>.</p>
+
+<p class="edit"><a href="https://github.com/Isfhan/bloody-container/blob/main/README.md">See this text on GitHub</a></p>
+  </main>
+</div>
+<script>if (innerWidth < 900) document.querySelector('.toc').open = false</script>
+</body>
+</html>
