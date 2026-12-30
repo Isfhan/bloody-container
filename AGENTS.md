@@ -9,6 +9,7 @@ blood check                                      # types and ownership
 blood test                                       # unit tests
 blood build -o bctl                            # needs Clang 16+
 sudo tests/e2e.sh ./bctl "$(command -v busybox)"   # end-to-end tests; needs a static busybox
+sudo tests/features.sh ./bctl                   # volumes, copying, clean-up, restarts, terminals
 sudo bash try.sh                                 # all of it, with Docker Hub; writes try-log.txt
 ```
 

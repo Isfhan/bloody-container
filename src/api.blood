@@ -443,9 +443,36 @@ struct Exec {
     terminal: i64 = -1
 }
 
+/// The request's own body, leaving in `rest` only what the client sent after it: what it types.
+fn own_body(mut c: Call) -> str needs { Kernel } fails { Http } {
+    let size = std.num.parse_u64(c.headers.lookup("content-length") ?? "0") ?? 0
+    if size > BODY_KEPT { fail no(400, "the request is too large") }
+    let buf: Vec<u8> = Vec.filled(8192, 0)
+    while c.rest.len() < size {
+        let n = read_some(c.fd, mut buf.items.slice_mut(0, 8192)) ?? 0
+        if n == 0 { fail no(400, "the request was cut short") }
+        for i in 0..n { c.rest.push(buf[i]) }
+    }
+    let body = std.text.from_utf8_lossy(c.rest.view_of()[0..size])
+    c.rest = c.rest.slice(size, c.rest.len())
+    body
+}
+
+@derive(std.Json) @std.Json(rename_all: "PascalCase") struct StartBody { detach: bool = false }
+
 fn api_exec(mut c: Call, eid: str, move x: Exec) needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Http, Oops } {
     if !find_container(x.container)?.state.is_up() { fail no(409, "container ${x.container} is not running") }
     let note = "${root()}/exec/$eid"
+    let body = own_body(mut c)?
+    let how: StartBody = if body.trim().is_empty() { StartBody {} } else { from_json<StartBody>(body, "request") catch { e => fail no(400, e.msg) } }
+    if how.detach {
+        // Nobody listens from here on; this process stays to note how it ends.
+        reply(c, 200, "")
+        shut(c.fd)
+        c.fd = -1
+        x.tty = false
+        x.stdin = false
+    }
     x.running = true
     if x.tty {
         let t = Console.open()?
@@ -472,7 +499,7 @@ fn api_exec(mut c: Call, eid: str, move x: Exec) needs { Kernel, std.sys.Host, s
         Kernel.exit_now(code)
     }
     for fd in [in_r, out_w, err_w] { shut(fd) }
-    hijack(mut c)
+    if !how.detach { hijack(mut c) }
     let typed = Feed.new(if x.stdin { c.fd } else { -1 }, in_w, if x.stdin { c.rest.clone() } else { [] })
     if !x.stdin { shut(in_w); typed.into = -1 }
     let fds: Vec<i32> = [out_r, err_r]
@@ -499,6 +526,7 @@ fn api_exec(mut c: Call, eid: str, move x: Exec) needs { Kernel, std.sys.Host, s
 fn api_attach(mut c: Call, k: Container) needs { Kernel, std.sys.Host } fails { Http, Oops } {
     let id = k.spec.id.clone()
     let types = k.spec.interactive && flag(c, "stdin")
+    let _ = own_body(mut c)?
     hijack(mut c)
     if k.spec.tty { attach(id, Seat { input: c.fd, output: c.fd, early: c.rest.clone() }, true)?; return }
     // Without a terminal the output comes from the log, where the two streams are told apart, and

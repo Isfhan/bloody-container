@@ -102,7 +102,10 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
             "ls" | "list" => if argv[0] == "image" { "images" } else { "ps" },
             "rm" | "remove" => if argv[0] == "image" { "rmi" } else { "rm" },
             "prune" => {
-                let all = argv.contains("-a") || argv.contains("--all")
+                let all = false
+                let sure = false
+                for w in argv.slice(2, argv.len()) { match w { "-a" | "--all" => { all = true }, "-f" | "--force" => { sure = true }, "-af" | "-fa" => { all = true; sure = true }, _ => fail unknown(w) } }
+                if !sure { ask(if argv[0] == "container" { "all stopped containers" } else if all { "all images that no container uses" } else { "all images without a name" })? }
                 if argv[0] == "image" { freed("images", prune_images(all)?)? } else { freed("containers", prune_containers({ _ => false })?)? }
                 return 0
             }
@@ -194,8 +197,9 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
             let words = a.rest()
             if words.len() == 0 || !(words[0] == "df" || words[0] == "prune" || words[0] == "info") { fail Oops { msg: "try: bctl system df, or bctl system prune [-a] [--volumes]" } }
             if words[0] == "info" { say(pretty(std.json.encode(engine_info()?)))? } else if words[0] == "df" { cmd_df()? } else {
-                let (all, volumes) = (false, false)
-                for w in words.slice(1, words.len()) { match w { "-a" | "--all" => { all = true }, "--volumes" => { volumes = true }, "-af" | "-fa" => { all = true }, "-f" | "--force" => {}, _ => fail unknown(w) } }
+                let (all, volumes, sure) = (false, false, false)
+                for w in words.slice(1, words.len()) { match w { "-a" | "--all" => { all = true }, "--volumes" => { volumes = true }, "-af" | "-fa" => { all = true; sure = true }, "-f" | "--force" => { sure = true }, _ => fail unknown(w) } }
+                if !sure { ask("all stopped containers, ${if volumes { "all volumes that no container uses, " } else { "" }}and all images ${if all { "that no container uses" } else { "without a name" }}")? }
                 freed("containers", prune_containers({ _ => false })?)?
                 if volumes { freed("volumes", prune_volumes()?)? }
                 freed("images", prune_images(all)?)?
@@ -269,6 +273,14 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
     0
 }
 
+/// Goes on only if the person says yes.
+fn ask(what: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    std.sys.Stdio.eprintln("This will delete $what. Go on? [y/N]")
+    let buf: Vec<u8> = Vec.filled(64, 0)
+    let n = read_some(0, mut buf.items.slice_mut(0, 64)) ?? 0
+    if n == 0 || (buf[0] != 'y' && buf[0] != 'Y') { fail Oops { msg: "nothing deleted (-f goes on without asking)" } }
+}
+
 fn freed(what: str, f: Freed) needs { std.sys.Host } fails { Oops } {
     for n in f.names { say(n)? }
     say("Freed ${human(f.bytes)} from ${f.names.len()} $what")?
@@ -289,7 +301,7 @@ fn cmd_volume(mut a: Args) needs { Kernel, std.sys.Host } fails { Oops } {
         "create" => { let name: str = if names.len() > 0 { names[0].clone() } else { random_hex(32)? }; let _ = make_volume(name, Map.new())?; say(name)? }
         "rm" => for n in names { remove_volume(n)?; say(n)? },
         "inspect" => for n in names { say(pretty(std.json.encode(volume_info(find_volume(n)?))))? },
-        "prune" => freed("volumes", prune_volumes()?)?,
+        "prune" => { if !names.contains("-f") && !names.contains("--force") { ask("all volumes that no container uses, with what is in them")? }; freed("volumes", prune_volumes()?)? }
         _ => fail Oops { msg: "try: bctl volume ls | create | inspect | rm | prune" },
     }
 }

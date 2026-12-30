@@ -194,6 +194,11 @@ fn become_program(s: Spec, user: str, cwd: str, argv: Vec<str>, move env: Vec<st
     let _ = Kernel.prctl(1, 9, 0, 0, 0) catch { e => fail sys_oops("prctl", e) }
     let _ = Kernel.umask(18)
     let path = find_program(argv[0], env)?
+    // Signals that the engine, or whoever started it, ignores or blocks are nothing to the program:
+    // it starts with every one at its default. 2 is SIG_SETMASK.
+    for sig in 1..65i32 { let _ = Kernel.signal(sig, 0) }
+    let none: Vec<u64> = Vec.filled(16, 0)
+    let _ = try Kernel.sigprocmask(2, none.view_of(), 0)
     let _ = std.sys.ProcSys.execve(path, argv, env) catch { e => fail sys_oops("run ${argv[0]}", e) }
 }
 
