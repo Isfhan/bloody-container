@@ -2,4 +2,10 @@ Bloody Container
 
 The system-call allowlist in src/sandbox.blood is generated from
 seccomp/default.json in moby/profiles (https://github.com/moby/profiles),
-which is licensed under the Apache License, Version 2.0.
+which is licensed under the Apache License, Version 2.0. A copy of that
+licence is in LICENSES/Apache-2.0.txt.
+
+Everything else is licensed under the GNU Affero General Public License,
+version 3. The name "Bloody Container" and its logo are not covered by that
+licence: a changed version that is given to others needs a name and a logo
+of its own.
