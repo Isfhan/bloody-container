@@ -96,7 +96,8 @@ for i in $(seq 12); do $V rm -f p$i >/dev/null & done; wait
 
 # Terminal and signals
 # `script` types a stray character when its own input ends, so that is held open.
-is "a terminal of its own" "$(script -qec "$V run --rm -it t sh -c 'test -t 0 && test -t 1 && stty size && echo tty'" /dev/null < <(sleep 5 >/dev/null) | tr -d '\r' | tail -1)" tty
+mkfifo "$W/open"
+is "a terminal of its own" "$(script -qec "$V run --rm -it t sh -c 'test -t 0 && test -t 1 && stty size && echo tty'" /dev/null 0<>"$W/open" | tr -d '\r' | tail -1)" tty
 ( $V run --name sig t sh -c 'trap "echo caught; exit 5" TERM; echo up; while :; do sleep 0.1; done' > "$W/sig"; echo $? >> "$W/sig" ) & S=$!; until_ok grep up "$W/sig"; pkill -TERM -f "run --name sig"; wait $S
 is "TERM is passed on" "$(tr '\n' ' ' < "$W/sig")" "up caught 5 "
 # Holding the network lock stops a container halfway through its start.
