@@ -253,13 +253,19 @@ pub fn remove_image(name: str) -> Vec<str> needs { Kernel, std.sys.Host } fails 
         if names_of(img.id, tags).len() == 0 {
             remove_tree("${root()}/images/${img.id}")
             said.push("Deleted: sha256:${img.id}")
-            let used: Set<str> = Set.new()
-            for id in image_ids()? { for d in image_by_id(id)?.config.rootfs.diff_ids { used.insert(bare_digest(d)) } }
-            for id in list_dir("${root()}/layers")? { if !used.contains(id) { remove_tree("${root()}/layers/$id") } }
+            drop_layers()?
         }
     }?
     image_event(if said.len() > 0 && said[said.len() - 1].starts_with("Deleted") { "delete" } else { "untag" }, "sha256:${img.id}", full_name(name))
     said
+}
+
+/// Deletes the layers that belong to no image, such as those of a download that was cut short.
+/// The caller holds the lock.
+pub fn drop_layers() needs { Kernel, std.sys.Host } fails { Oops } {
+    let used: Set<str> = Set.new()
+    for id in image_ids()? { for d in image_by_id(id)?.config.rootfs.diff_ids { used.insert(bare_digest(d)) } }
+    for id in list_dir("${root()}/layers")? { if !used.contains(id) { remove_tree("${root()}/layers/$id") } }
 }
 
 test "names and digests" {
