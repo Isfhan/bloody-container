@@ -1,0 +1,290 @@
+/// Volumes, the clean-up, and what the engine says of itself.
+namespace desk
+
+pub fn NEW_VOLUME() -> ui.Id { ui.key("root").child("all").child("main").child("head").child("new") }
+
+fn volumes(s: State, k: Look, mut v: ui.View<Msg>) {
+    v.row("head", ui.Box { align: .Center, gap: 12.0, h: .Fixed { pt: 36.0 } }) { mut v =>
+        line(mut v, "title", "Volumes", .Hug, 20.0, ui.FACE_SEMIBOLD, k.ink)
+        line(mut v, "sum", "Folders that outlive the containers using them", .Fill, 12.5, ui.FACE_REGULAR, k.faint)
+        entry(mut v, k, "new", "Name of a new volume", s.new_volume, .Fixed { pt: 240.0 }) { move change => .Type { field: .Volume, change } }
+        v.on_key(.Enter, ui.Mods {}, .MakeVolume)
+        action(mut v, k, "make", "Create volume", .Quiet, .MakeVolume)
+    }
+    if !s.error.is_empty() { trouble(s, k, mut v) }
+    if s.link != .Up || !s.volumed { waiting(s, k, mut v); return }
+    if s.volumes.len() == 0 { nothing(mut v, k, "No volumes yet", "Create one above, then give it to a container: bctl run -v NAME:/folder IMAGE"); return }
+    v.row("columns", ui.Box { align: .Center, gap: 14.0, h: .Fixed { pt: 40.0 }, pad: ui.Insets { left: 12.0, right: 10.0 } }) { mut v =>
+        for c in [("Name", 0.0f32), ("Used by", 260.0), ("Size", 90.0), ("Created", 150.0), ("", 40.0)] { line(mut v, c.0, c.0, if c.1 == 0.0 { .Fill } else { .Fixed { pt: c.1 } }, 11.5, ui.FACE_MEDIUM, k.faint) }
+    }
+    let rule = v.style(ui.Style { bg: .Some(k.rule) })
+    v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: rule })
+    v.scroll("rows", ui.Box { h: .Fill, pad: ui.Insets { bottom: 16.0 } }) { mut v => for x in s.volumes { volume(s, k, x, mut v) } }
+}
+
+/// What stands where a list will be.
+fn waiting(s: State, k: Look, mut v: ui.View<Msg>) { nothing(mut v, k, if s.link == .Down { "The engine is not reachable" } else { "Asking the engine" }, s.why) }
+
+fn volume(s: State, k: Look, x: Volume, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(wash(k, 0.045)) })
+    let name = tame(x.Name)
+    v.row(x.Name, ui.Box { align: .Center, gap: 14.0, h: .Fixed { pt: ROW_H }, pad: ui.Insets { left: 12.0, right: 10.0 }, style: st }) { mut v =>
+        line(mut v, "name", name, .Fill, 13.5, ui.FACE_MEDIUM, k.ink)
+        let users = s.users_of_volume(x.Name)
+        line(mut v, "users", if users.len() == 0 { "Nothing" } else { std.text.join(users, ", ") }, .Fixed { pt: 260.0 }, 12.5, ui.FACE_REGULAR, if users.len() == 0 { k.faint } else { k.soft })
+        line(mut v, "size", size_of_volume(s, x.Name), .Fixed { pt: 90.0 }, 12.5, ui.FACE_REGULAR, k.soft)
+        line(mut v, "made", if x.CreatedAt.len() < 16 { "" } else { "${x.CreatedAt[0..10]} ${x.CreatedAt[11..16]}" }, .Fixed { pt: 150.0 }, 12.5, ui.FACE_REGULAR, k.soft)
+        v.row("tools", ui.Box { w: .Fixed { pt: 40.0 }, align: .Center, justify: .End }) { mut v =>
+            if s.busy.contains(x.Name) { ui.kit.spinner(mut v, "wait", 14.0, k.soft); return }
+            tool(mut v, k, "delete", "trash", "Delete $name", k.soft, .Ask { id: x.Name.clone() })
+        }
+    }
+}
+
+/// Measured apart from the list, because the engine has to walk through every file.
+fn size_of_volume(s: State, name: str) -> str {
+    if s.room is .Some(r) { for x in r.Volumes { if x.Name == name { if x.UsageData is .Some(u) { if u.Size >= 0 { return human(u.Size.to_u64()) } } } } }
+    ""
+}
+
+fn ask_drop(s: State, k: Look, mut v: ui.View<Msg>) {
+    let size = size_of_volume(s, s.doomed_volume)
+    sure(mut v, k, "delete-volume", "Delete ${tame(s.doomed_volume)}?", "${if size.is_empty() { "Everything in it" } else { "Everything in it ($size)" }} will be lost for good. A volume that a container still has is not deleted.", "Delete", .Do { act: .DropVolume, id: s.doomed_volume.clone() })
+}
+
+/// The question before anything is destroyed.
+fn sure(mut v: ui.View<Msg>, k: Look, key: str, title: str, text: str, go: str, move msg: Msg) {
+    ui.kit.dialog(mut v, key, true, title, k.kit, .Keep) { mut v =>
+        let words = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(k.soft) })
+        v.text_box("t", text, .Fill, .Hug, words)
+        v.row("choice", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            action(mut v, k, "keep", "Cancel", .Quiet, .Keep)
+            action(mut v, k, "go", go, .Danger, msg.clone())
+        }
+    }
+}
+
+fn cleanup(s: State, k: Look, mut v: ui.View<Msg>) {
+    v.row("head", ui.Box { align: .Center, gap: 12.0, h: .Fixed { pt: 36.0 } }) { mut v =>
+        line(mut v, "title", "Clean up", .Hug, 20.0, ui.FACE_SEMIBOLD, k.ink)
+        line(mut v, "sum", s.note, .Fill, 13.0, ui.FACE_REGULAR, k.live)
+        if s.busy.contains("sweep") { ui.kit.spinner(mut v, "wait", 14.0, k.soft) }
+        action(mut v, k, "again", "Measure again", .Quiet, .Go { page: .Cleanup })
+    }
+    if !s.error.is_empty() { trouble(s, k, mut v) }
+    if s.link != .Up { waiting(s, k, mut v); return }
+    let .Some(r) = s.room else { nothing(mut v, k, "Measuring", "The engine is going through every file it keeps."); return }
+    let (boxes, vols) = (0u64, 0u64)
+    for c in r.Containers { boxes += c.SizeRw }
+    for x in r.Volumes { if x.UsageData is .Some(u) { vols += std.num.max(u.Size, 0i64).to_u64() } }
+    let all = std.num.max(r.LayersSize + boxes + vols, 1)
+    v.scroll("kinds", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets { top: 18.0, bottom: 20.0 } }) { mut v =>
+        kind(s, k, mut v, "images", "Images", r.LayersSize, all, counted(r.Images.len(), "image"), [(.PruneUnnamed, "unnamed image", "Delete unnamed"), (.PruneImages, "unused image", "Delete all unused")])
+        kind(s, k, mut v, "containers", "Containers", boxes, all, counted(r.Containers.len(), "container"), [(.PruneBoxes, "stopped container", "Delete stopped")])
+        kind(s, k, mut v, "volumes", "Volumes", vols, all, counted(r.Volumes.len(), "volume"), [(.PruneVolumes, "unused volume", "Delete unused")])
+    }
+}
+
+fn counted(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
+
+/// One kind of thing: how much room it takes, and what of it could go.
+fn kind(s: State, k: Look, mut v: ui.View<Msg>, key: str, name: str, size: u64, all: u64, what: str, ways: Vec<(Act, str, str)>) {
+    let st = v.style(ui.Style { bg: .Some(k.raised), radius: 8.0 })
+    let w = s.win_w - SIDE_W - 2.0 * EDGE - 32.0
+    v.col(key, ui.Box { gap: 10.0, pad: ui.Insets.xy(16.0, 14.0), style: st }) { mut v =>
+        v.row("words", ui.Box { align: .End, gap: 12.0 }) { mut v =>
+            line(mut v, "name", name, .Hug, 13.0, ui.FACE_MEDIUM, k.soft)
+            line(mut v, "now", human(size), .Hug, 24.0, ui.FACE_SEMIBOLD, k.ink)
+            line(mut v, "note", what, .Fill, 12.5, ui.FACE_REGULAR, k.faint)
+        }
+        bar(mut v, k, "share", w, (size.to_f64() / all.to_f64()).to_f32(), k.steel)
+        for way in ways {
+            let (n, spare) = s.spare(way.0)
+            v.row(way.2, ui.Box { align: .Center, gap: 12.0, h: .Fixed { pt: 32.0 } }) { mut v =>
+                line(mut v, "t", if n == 0 { "No ${way.1}s" } else { "${counted(n, way.1)}, ${if way.0 == .PruneImages || way.0 == .PruneUnnamed { "up to " } else { "" }}${human(spare)}" }, .Fill, 13.0, ui.FACE_REGULAR, if n == 0 { k.faint } else { k.ink })
+                if n > 0 && !s.busy.contains("sweep") { action(mut v, k, "go", way.2, .Quiet, .AskSweep { act: way.0 }) }
+            }
+        }
+    }
+}
+
+/// How much of the whole, as a bar.
+fn bar(mut v: ui.View<Msg>, k: Look, key: str, w: f32, share: f32, ink: ui.Color) {
+    let back = v.style(ui.Style { bg: .Some(k.rule), radius: 3.0, clip_children: true })
+    let front = v.style(ui.Style { bg: .Some(ink), radius: 3.0 })
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 6.0 }, style: back }) { mut v =>
+        if share > 0.0 { v.rect("part", ui.Box { w: .Fixed { pt: std.num.max(std.num.min(share, 1.0) * w, 2.0) }, h: .Fixed { pt: 6.0 }, style: front }) }
+    }
+}
+
+fn ask_sweep(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(act) = s.sweep else { return }
+    let (n, size) = s.spare(act)
+    let them: str = if n == 1 { "it" } else { "them" }
+    let (what, text): (str, str) = match act {
+        .PruneBoxes => ("stopped container", "The logs, and any files written outside a volume, will be lost. Running and paused containers stay."),
+        .PruneUnnamed => ("unnamed image", "Unnamed images are mostly left over from building the same one again."),
+        .PruneImages => ("unused image", "No container uses $them. An image from a registry can be had again; one built here only by building it."),
+        _ => ("unused volume", "Everything in $them (${human(size)}) will be lost for good. Volumes that a container has, running or not, stay."),
+    }
+    sure(mut v, k, "sweep", "Delete ${counted(n, what)}?", text, "Delete ${counted(n, what)}", .Sweep { act })
+}
+
+fn health(s: State, k: Look, mut v: ui.View<Msg>) {
+    v.row("head", ui.Box { align: .Center, gap: 12.0, h: .Fixed { pt: 36.0 } }) { mut v => line(mut v, "title", "Settings and health", .Fill, 20.0, ui.FACE_SEMIBOLD, k.ink) }
+    if !s.error.is_empty() { trouble(s, k, mut v) }
+    v.scroll("facts", ui.Box { h: .Fill, gap: 22.0, pad: ui.Insets { top: 14.0, bottom: 20.0 } }) { mut v =>
+        v.row("look", ui.Box { align: .Center, gap: 16.0 }) { mut v =>
+            line(mut v, "n", "Colours", .Fixed { pt: 190.0 }, 13.0, ui.FACE_REGULAR, k.faint)
+            ui.kit.segments(mut v, "which", ["Dark", "Light"], if s.light { 1 } else { 0 }, 150.0, k.kit) { i => if (i == 1) != s.light { .Light } else { .Heard } }
+        }
+        let state: str = match s.link { .Up => "Running", .Joining => "Connecting", .Down => "Not reachable: ${s.why}" }
+        let mem = latest(s.all_mem).to_u64()
+        let .Some(i) = s.info else { group(mut v, k, "engine", "Engine", [("State", state), ("Where", s.place.clone())]); return }
+        group(mut v, k, "engine", "Engine", [("State", state), ("Version", i.ServerVersion.clone()), ("Where", s.place.clone()), ("Files kept in", i.DockerRootDir.clone())])
+        group(mut v, k, "holds", "What it holds", [
+            ("Containers", "${i.Containers}: ${i.ContainersRunning} running, ${i.ContainersPaused} paused, ${i.ContainersStopped} stopped"),
+            ("Images", "${i.Images}"), ("Memory in use", if s.all_mem.len() == 0 { "" } else { "${human(mem)} of ${human(i.MemTotal)}" }), ("CPUs", "${i.NCPU}"),
+        ])
+        group(mut v, k, "under", "Underneath", [
+            ("System", i.OperatingSystem.clone()), ("Kernel", i.KernelVersion.clone()), ("Processor", i.Architecture.clone()), ("Layers joined by", i.Driver.clone()),
+            ("Logs kept as", i.LoggingDriver.clone()), ("Control groups", if i.CgroupVersion.is_empty() { "" } else { "Version ${i.CgroupVersion}" }),
+        ])
+        let guards: Vec<(str, str)> = []
+        for g in i.SecurityOptions { let (name, says) = guard_words(g); guards.push((name, says)) }
+        group(mut v, k, "guards", "What holds containers in", guards)
+    }
+}
+
+/// "name=seccomp,profile=builtin" as people would say it.
+fn guard_words(s: str) -> (str, str) {
+    let parts = s.split(",")
+    let name: str = if parts[0].starts_with("name=") { parts[0][5..parts[0].len()].clone() } else { parts[0].clone() }
+    match name {
+        "seccomp" => ("System calls", "Only the safe ones are allowed (seccomp)")
+        "cgroupns" => ("Resource limits", "Each container sees only its own (cgroup namespace)")
+        "no-new-privileges" => ("Rights", "A program cannot gain more than it started with")
+        _ => (name, if parts.len() > 1 { parts[1].clone() } else { "On" })
+    }
+}
+
+fn rename_form(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(b) = s.box(s.renaming) else { return }
+    ui.kit.dialog(mut v, "rename", true, "Rename ${b.name}", k.kit, .Keep) { mut v =>
+        entry(mut v, k, "name", "New name", s.new_name, .Fill) { move change => .Type { field: .NewName, change } }
+        v.on_key(.Enter, ui.Mods {}, .Rename)
+        if !s.rename_why.is_empty() {
+            let bad = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(k.accent) })
+            v.text_box("why", s.rename_why, .Fill, .Hug, bad)
+        }
+        v.row("choice", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            action(mut v, k, "keep", "Cancel", .Quiet, .Keep)
+            action(mut v, k, "go", "Rename", .Main, .Rename)
+        }
+    }
+}
+
+test "a volume is made, shows who has it, and is deleted only after a question" {
+    let s = State { link: .Up }
+    let c = ui.Cmds.new<Msg>()
+    let b = sample("a1", "db", "running")
+    b.Mounts = [Mounted { Type: "volume", Name: "data", Destination: "/d" }]
+    s.hear(.Boxes { list: [b] })
+    update(mut s, .Go { page: .Volumes }, mut c)
+    assert s.jobs.len() == 2
+    s.hear(.Volumes { list: [Volume { Name: "data" }, Volume { Name: "old" }] })
+    s.hear(.Room { room: Room { Volumes: [Volume { Name: "old", UsageData: .Some(VolumeUse { Size: 2048 }) }] } })
+    assert s.users_of_volume("data") == ["db"] && s.users_of_volume("old").len() == 0 && size_of_volume(s, "old") == "2.0 KB"
+    s.jobs.clear()
+    s.new_volume.set("a b")
+    update(mut s, .MakeVolume, mut c)
+    assert s.jobs.len() == 0 && s.error == NAME_RULE
+    s.new_volume.set("new")
+    update(mut s, .MakeVolume, mut c)
+    assert s.jobs.len() == 1 && s.jobs[0].body == "{\"Name\":\"new\"}" && s.new_volume.value.is_empty()
+    s.jobs.clear()
+    let w = ui.Scene.open<Msg>(1024, 1180.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("all").child("main").child("rows").child("data").child("tools").child("delete").child("press") }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.doomed_volume == "data" && s.jobs.len() == 0
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("delete-volume").child("center").child("middle").child("panel").child("choice").child("go") }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.jobs.len() == 1 && s.jobs[0].act == .DropVolume && s.doomed_volume.is_empty()
+    s.hear(.Done { id: "data", name: "data", act: .DropVolume, error: .Some("volume data is in use by db; remove that first") })
+    assert s.error == "Could not delete data: volume data is in use by db; remove that first"
+}
+
+test "a clean-up counts what could go, asks, and says what it gave back" {
+    let s = State { link: .Up, page: .Cleanup }
+    s.hear(.Boxes { list: [sample("a1", "web", "running")] })
+    s.hear(.Room { room: Room { LayersSize: 900, Images: [Picture { Id: "sha256:a", RepoTags: ["nginx:latest"], Size: 700 }, Picture { Id: "sha256:b", Size: 100 }, Picture { Id: "sha256:c", RepoTags: ["old:1"], Size: 100 }],
+        Containers: [RoomBox { Id: "a1", State: "running", SizeRw: 5 }, RoomBox { Id: "b2", State: "exited", SizeRw: 7 }, RoomBox { Id: "c3", State: "paused", SizeRw: 9 }],
+        Volumes: [Volume { Name: "v", UsageData: .Some(VolumeUse { Size: 11, RefCount: 1 }) }] } })
+    assert s.spare(.PruneBoxes) == (1, 7) && s.spare(.PruneUnnamed) == (1, 100) && s.spare(.PruneImages) == (2, 200) && s.spare(.PruneVolumes) == (0, 0)
+    let w = ui.Scene.open<Msg>(1024, 1180.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("all").child("main").child("kinds").child("containers").child("Delete stopped").child("go") }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.sweep == .Some(.PruneBoxes) && s.jobs.len() == 0
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("sweep").child("center").child("middle").child("panel").child("choice").child("go") }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.jobs.len() == 1 && s.jobs[0].act == .PruneBoxes && s.sweep.is_none() && s.busy.contains("sweep")
+    s.hear(.Freed { bytes: 7 })
+    s.hear(.Done { id: "sweep", name: "", act: .PruneBoxes, error: .None })
+    assert s.note == "Done. 7 B given back." && !s.busy.contains("sweep") && s.jobs[1].act == .Room
+}
+
+test "the health page draws with facts and without" {
+    let s = State { link: .Up, page: .Health, place: "x" }
+    let w = ui.Scene.open<Msg>(1024, 1180.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    s.hear(.Info { info: Engine { ServerVersion: "1", SecurityOptions: ["name=seccomp,profile=builtin", "name=other"] } })
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert guard_words("name=seccomp,profile=builtin").0 == "System calls" && guard_words("name=other") == ("other", "On")
+}
+
+test "a container is renamed and paused" {
+    let s = State { link: .Up }
+    let c = ui.Cmds.new<Msg>()
+    s.hear(.Boxes { list: [sample("a1", "web", "paused")] })
+    assert s.running() == 0 && status_of(s, s.boxes[0]) == "Paused"
+    s.only_running = true
+    assert s.shown() == [0]
+    update(mut s, .AskRename { id: "a1" }, mut c)
+    assert s.new_name.value == "web"
+    s.new_name.set("a/b")
+    update(mut s, .Rename, mut c)
+    assert s.jobs.len() == 0 && s.rename_why == NAME_RULE
+    s.new_name.set("shop")
+    update(mut s, .Rename, mut c)
+    assert s.jobs.len() == 1 && s.jobs[0].body == "shop" && s.renaming.is_empty()
+    s.hear(.Done { id: "a1", name: "web", act: .Rename, error: .Some("the name shop is taken") })
+    assert s.error == "Could not rename web: the name shop is taken"
+    update(mut s, .Do { act: .Resume, id: "a1" }, mut c)
+    assert s.jobs[1].act == .Resume && status_of(s, s.boxes[0]) == "Resuming"
+}
+
+test "a pull shows how far it is, and can be stopped" {
+    let s = State { link: .Up, page: .Images, pictured: true }
+    let c = ui.Cmds.new<Msg>()
+    s.pull.set("nginx")
+    update(mut s, .Pull, mut c)
+    for st in [Step { status: "Pulling from library/nginx", id: "latest" }, Step { status: "Already exists", id: "a" }, Step { status: "Pulling fs layer", id: "b" }, Step { status: "Downloading", id: "b", progressDetail: .Some(StepSize { current: 50, total: 100 }) }] { s.hear(.Step { id: "nginx", step: st.clone() }) }
+    let f = s.fetches.lookup("nginx") ?? fail std.NotFound {}
+    assert f.text() == "1 of 2 layers, 50 B so far" && f.share() > 0.72 && f.share() < 0.73
+    let w = ui.Scene.open<Msg>(1024, 1180.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("all").child("main").child("pull-nginx").child("stop") }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.stops == ["nginx"]
+    s.hear(.Done { id: "nginx", name: "nginx", act: .Pull, error: .Some("no such image") })
+    assert s.error == "Could not get nginx: no such image" && s.fetches.len() == 0
+}
+
+test "history starts again after the window was minimised" {
+    let s = State {}
+    for t in [1i64, 2, 3, 60] { s.hear(.Loads { now: Loads { time_ns: t * 1_000_000_000, cpus: 4, containers: [Load { id: "a", cpu_ns: (t * 500_000_000).to_u64(), memory: 5, limit: 9, pids: 1 }] } }) }
+    assert (s.trends.lookup("a") ?? fail std.NotFound {}).cpu.len() == 0
+}

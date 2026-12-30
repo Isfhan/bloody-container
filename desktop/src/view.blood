@@ -15,7 +15,7 @@ pub fn FIND_FIELD() -> ui.Id { ui.key("root").child("all").child("main").child("
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let k = look(s.light)
     v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }, .Seek)
-    v.key(.Escape, ui.Mods {}, if s.doomed.is_empty() && s.doomed_image.is_empty() { .Clear } else { .Keep })
+    v.key(.Escape, ui.Mods {}, if s.asking() { .Keep } else { .Clear })
     if !s.at.is_empty() && s.tab == .Logs { log_keys(s, mut v) }
     let all = v.style(ui.Style { bg: .Some(k.ground) })
     v.stack("root", ui.Box.fill()) { mut v =>
@@ -26,6 +26,12 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     one(s, k, mut v)
                 } else if s.page == .Images {
                     images(s, k, mut v)
+                } else if s.page == .Volumes {
+                    volumes(s, k, mut v)
+                } else if s.page == .Cleanup {
+                    cleanup(s, k, mut v)
+                } else if s.page == .Health {
+                    health(s, k, mut v)
                 } else {
                     header(s, k, mut v)
                     if !s.error.is_empty() { trouble(s, k, mut v) }
@@ -36,6 +42,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if !s.doomed.is_empty() { ask_delete(s, k, mut v) }
         if !s.doomed_image.is_empty() { ask_unload(s, k, mut v) }
         if !s.run.is_empty() { run_form(s, k, mut v) }
+        if !s.doomed_volume.is_empty() { ask_drop(s, k, mut v) }
+        if s.sweep.is_some() { ask_sweep(s, k, mut v) }
+        if !s.renaming.is_empty() { rename_form(s, k, mut v) }
     }
 }
 
@@ -49,7 +58,11 @@ fn side_bar(s: State, k: Look, mut v: ui.View<Msg>) {
         v.spacer("gap", .Fill, .Fixed { pt: 14.0 })
         place(s, k, mut v, "containers", "Containers", "list.bullet", .Containers, if s.listed { "${s.boxes.len()}" } else { "" })
         place(s, k, mut v, "images", "Images", "tray", .Images, if s.pictured { "${s.pictures.len()}" } else { "" })
+        place(s, k, mut v, "volumes", "Volumes", "rectangle.stack", .Volumes, if s.volumed { "${s.volumes.len()}" } else { "" })
+        place(s, k, mut v, "cleanup", "Clean up", "sparkles", .Cleanup, "")
         v.spacer("rest", .Fill, .Fill)
+        place(s, k, mut v, "health", "Settings and health", "gearshape", .Health, "")
+        v.spacer("above", .Fill, .Fixed { pt: 8.0 })
         v.row("foot", ui.Box { align: .Center, gap: 9.0, pad: ui.Insets { left: 8.0 } }) { mut v =>
             dot(mut v, k, s.link == .Up)
             let text: str = match s.link { .Up => "Engine running", .Joining => "Connecting", .Down => "Engine not reachable" }
@@ -76,11 +89,18 @@ fn dot(mut v: ui.View<Msg>, k: Look, alive: bool) {
     v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: st })
 }
 
+/// How a container is, by shape as well as colour.
+fn sign(mut v: ui.View<Msg>, k: Look, state: str) {
+    if state != "paused" && state != "restarting" { dot(mut v, k, state == "running"); return }
+    v.icon("dot", if state == "paused" { "pause.fill" } else { "arrow.clockwise" }, ui.Size { w: 8.0, h: 8.0 }, ui.IconSpec { pt_size: 10.0, tint: .Color { color: k.wait } })
+}
+
 fn header(s: State, k: Look, mut v: ui.View<Msg>) {
     v.row("head", ui.Box { align: .Center, gap: 12.0, h: .Fixed { pt: 36.0 } }) { mut v =>
         line(mut v, "title", "Containers", .Hug, 20.0, ui.FACE_SEMIBOLD, k.ink)
-        let up = s.running()
-        line(mut v, "sum", if s.listed { "$up running, ${s.boxes.len() - up} stopped" } else { "" }, .Fill, 12.5, ui.FACE_REGULAR, k.faint)
+        let (up, held, again) = (s.running(), 0u64, 0u64)
+        for b in s.boxes { if b.state == "paused" { held += 1 } else if b.state == "restarting" { again += 1 } }
+        line(mut v, "sum", if s.listed { "$up running, ${if held > 0 { "$held paused, " } else { "" }}${if again > 0 { "$again restarting, " } else { "" }}${s.boxes.len() - up - held - again} stopped" } else { "" }, .Fill, 12.5, ui.FACE_REGULAR, k.faint)
         entry(mut v, k, "find", "Filter by name, image or port", s.find, .Fixed { pt: 240.0 }) { move change => .Type { field: .Find, change } }
         ui.kit.segments(mut v, "which", ["All", "Running"], if s.only_running { 1 } else { 0 }, 150.0, k.kit) { which => .Show { which } }
     }
@@ -123,7 +143,7 @@ fn load_of_all(s: State, k: Look, mut v: ui.View<Msg>) {
         let whole = std.num.max(s.cpus, 1).to_f32() * 100.0
         gauge(mut v, k, "cpu", "CPU", percent(latest(s.all_cpu)), if s.cpus == 0 { "" } else { "${s.cpus * 100}% is all ${s.cpus} CPUs" }, each, s.all_cpu, std.num.min(highest(s.all_cpu, 10.0) * 1.15, whole), k.live)
         let mem = latest(s.all_mem)
-        gauge(mut v, k, "mem", "Memory", human(mem.to_u64()), if s.running() == 1 { "in 1 container" } else { "in ${s.running()} containers" }, each, s.all_mem, highest(s.all_mem, 1.0) * 1.15, k.steel)
+        gauge(mut v, k, "mem", "Memory", human(mem.to_u64()), if s.trends.len() == 1 { "in 1 container" } else { "in ${s.trends.len()} containers" }, each, s.all_mem, highest(s.all_mem, 1.0) * 1.15, k.steel)
     }
 }
 
@@ -150,19 +170,19 @@ fn nothing(mut v: ui.View<Msg>, k: Look, title: str, detail: str) {
 }
 
 fn row(s: State, k: Look, b: Box, mut v: ui.View<Msg>) {
-    let on = b.state == "running"
+    let on = alive(b.state)
     let doing = s.busy.lookup(b.id)
     let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(wash(k, 0.045)) })
     v.row(b.id, ui.Box { align: .Center, gap: 14.0, h: .Fixed { pt: ROW_H }, pad: ui.Insets { left: 8.0, right: 10.0 }, style: st }) { mut v =>
         v.on_click(.Enter { id: b.id.clone() })
         v.row("who", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
-            dot(mut v, k, on)
+            sign(mut v, k, b.state)
             line(mut v, "name", b.name, .Fill, 13.5, ui.FACE_MEDIUM, if on { k.ink } else { k.soft })
         }
         line(mut v, "image", b.image, .Fill, 12.5, ui.FACE_REGULAR, k.soft)
         let status = status_of(s, b)
         line(mut v, "status", status, .Fixed { pt: STATUS_W }, 12.5, ui.FACE_REGULAR, if doing.is_some() { k.ink } else { k.soft })
-        v.row("ports", ui.Box { w: .Fixed { pt: PORTS_W }, align: .Center, gap: 4.0 }) { mut v => ports(k, b, on, mut v) }
+        v.row("ports", ui.Box { w: .Fixed { pt: PORTS_W }, align: .Center, gap: 4.0 }) { mut v => ports(k, b, b.state == "running", mut v) }
         let trend = s.trends.lookup(b.id)
         v.row("cpu", ui.Box { w: .Fixed { pt: CPU_W }, align: .Center, gap: 8.0 }) { mut v =>
             if trend is .Some(t) { if on && t.cpu.len() > 0 {
@@ -174,7 +194,7 @@ fn row(s: State, k: Look, b: Box, mut v: ui.View<Msg>) {
         v.row("tools", ui.Box { w: .Fixed { pt: TOOLS_W }, align: .Center, justify: .End, gap: 2.0 }) { mut v =>
             if doing.is_some() { ui.kit.spinner(mut v, "wait", 14.0, k.soft); return }
             if on {
-                tool(mut v, k, "restart", "arrow.clockwise", "Restart ${b.name}", k.soft, .Do { act: .Restart, id: b.id.clone() })
+                if b.state == "paused" { tool(mut v, k, "resume", "play.fill", "Resume ${b.name}", k.soft, .Do { act: .Resume, id: b.id.clone() }) } else { tool(mut v, k, "restart", "arrow.clockwise", "Restart ${b.name}", k.soft, .Do { act: .Restart, id: b.id.clone() }) }
                 tool(mut v, k, "stop", "stop.fill", "Stop ${b.name}", k.soft, .Do { act: .Stop, id: b.id.clone() })
             } else { tool(mut v, k, "start", "play.fill", "Start ${b.name}", k.soft, .Do { act: .Start, id: b.id.clone() }) }
             tool(mut v, k, "delete", "trash", "Delete ${b.name}", k.soft, .Ask { id: b.id.clone() })
@@ -184,8 +204,8 @@ fn row(s: State, k: Look, b: Box, mut v: ui.View<Msg>) {
 
 fn status_of(s: State, b: Box) -> str {
     match s.busy.lookup(b.id) {
-        .Some(.Start) => "Starting", .Some(.Stop) => "Stopping", .Some(.Restart) => "Restarting", .Some(_) => "Deleting"
-        .None => if s.trends.get_view(b.id) is .Some(t) { if b.state == "running" { up_text(t.up_s) } else { b.status.clone() } } else { b.status.clone() }
+        .Some(.Start) => "Starting", .Some(.Stop) => "Stopping", .Some(.Restart) => "Restarting", .Some(.Pause) => "Pausing", .Some(.Resume) => "Resuming", .Some(.Rename) => "Renaming", .Some(_) => "Deleting"
+        .None => if b.state == "paused" { "Paused" } else if b.state == "restarting" { "Restarting" } else if s.trends.get_view(b.id) is .Some(t) { if b.state == "running" { up_text(t.up_s) } else { b.status.clone() } } else { b.status.clone() }
     }
 }
 
@@ -209,7 +229,7 @@ fn ask_delete(s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(b) = s.box(s.doomed) else { return }
     ui.kit.dialog(mut v, "delete", true, "Delete ${b.name}?", k.kit, .Keep) { mut v =>
         let words = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(k.soft) })
-        v.text_box("t", "${if b.state == "running" { "It is running and will be stopped. " } else { "" }}Its logs and any files it wrote outside a volume will be lost. The image stays.", .Fill, .Hug, words)
+        v.text_box("t", "${if alive(b.state) { "It is ${b.state} and will be stopped. " } else { "" }}Its logs and any files it wrote outside a volume will be lost. The image stays.", .Fill, .Hug, words)
         v.row("choice", ui.Box { gap: 8.0, justify: .End }) { mut v =>
             action(mut v, k, "keep", "Cancel", .Quiet, .Keep)
             action(mut v, k, "go", "Delete", .Danger, .Do { act: .Remove, id: b.id.clone() })

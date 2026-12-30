@@ -14,9 +14,13 @@ fn images(s: State, k: Look, mut v: ui.View<Msg>) {
     if !s.error.is_empty() { trouble(s, k, mut v) }
     for id in s.busy.keys_view() {
         if s.busy.lookup(id) != .Some(.Pull) { continue }
-        v.row("pull-$id", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.row("pull-$id", ui.Box { h: .Fixed { pt: 46.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             ui.kit.spinner(mut v, "wait", 14.0, k.soft)
             line(mut v, "t", "Getting ${tame(id)}", .Fill, 13.0, ui.FACE_REGULAR, k.ink)
+            let f = s.fetches.lookup(id) ?? Fetch {}
+            line(mut v, "far", f.text(), .Hug, 12.5, ui.FACE_REGULAR, k.soft)
+            bar(mut v, k, "bar", 180.0, f.share(), k.live)
+            action(mut v, k, "stop", "Cancel", .Quiet, .StopPull { id: id.clone() })
         }
     }
     if s.link != .Up || !s.pictured { nothing(mut v, k, if s.link == .Down { "The engine is not reachable" } else { "Asking the engine" }, s.why); return }
@@ -42,6 +46,8 @@ fn users_of(s: State, p: Picture) -> u64 {
     for b in s.boxes {
         let full: str = if b.image.contains(":") { b.image.clone() } else { "${b.image}:latest" }
         for t in p.RepoTags { if t == full || t == b.image { n += 1; break } }
+        // One started by its ID, or whose name another image has taken since.
+        if b.image.len() >= 12 && bare(p.Id).starts_with(bare(b.image)) { n += 1 }
     }
     n
 }
@@ -83,6 +89,10 @@ fn run_form(s: State, k: Look, mut v: ui.View<Msg>) {
         asked(mut v, k, "name", "Name", "Leave empty for a made-up one", s.run_name, .Name)
         asked(mut v, k, "ports", "Ports", "8080:80", s.run_ports, .Ports)
         asked(mut v, k, "env", "Environment", "KEY=value OTHER=value", s.run_env, .Env)
+        v.col("again", ui.Box { gap: 4.0 }) { mut v =>
+            line(mut v, "n", "Start again when it ends", .Fill, 12.5, ui.FACE_MEDIUM, k.soft)
+            ui.kit.segments(mut v, "which", ["No", "If it failed", "Till I stop it", "Always"], s.run_again, 380.0, k.kit) { which => .Again { which } }
+        }
         if !s.run_why.is_empty() {
             let bad = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(k.accent) })
             v.text_box("why", s.run_why, .Fill, .Hug, bad)
@@ -109,6 +119,7 @@ test "an image is run and deleted from its row" {
     s.hear(.Boxes { list: [sample("a1", "web", "running")] })
     s.hear(.Pictures { list: [Picture { Id: "sha256:abc", RepoTags: ["nginx:latest"], Size: 5 }] })
     assert users_of(s, s.pictures[0]) == 1
+    s.jobs.clear()
     let w = ui.Scene.open<Msg>(512, 1180.0, 700.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)

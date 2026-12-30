@@ -7,7 +7,7 @@ pub struct Look {
     pub kit: ui.tokens.Theme
     pub ground: ui.Color, pub panel: ui.Color, pub raised: ui.Color, pub rule: ui.Color
     pub ink: ui.Color, pub soft: ui.Color, pub faint: ui.Color
-    pub accent: ui.Color, pub on_accent: ui.Color, pub live: ui.Color, pub steel: ui.Color
+    pub accent: ui.Color, pub on_accent: ui.Color, pub live: ui.Color, pub steel: ui.Color, pub wait: ui.Color
 }
 
 fn rgb(v: u32) -> ui.Color { ui.Color.from_rgb(v, 1.0) }
@@ -16,12 +16,12 @@ pub fn look(light: bool) -> Look {
     if light {
         Look {
             kit: .Light, ground: rgb(0xf3f6f8), panel: rgb(0xe3e9ed), raised: rgb(0xffffff), rule: rgb(0xd0d9e0),
-            ink: rgb(0x18212a), soft: rgb(0x4a5866), faint: rgb(0x5f6e7c), accent: rgb(0xc4112c), on_accent: rgb(0xffffff), live: rgb(0x14804f), steel: rgb(0x5c6b78),
+            ink: rgb(0x18212a), soft: rgb(0x4a5866), faint: rgb(0x5f6e7c), accent: rgb(0xc4112c), on_accent: rgb(0xffffff), live: rgb(0x14804f), steel: rgb(0x5c6b78), wait: rgb(0x8a5a00),
         }
     } else {
         Look {
             kit: .Dark, ground: rgb(0x161c22), panel: rgb(0x1d252d), raised: rgb(0x222c35), rule: rgb(0x33404c),
-            ink: rgb(0xe9eef2), soft: rgb(0xafbbc6), faint: rgb(0x8b9aa8), accent: rgb(0xf0405a), on_accent: rgb(0x20060b), live: rgb(0x47c78b), steel: rgb(0xa3b3c1),
+            ink: rgb(0xe9eef2), soft: rgb(0xafbbc6), faint: rgb(0x8b9aa8), accent: rgb(0xf0405a), on_accent: rgb(0x20060b), live: rgb(0x47c78b), steel: rgb(0xa3b3c1), wait: rgb(0xe0a93b),
         }
     }
 }

@@ -6,7 +6,10 @@ pub shareable extern service Win {
     fn thread_id() -> u32 = "GetCurrentThreadId"
     fn post_thread(id: u32, msg: u32, w: u64, l: i64) -> i32 = "PostThreadMessageW"
     fn shell_open(window: u64, @ptr verb: [u16], @ptr file: [u16], args: u64, dir: u64, show: i32) -> u64 = "ShellExecuteW"
-    /// `type_out` may be null.
+    /// The next top window of this title after `after`; 0 when there is none.
+    fn find_window(parent: u64, after: u64, class: u64, @ptr title: [u16]) -> u64 = "FindWindowExW"
+    fn window_thread(window: u64, process_out: u64) -> u32 = "GetWindowThreadProcessId"
+    fn is_iconic(window: u64) -> i32 = "IsIconic"
     fn reg_get(root: u64, @ptr key: [u16], @ptr value: [u16], flags: u32, type_out: u64, @ptr mut data: [u32], @ptr mut size: [u32]) -> i32 = "RegGetValueW"
 }
 
@@ -16,6 +19,18 @@ fn wide(s: str) -> Vec<u16> {
     for i in 0..s.len() { out.push(s.byte(i).to_u16()) }
     out.push(0)
     out
+}
+
+/// Whether this thread's window is minimised. `ui` does not say.
+pub fn is_minimised() -> bool needs { Win } {
+    let title = wide("Bloody Container")
+    let me = Win.thread_id()
+    let w = Win.find_window(0, 0, 0, title)
+    while w != 0 {
+        if Win.window_thread(w, 0) == me { return Win.is_iconic(w) != 0 }
+        w = Win.find_window(0, w, 0, title)
+    }
+    false
 }
 
 /// Opens a published port in the browser. Only the number varies, so the address cannot be
@@ -70,7 +85,8 @@ pub fn watch_events(p: Post) needs { Win, std.sys.Process, std.sys.Clock } {
             }
         }
         if r is .Err(e) {
-            if e.msg.starts_with("no engine answers") {
+            // One that was asked for by address is not ours to start.
+            if e.msg.starts_with("no engine answers") && p.at.socket.is_empty() {
                 p.tell(.Joining { why: "Starting the engine" })
                 start_engine(p.at)
             } else { p.tell(.Down { why: e.msg.clone() }) }
@@ -88,43 +104,64 @@ fn start_engine(at: Place) needs { std.sys.Process, std.sys.Clock } {
     if c.detach() is .Err(e) { let std.sys.IoDetachError { child, error } = move e; let _ = error; child.abort() }
 }
 
-/// Passes on the live numbers.
-pub fn watch_loads(p: Post) needs { Win, std.sys.Process, std.sys.Clock } {
+/// `hidden` says when the window is minimised and when it is back.
+pub struct Meter { pub post: Post, pub hidden: std.sync.Receiver<bool> }
+
+pub fn Meter.release(move m: Meter) { let Meter { post, hidden } = move m; hidden.release(); post.release() }
+
+/// Passes on the live numbers, and hangs up while nobody can see them.
+pub fn watch_loads(m: Meter) needs { Win, std.sys.Process, std.sys.Clock } {
+    let off = false
     while true {
+        if off { off = m.hidden.recv() catch { _ => return }; continue }
         let r: Result<(), Trouble> = try {
-            let l = dial(p.at)?
+            let l = dial(m.post.at)?
             defer l.hang_up()
             l.follow("/bloody/stats")?
-            while true { if (try std.json.decode<Loads>(l.next()?)) is .Ok(now) { p.tell(.Loads { now: now.clone() }) } }
+            while !off {
+                if l.wait(250)? { if (try std.json.decode<Loads>(l.next()?)) is .Ok(now) { m.post.tell(.Loads { now: now.clone() }) } }
+                while m.hidden.try_recv() is .Ok(h) { off = h }
+            }
         }
         let _ = r
-        std.time.sleep(std.time.millis(1000))
+        if !off { std.time.sleep(std.time.millis(1000)) }
     }
 }
 
-pub struct Desk { pub post: Post, pub jobs: std.sync.Receiver<Job> }
+/// `early` connects before there is anything to do, so that a click does not wait for WSL.
+pub struct Desk { pub post: Post, pub jobs: std.sync.Receiver<Job>, pub early: bool }
 
-pub fn Desk.release(move d: Desk) { let Desk { post, jobs } = move d; jobs.release(); post.release() }
+pub fn Desk.release(move d: Desk) { let Desk { post, jobs, early } = move d; let _ = early; jobs.release(); post.release() }
 
 /// Carries out what the user asked for, one thing after another on one connection.
 pub fn work(d: Desk) needs { Win, std.sys.Process, std.sys.Clock } {
+    let first: Option<Job> = .None
     while true {
-        // Connected before there is anything to do, so that a click does not wait for WSL.
+        if !d.early && first.is_none() { first = .Some(d.jobs.recv() catch { _ => return }) }
         let line = dial(d.post.at) catch { e => {
-            let j = d.jobs.recv() catch { _ => return }
+            let j = if first.take() is .Some(j) { move j } else { d.jobs.recv() catch { _ => return } }
             d.post.tell(.Done { id: j.id.clone(), name: j.name.clone(), act: j.act, error: .Some(e.msg.clone()) })
             continue
         } }
         defer line.hang_up()
         while true {
-            let j = d.jobs.recv() catch { _ => return }
+            let j = if first.take() is .Some(j) { move j } else { d.jobs.recv() catch { _ => return } }
             let r = try carry_out(mut line, j)
             let error: Option<str> = if r is .Err(e) { .Some(e.msg.clone()) } else { .None }
             if r is .Ok(text) {
-                if j.act == .Look { d.post.tell(.Facts { id: j.id.clone(), text: text.clone() }); continue }
-                if j.act == .Pictures || j.act == .Pull || j.act == .Unload {
-                    let got = try list_images(mut line, d.post.at)
-                    if got is .Ok(all) { if (try std.json.decode<Vec<Picture>>(all)) is .Ok(list) { d.post.tell(.Pictures { list: list.clone() }) } }
+                match j.act {
+                    .Look => { d.post.tell(.Facts { id: j.id.clone(), text: text.clone() }); continue }
+                    .Room => if (try std.json.decode<Room>(text)) is .Ok(room) { d.post.tell(.Room { room: room.clone() }) }
+                    .Info => if (try std.json.decode<Engine>(text)) is .Ok(info) { d.post.tell(.Info { info: info.clone() }) }
+                    .PruneBoxes | .PruneUnnamed | .PruneImages | .PruneVolumes => d.post.tell(.Freed { bytes: (std.json.decode<Freed>(text) ?? Freed {}).SpaceReclaimed })
+                    _ => ()
+                }
+                // The new list goes out before the news that the job is done, so that nothing deleted flickers.
+                if j.act == .Pictures || j.act == .Unload || j.act == .PruneUnnamed || j.act == .PruneImages {
+                    if (try ask_again(mut line, d.post.at, "/images/json")) is .Ok(all) { if (try std.json.decode<Vec<Picture>>(all)) is .Ok(list) { d.post.tell(.Pictures { list: list.clone() }) } }
+                }
+                if j.act == .Volumes || j.act == .MakeVolume || j.act == .DropVolume || j.act == .PruneVolumes {
+                    if (try ask_again(mut line, d.post.at, "/volumes")) is .Ok(all) { if (try std.json.decode<Volumes>(all)) is .Ok(list) { d.post.tell(.Volumes { list: list.Volumes.clone() }) } }
                 }
             }
             let lost = line.over || if r is .Err(e) { e.status == 0 } else { false }
@@ -134,11 +171,11 @@ pub fn work(d: Desk) needs { Win, std.sys.Process, std.sys.Clock } {
     }
 }
 
-fn list_images(mut line: Line, at: Place) -> str needs { std.sys.Process, std.sys.Clock } fails { Trouble } {
-    if !line.over { return line.call("GET", "/images/json")? }
+fn ask_again(mut line: Line, at: Place, path: str) -> str needs { std.sys.Process, std.sys.Clock } fails { Trouble } {
+    if !line.over { return line.call("GET", path)? }
     let other = dial(at)?
     defer other.hang_up()
-    other.call("GET", "/images/json")?
+    other.call("GET", path)?
 }
 
 fn carry_out(mut line: Line, j: Job) -> str fails { Trouble } {
@@ -148,8 +185,19 @@ fn carry_out(mut line: Line, j: Job) -> str fails { Trouble } {
         .Restart => line.call("POST", "/containers/${j.id}/restart")?,
         .Remove => line.call("DELETE", "/containers/${j.id}?force=1")?,
         .Look => line.call("GET", "/containers/${j.id}/json")?,
-        .Pictures => "",
-        .Pull => line.call("POST", "/images/create?fromImage=${j.id}")?,
+        .Pictures | .Volumes | .Pull => "",
+        .Pause => line.call("POST", "/containers/${j.id}/pause")?,
+        .Resume => line.call("POST", "/containers/${j.id}/unpause")?,
+        .Rename => line.call("POST", "/containers/${j.id}/rename?name=${j.body}")?,
+        .MakeVolume => line.call("POST", "/volumes/create", j.body)?,
+        .DropVolume => line.call("DELETE", "/volumes/${j.id}")?,
+        .Room => line.call("GET", "/system/df")?,
+        .Info => line.call("GET", "/info")?,
+        .PruneBoxes => line.call("POST", "/containers/prune")?,
+        .PruneUnnamed => line.call("POST", "/images/prune")?,
+        // {"dangling":{"false":true}}, which is how Docker says "the named ones too".
+        .PruneImages => line.call("POST", "/images/prune?filters=%7B%22dangling%22%3A%7B%22false%22%3Atrue%7D%7D")?,
+        .PruneVolumes => line.call("POST", "/volumes/prune")?,
         .Unload => line.call("DELETE", "/images/${j.id}")?,
         .Create => {
             let made: Made = std.json.decode(line.call("POST", "/containers/create${if j.name.is_empty() { "" } else { "?name=${j.name}" }}", j.body)?) catch { _ => fail Trouble { msg: "The engine's answer makes no sense." } }
@@ -159,6 +207,46 @@ fn carry_out(mut line: Line, j: Job) -> str fails { Trouble } {
 }
 
 @derive(std.Json) struct Made { Id: str }
+
+pub struct Puller { pub post: Post, pub jobs: std.sync.Receiver<Job>, pub stops: std.sync.Receiver<str> }
+
+pub fn Puller.release(move p: Puller) { let Puller { post, jobs, stops } = move p; stops.release(); jobs.release(); post.release() }
+
+/// Gets images, one after another, and says how far each is. Hanging up is what cancels one.
+pub fn pull_images(p: Puller) needs { Win, std.sys.Process, std.sys.Clock } {
+    let stopped: Vec<str> = []
+    while true {
+        let j = p.jobs.recv() catch { _ => return }
+        while p.stops.try_recv() is .Ok(id) { stopped.push(id.clone()) }
+        let r: Result<(), Trouble> = if stopped.contains(j.id) { .Ok(()) } else { try pull_one(p, j.id) }
+        stopped = []
+        let error: Option<str> = if r is .Err(e) { .Some(e.msg.clone()) } else { .None }
+        let listed: Result<(), Trouble> = try {
+            let l = dial(p.post.at)?
+            defer l.hang_up()
+            if (try std.json.decode<Vec<Picture>>(l.call("GET", "/images/json")?)) is .Ok(list) { p.post.tell(.Pictures { list: list.clone() }) }
+        }
+        let _ = listed
+        p.post.tell(.Done { id: j.id.clone(), name: j.name.clone(), act: j.act, error })
+    }
+}
+
+fn pull_one(p: Puller, id: str) needs { Win, std.sys.Process, std.sys.Clock } fails { Trouble } {
+    let l = dial(p.post.at)?
+    defer l.hang_up()
+    l.follow("/images/create?fromImage=$id", "POST")?
+    let whole = false
+    while true {
+        while p.stops.try_recv() is .Ok(other) { if other == id { return } }
+        let more = l.wait(200) catch { e => if whole { return } else { fail Trouble { msg: "The connection closed before the whole image had arrived." } } }
+        if !more { continue }
+        let step: Step = std.json.decode(l.next()?) catch { _ => continue }
+        // The answer began with "200 OK", so this is the only word of a failure.
+        if !step.error.is_empty() { fail Trouble { msg: step.error.clone() } }
+        if step.status.starts_with("Status:") { whole = true }
+        p.post.tell(.Step { id: id.clone(), step })
+    }
+}
 
 pub struct Reader { pub post: Post, pub wanted: std.sync.Receiver<str> }
 
@@ -176,10 +264,13 @@ pub fn watch_log(r: Reader) needs { Win, std.sys.Process, std.sys.Clock } {
             l.follow("/containers/$id/logs?stdout=1&stderr=1&follow=1&tail=20000")?
             r.post.tell(.LogStart { id: id.clone() })
             while true {
-                let rows = l.frames()
+                let rows = l.rows()
                 if rows.len() > 0 { r.post.tell(.LogRows { id: id.clone(), rows }) }
                 if r.wanted.try_recv() is .Ok(other) { next = other.clone(); break }
-                let _ = l.wait_more(100)?
+                let _ = l.wait_more(100) catch { e => {
+                    r.post.tell(.LogRows { id: id.clone(), rows: l.rows(true) })
+                    fail e
+                } }
             }
         }
         if got.is_err() { r.post.tell(.LogEnd { id: id.clone() }) }

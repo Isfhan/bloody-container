@@ -1,0 +1,271 @@
+/// The Terminal tab: a shell inside the container, drawn by Blood's own `ui.terminal`.
+/// Everything it prints comes from the container and is not trusted: it may draw, but not reach
+/// the clipboard, open links or change the window.
+namespace desk
+
+/// For the thread that holds the shell's connection.
+pub enum TermDo {
+    Open { n: u64, id: str, rows: u64, cols: u64 }
+    Send { bytes: Vec<u8> }
+    Size { rows: u64, cols: u64 }
+    Close
+}
+
+const TERM_PT: f32 = 13.0
+
+pub fn TERM() -> ui.Id { ui.key("root").child("all").child("main").child("term") }
+fn TABS() -> ui.Id { ui.key("root").child("all").child("main").child("bar").child("tabs") }
+
+fn State.term_room(s: State) -> (f32, f32) { (std.num.max(s.win_w - SIDE_W - 2.0 * EDGE, 60.0), std.num.max(s.win_h - 18.0 - 36.0 - 56.0 - 34.0 - if s.error.is_empty() { 0.0 } else { 44.0 }, 40.0)) }
+
+fn hue(v: u32) -> vt.Rgb { vt.Rgb { r: (v >> 16).to_u8(), g: ((v >> 8) & 255).to_u8(), b: (v & 255).to_u8() } }
+fn mouse(b: ui.Button) -> vt.MouseButton { match b { .Left => .Left, .Right => .Right, .Middle => .Middle } }
+
+/// The terminal's colours: its own sixteen, on this app's ground.
+fn State.dress_term(mut s: State) {
+    let t = if s.light { ui.terminal.Theme.light() } else { ui.terminal.Theme.dark() }
+    t.bg = hue(if s.light { 0xffffff } else { 0x11161b })
+    t.fg = hue(if s.light { 0x18212a } else { 0xe9eef2 })
+    t.cursor = hue(if s.light { 0xc4112c } else { 0xf0405a })
+    s.pane.set_custom_theme(t, if s.light { .Light } else { .Dark })
+}
+
+fn State.open_term(mut s: State) {
+    let (w, h) = s.term_room()
+    let g = s.cells.grid_for(w, h)
+    s.term_n += 1
+    s.term_on = true
+    s.term_live = false
+    s.term_end = ""
+    s.paste = false
+    s.pane = ui.terminal.PaneState.new(g.rows, g.cols, if s.light { .Light } else { .Dark })
+    s.dress_term()
+    s.pane.set_metrics(s.cells, TERM_PT)
+    s.term_out.push(.Open { n: s.term_n, id: s.at.clone(), rows: g.rows, cols: g.cols })
+    s.term_fit()
+}
+
+fn State.close_term(mut s: State) { if s.term_on { s.term_on = false; s.term_live = false; s.term_end = ""; s.term_out.push(.Close) } }
+
+/// Gives the pane the room it has now. It waits for a drag to settle before it says so.
+pub fn State.term_fit(mut s: State) { let (w, h) = s.term_room(); s.term_do(.Resize { width_pt: w, height_pt: h }) }
+
+fn State.term_do(mut s: State, move i: ui.terminal.PaneInput) {
+    let acts: Vec<ui.terminal.PaneAction> = []
+    s.pane.handle_input(i, s.now_ns, mut acts)
+    s.term_acts(acts, true)
+}
+
+pub fn State.term_feed(mut s: State, bytes: [u8]) {
+    let acts: Vec<ui.terminal.PaneAction> = []
+    s.pane.feed(bytes, s.now_ns, mut acts)
+    s.term_acts(acts, false)
+}
+
+/// What was on the clipboard. Text of several lines is shown first, and sent only after Enter.
+pub fn State.term_paste(mut s: State, text: str) { if !text.is_empty() { s.term_do(.Paste(text.clone())) } }
+
+/// Lets the cursor blink and a new size settle.
+pub fn State.term_tick(mut s: State) {
+    let acts: Vec<ui.terminal.PaneAction> = []
+    s.pane.tick(s.now_ns, mut acts)
+    s.term_acts(acts, false)
+}
+
+/// `mine`: it came of what the user did. Only then may it touch the clipboard.
+fn State.term_acts(mut s: State, acts: Vec<ui.terminal.PaneAction>, mine: bool) {
+    for a in acts {
+        match a {
+            .SendBytes(b) => s.term_out.push(.Send { bytes: copied(b.view_of()) })
+            .ResizePty { size, .. } => s.term_out.push(.Size { rows: size.rows, cols: size.cols })
+            .CopyText(t) => if mine { s.copy = t.clone() }
+            .RequestPaste => if mine { s.paste = true }
+            _ => ()
+        }
+    }
+}
+
+/// What `ui` calls a key, as a terminal names it.
+fn term_key(k: ui.KeyIn) -> Option<vt.Key> {
+    match k {
+        .Tab => .Some(.Tab), .Enter => .Some(.Enter), .Escape => .Some(.Escape), .Backspace => .Some(.Backspace), .Space => .Some(.Char(32)), .Insert => .Some(.Insert), .Delete => .Some(.Delete)
+        .Home => .Some(.Home), .End => .Some(.End), .PageUp => .Some(.PageUp), .PageDown => .Some(.PageDown), .Left => .Some(.Left), .Right => .Some(.Right), .Up => .Some(.Up), .Down => .Some(.Down)
+        .F { n } => .Some(.F(n)), .Char { ch } => .Some(.Char(ch)), _ => .None
+    }
+}
+
+fn State.hit(mut s: State, kind: ui.InputKind, x: f32, y: f32, m: ui.Mods) {
+    if !s.term_on { return }
+    // `ui` calls the Ctrl key `cmd` on Windows.
+    let mods = vt.KeyMods { shift: m.shift, alt: m.opt, ctrl: m.cmd, super_key: m.ctrl }
+    let (col, row) = s.cells.hit_cell(x, y, s.pane.term.size())
+    match kind {
+        .Text { text } => s.term_do(.Commit { text: text.clone(), composed: false })
+        .Composing { text, caret } => s.term_do(.Preedit { text: text.clone(), cursor: caret })
+        .Key { key, repeat } => if key == .Space && !m.cmd && !m.opt { s.term_do(.Commit { text: " ", composed: false, repeat }) } else if term_key(key) is .Some(k) {
+            // Ctrl+C belongs to the program, so copying and pasting take Shift as well, as in Windows Terminal.
+            if m.cmd && m.shift && k == .Char('c') { s.term_do(.Copy) } else if m.cmd && m.shift && k == .Char('v') { s.term_do(.Paste("")) } else {
+                s.term_do(.Key(vt.KeyEvent { key: k, mods, action: if repeat { .Repeat } else { .Press } }))
+            }
+        }
+        .Down { button: b, clicks } => s.term_do(.PointerDown { button: mouse(b), col, row, x_pt: x, y_pt: y, clicks: if clicks == 1 { .Single } else if clicks == 2 { .Double } else { .Triple }, mods })
+        .Up { button: b } => s.term_do(.PointerUp { button: mouse(b), col, row, x_pt: x, y_pt: y, mods })
+        .Move => s.term_do(.PointerMove { col, row, x_pt: x, y_pt: y, mods })
+        .Wheel { dy, .. } => {
+            s.term_wheel -= dy / s.cells.cell_h
+            let lines = s.term_wheel.to_i64()
+            if lines != 0 { s.term_wheel -= lines.to_f32(); s.term_do(.Scroll { delta_lines: lines, mods, col, row, x_pt: x, y_pt: y }) }
+        }
+        .Focus => s.term_do(.Focus(true))
+        .Blur => s.term_do(.Focus(false))
+        _ => ()
+    }
+}
+
+fn term_view(s: State, k: Look, b: Box, mut v: ui.View<Msg>) {
+    if !s.term_on {
+        if b.state == "running" { nothing(mut v, k, "No shell is open", "Choose Open a shell above.") } else { nothing(mut v, k, if b.state == "paused" { "Paused" } else { "Not running" }, if b.state == "paused" { "Resume the container to open a shell in it." } else { "Start the container to open a shell in it." }) }
+        return
+    }
+    let st = v.style(ui.Style { radius: 8.0, clip_children: true, border_w: 1.0, border: .Some(k.rule), focus_for: v.scope_id().child("term") })
+    v.stack("term", ui.Box { h: .Fill, w: .Fill, style: st }) { mut v => ui.terminal.view_pane(s.pane, mut v) }
+    v.on_input { move e =>
+        // Everything else belongs to the shell, so there must be a way out for the keyboard.
+        if e.kind is .Key { key, .. } { if key == .Tab && e.mods.cmd { return .Send(.LeaveTerm) } }
+        if e.kind is .Leave || e.kind is .Mods { return .Pass }
+        .Send(.Hit { kind: e.kind.clone(), x: e.x, y: e.y, mods: e.mods })
+    }
+    v.row("foot", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 12.0 }) { mut v =>
+        line(mut v, "keys", "Ctrl+Shift+C copies, Ctrl+Shift+V pastes, Ctrl+Tab leaves the terminal", .Fill, 12.0, ui.FACE_REGULAR, k.faint)
+        line(mut v, "how", if s.term_live { "Closes when you leave this page" } else if s.term_end.is_empty() { "Opening a shell" } else { s.term_end.clone() }, .Hug, 12.0, ui.FACE_REGULAR, k.faint)
+    }
+}
+
+pub struct Typist { pub post: Post, pub todo: std.sync.Receiver<TermDo> }
+
+pub fn Typist.release(move t: Typist) { let Typist { post, todo } = move t; todo.release(); post.release() }
+
+/// Holds the connection to the shell of whichever container is being looked at. Hanging up is
+/// what ends that shell.
+pub fn hold_terminal(t: Typist) needs { Win, std.sys.Process, std.sys.Clock } {
+    let next: Option<TermDo> = .None
+    while true {
+        let d = if next.take() is .Some(d) { move d } else { t.todo.recv() catch { _ => return } }
+        let .Open { n, id, rows, cols } = move d else { continue }
+        let got: Result<Option<TermDo>, Trouble> = try shell_in(t, n, id, rows, cols)
+        match move got {
+            .Ok(d) => { next = move d }
+            .Err(e) => t.post.tell(.TermEnd { n, why: e.msg.clone() })
+        }
+    }
+}
+
+@derive(std.Json) struct NewShell { Cmd: Vec<str>, Tty: bool, AttachStdin: bool, AttachStdout: bool, AttachStderr: bool, ConsoleSize: Vec<u64> }
+@derive(std.Json) struct StartShell { Detach: bool, Tty: bool }
+
+/// Bash where there is one. The words are fixed; nothing the user or an image says is in them.
+fn shell_words() -> Vec<str> { ["/bin/sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash; exec sh"] }
+
+/// Runs until the shell ends, or returns what to do instead when the user goes elsewhere.
+fn shell_in(t: Typist, n: u64, id: str, rows: u64, cols: u64) -> Option<TermDo> needs { Win, std.sys.Process, std.sys.Clock } fails { Trouble } {
+    let l = dial(t.post.at)?
+    defer l.hang_up()
+    // The other connection carries what the first cannot once it is the terminal: a new size.
+    let side = dial(t.post.at)?
+    defer side.hang_up()
+    let made: Made = std.json.decode(side.call("POST", "/containers/$id/exec", std.json.encode(NewShell { Cmd: shell_words(), Tty: true, AttachStdin: true, AttachStdout: true, AttachStderr: true, ConsoleSize: [rows, cols] }))?) catch { _ => fail Trouble { msg: "The engine's answer makes no sense." } }
+    if !is_safe(made.Id) { fail Trouble { msg: "The engine's answer makes no sense." } }
+    l.follow("/exec/${made.Id}/start", "POST", std.json.encode(StartShell { Detach: false, Tty: true }))?
+    t.post.tell(.TermOpen { n })
+    // Soon after something has happened, more is likely to.
+    let quiet: u64 = 0
+    while true {
+        let bytes = l.take()
+        if bytes.len() > 0 { quiet = 0; t.post.tell(.TermBytes { n, bytes }) }
+        let size: Option<(u64, u64)> = .None
+        while t.todo.try_recv() is .Ok(d) {
+            quiet = 0
+            match move d {
+                .Send { bytes } => l.give(bytes.view_of())?
+                .Size { rows, cols } => { size = .Some((rows, cols)) }
+                .Close => return .None
+                other => return .Some(move other)
+            }
+        }
+        if size is .Some(z) { let _ = side.call("POST", "/exec/${made.Id}/resize?h=${z.0}&w=${z.1}")? }
+        let more = l.wait_more(if quiet < 200 { 8 } else { 30 }) catch { _ => { t.post.tell(.TermEnd { n, why: "The shell has ended" }); return .None } }
+        if !more { quiet += 1 }
+    }
+    .None
+}
+
+fn typed(text: str) -> ui.InputKind { .Text { text: text.clone() } }
+
+fn sent(mut s: State) -> str {
+    let out = ""
+    for d in s.term_out { if d is .Send { bytes } { out.push(std.text.from_utf8_lossy(bytes.view_of())) } }
+    s.term_out.clear()
+    out
+}
+
+test "the terminal opens on its tab, sends keys, and closes with the page" {
+    let s = State { link: .Up }
+    let c = ui.Cmds.new<Msg>()
+    s.hear(.Boxes { list: [sample("a1", "web", "running")] })
+    update(mut s, .Enter { id: "a1" }, mut c)
+    assert !s.term_on
+    update(mut s, .Turn { tab: .Terminal }, mut c)
+    assert s.term_on && s.term_out.len() == 1
+    if s.term_out[0] is .Open { id, rows, cols, .. } { assert id == "a1" && rows > 10 && cols > 60 } else { assert false }
+    s.term_out.clear()
+    s.hear(.TermOpen { n: s.term_n })
+    s.hit(typed("l"), 0.0, 0.0, ui.Mods {})
+    s.hit(.Key { key: .Space, repeat: false }, 0.0, 0.0, ui.Mods {})
+    s.hit(typed("é"), 0.0, 0.0, ui.Mods {})
+    s.hit(.Key { key: .Enter, repeat: false }, 0.0, 0.0, ui.Mods {})
+    s.hit(.Key { key: .Char { ch: 'c' }, repeat: false }, 0.0, 0.0, ui.Mods { cmd: true })
+    s.hit(.Key { key: .Up, repeat: false }, 0.0, 0.0, ui.Mods {})
+    s.hit(.Key { key: .Escape, repeat: false }, 0.0, 0.0, ui.Mods {})
+    assert sent(mut s) == "l é\r\u{3}\u{1b}[A\u{1b}"
+    update(mut s, .Turn { tab: .Logs }, mut c)
+    assert s.term_on
+    update(mut s, .Leave, mut c)
+    assert !s.term_on && s.term_out.len() == 1 && s.term_out[0] is .Close
+}
+
+test "what a container prints cannot reach the clipboard" {
+    let s = State { link: .Up }
+    let c = ui.Cmds.new<Msg>()
+    s.hear(.Boxes { list: [sample("a1", "web", "running")] })
+    update(mut s, .Enter { id: "a1" }, mut c)
+    update(mut s, .Turn { tab: .Terminal }, mut c)
+    s.hear(.TermBytes { n: s.term_n, bytes: std.bytes.of_str("hello\u{1b}]52;c;aGk=\u{7}\u{1b}]1337;Copy=:aGk=\u{7}") })
+    assert s.copy.is_empty() && !s.paste
+    // A program that asks where the cursor is gets its answer.
+    s.term_out.clear()
+    s.hear(.TermBytes { n: s.term_n, bytes: std.bytes.of_str("\u{1b}[6n") })
+    assert sent(mut s) == "\u{1b}[1;6R"
+    // What the shell before this one still had to say is dropped.
+    s.hear(.TermBytes { n: 0, bytes: std.bytes.of_str("\u{1b}[6n") })
+    assert s.term_out.len() == 0
+    s.hit(.Key { key: .Char { ch: 'v' }, repeat: false }, 0.0, 0.0, ui.Mods { cmd: true, shift: true })
+    assert s.paste
+}
+
+test "typing in the window reaches the shell, Esc too, and Ctrl+Tab gets out" {
+    let s = State { link: .Up }
+    s.hear(.Boxes { list: [sample("a1", "web", "running")] })
+    let c = ui.Cmds.new<Msg>()
+    update(mut s, .Enter { id: "a1" }, mut c)
+    update(mut s, .Turn { tab: .Terminal }, mut c)
+    s.term_out.clear()
+    let w = ui.Scene.open<Msg>(2048, 1180.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Focus { id: TERM() }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    w.input_with(mut s, .Commit { text: "ls" }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    w.input_with(mut s, .Key { key: .Escape }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert sent(mut s) == "ls\u{1b}" && s.at == "a1"
+    w.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { cmd: true } }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert w.focused() != TERM()
+}

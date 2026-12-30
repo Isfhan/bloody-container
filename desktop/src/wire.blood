@@ -8,18 +8,21 @@ namespace desk
 pub struct Trouble { pub msg: str, pub status: u32 = 0 }
 
 /// `over` once the engine has said that it will take no more requests here.
-pub struct Line { child: std.sys.IoChild, held: std.bytes.Bytes, pub over: bool }
+/// `raw` when an answer comes as the bytes of a terminal, without Docker's frames.
+pub struct Line { child: std.sys.IoChild, held: std.bytes.Bytes, pub over: bool, pub raw: bool = false }
 
 /// Where the engine is: the full path of `wsl.exe`, so that no other program of that name can
 /// stand in for it, and the WSL distribution.
-pub struct Place { pub wsl: str, pub distro: str }
+/// The last two are for trying another engine beside the installed one.
+pub struct Place { pub wsl: str, pub distro: str, pub bctl: str = "/usr/local/bin/bctl", pub socket: str = "" }
 
 /// The program and arguments that run `bctl` with `words` there. Each argument is passed
 /// on as it is.
 fn bloody_command(at: Place, words: Vec<str>) -> std.sys.Command {
     let c = std.sys.command(at.wsl)
-    for a in ["-d", at.distro.clone(), "-u", "root", "--exec", "/usr/local/bin/bctl"] { std.sys.arg(mut c, a) }
+    for a in ["-d", at.distro.clone(), "-u", "root", "--exec", at.bctl.clone()] { std.sys.arg(mut c, a) }
     for w in words { std.sys.arg(mut c, w) }
+    if !at.socket.is_empty() { std.sys.arg(mut c, "-H"); std.sys.arg(mut c, at.socket) }
     c
 }
 
@@ -29,7 +32,7 @@ pub fn dial(at: Place) -> Line needs { std.sys.Process } fails { Trouble } {
 }
 
 /// Ends the connection and its `wsl.exe`.
-pub fn Line.hang_up(move l: Line) needs { std.sys.Process } { let Line { child, held, over } = move l; let _ = (held, over); child.abort() }
+pub fn Line.hang_up(move l: Line) needs { std.sys.Process } { let Line { child, held, over, raw } = move l; let _ = (held, over, raw); child.abort() }
 
 /// Reads more into `held`; fails when the other side has gone, with what it said on the way out.
 fn Line.fill(mut l: Line) fails { Trouble } {
@@ -94,6 +97,7 @@ fn Line.head(mut l: Line) -> Head fails { Trouble } {
         if s.is_empty() { return h }
         let low = std.text.ascii_lower_str(s)
         if low.starts_with("connection:") && low.contains("close") { l.over = true }
+        if low.starts_with("content-type:") { l.raw = low.contains("raw-stream") }
         if low.starts_with("content-length:") { h.size = std.num.parse_u64(low[15..low.len()].trim()) ?? 0 }
     }
     h
@@ -115,23 +119,59 @@ pub fn Line.call(mut l: Line, method: str, path: str, body: str = "") -> str fai
     let text = std.text.from_utf8_lossy(l.held.view_of()[0..h.size])
     l.held.consume(h.size)
     // 304 is Docker's answer when there was nothing to do.
-    if h.status >= 400 {
-        let said: Said = std.json.decode(text) ?? Said {}
-        fail Trouble { msg: if said.message.is_empty() { "The engine answered ${h.status}." } else { said.message.clone() }, status: h.status }
-    }
+    if h.status >= 400 { fail refused(text, h.status) }
     text
 }
 
-/// Starts an answer that goes on until this side closes; read it with `next`.
-pub fn Line.follow(mut l: Line, path: str) fails { Trouble } {
-    l.send("GET", path, "")?
+fn refused(text: str, status: u32) -> Trouble {
+    let said: Said = std.json.decode(text) ?? Said {}
+    Trouble { msg: if said.message.is_empty() { "The engine answered $status." } else { said.message.clone() }, status }
+}
+
+/// Starts an answer that goes on until either side closes; read it with `next`, `rows` or `take`.
+pub fn Line.follow(mut l: Line, path: str, method: str = "GET", body: str = "") fails { Trouble } {
+    l.send(method, path, body)?
     let h = l.head()?
-    if h.status != 200 { fail Trouble { msg: "The engine answered ${h.status}.", status: h.status } }
+    if h.status != 200 && h.status != 101 {
+        while l.held.len() < h.size { l.fill()? }
+        fail refused(std.text.from_utf8_lossy(l.held.view_of()[0..h.size]), h.status)
+    }
+}
+
+fn copied(b: [u8]) -> Vec<u8> { std.slice.to_vec(b) }
+
+/// Everything that has arrived.
+pub fn Line.take(mut l: Line) -> Vec<u8> {
+    let out = copied(l.held.view_of())
+    l.held.consume(l.held.len())
+    out
+}
+
+pub fn Line.give(mut l: Line, bytes: [u8]) fails { Trouble } { l.child.write_all(bytes) catch { e => fail Trouble { msg: "Cannot reach the engine: $e" } } }
+
+/// The whole log lines that have arrived; with `all`, the start of the last one too.
+pub fn Line.rows(mut l: Line, all: bool = false) -> Vec<LogRow> {
+    if !l.raw { return l.frames() }
+    let out: Vec<LogRow> = []
+    let from: u64 = 0
+    let held = l.held.view_of()
+    for i in 0..held.len() { if held[i] == '\n' { out.push(LogRow { text: plain(shown_of(std.text.from_utf8_lossy(held[from..i]))) }); from = i + 1 } }
+    if all && from < held.len() { out.push(LogRow { text: plain(shown_of(std.text.from_utf8_lossy(held[from..held.len()]))) }); from = held.len() }
+    l.held.consume(from)
+    out
+}
+
+/// What a terminal would show of a line: a carriage return goes back to its start.
+fn shown_of(s: str) -> str {
+    let parts = s.split("\r")
+    let i = parts.len()
+    while i > 0 { i -= 1; if !parts[i].is_empty() { return parts[i].clone() } }
+    ""
 }
 
 /// The whole log lines that have arrived. Docker frames each with its stream, 1 or 2, three
 /// zeros and a length.
-pub fn Line.frames(mut l: Line) -> Vec<LogRow> {
+fn Line.frames(mut l: Line) -> Vec<LogRow> {
     let out: Vec<LogRow> = []
     while l.held.len() >= 8 {
         let h = l.held.view_of()
@@ -142,6 +182,8 @@ pub fn Line.frames(mut l: Line) -> Vec<LogRow> {
     }
     out
 }
+
+test "a line drawn over itself shows its last form" { assert shown_of("10%\r50%\r100%\r") == "100%" && shown_of("plain") == "plain" && shown_of("\r").is_empty() }
 
 test "what wsl.exe says is UTF-16" {
     assert spoken([87, 0, 83, 0, 76, 0, 13, 0, 10, 0]) == "WSL"

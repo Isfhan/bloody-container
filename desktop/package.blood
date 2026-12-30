@@ -8,9 +8,19 @@ Package {
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "ui.terminal", source: .Blood, allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "vt", source: .Blood }
+    ]
+    // What `ui.terminal` brings along. The app itself opens no network connection.
+    grants: [
+        Grant { via: ["ui.terminal", "http"], source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["ui.terminal", "pty"], source: .Blood, allow_ffi: true }
+        Grant { via: ["ui.terminal", "http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["ui.terminal", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["ui.terminal", "http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
     ffi: Ffi {
-        symbols: ["GetCurrentThreadId", "PostThreadMessageW", "ShellExecuteW", "RegGetValueW"]
+        symbols: ["GetCurrentThreadId", "PostThreadMessageW", "ShellExecuteW", "RegGetValueW", "FindWindowExW", "GetWindowThreadProcessId", "IsIconic"]
         windows: Link { libs: ["user32", "shell32", "advapi32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
     windows: Windows { icon: "bloody-container.ico", product: "Bloody Container", description: "Bloody Container" }

@@ -4,11 +4,12 @@ namespace desk
 
 // The engine's answers. Field names are Docker's.
 @derive(std.Json, Eq) pub struct Port { IP: str = "", PrivatePort: u32 = 0, PublicPort: u32 = 0, Type: str = "tcp" }
-@derive(std.Json, Eq) pub struct Listed { Id: str, Names: Vec<str> = [], Image: str = "", Ports: Vec<Port> = [], State: str = "", Status: str = "" }
+@derive(std.Json, Eq) pub struct Listed { Id: str, Names: Vec<str> = [], Image: str = "", Ports: Vec<Port> = [], State: str = "", Status: str = "", Mounts: Vec<Mounted> = [] }
+@derive(std.Json, Eq) pub struct Mounted { Type: str = "", Name: str = "", Destination: str = "" }
 @derive(std.Json) pub struct Load { id: str, started_ns: i64 = 0, cpu_ns: u64, memory: u64, limit: u64, pids: u64 }
 @derive(std.Json) pub struct Loads { time_ns: i64, cpus: u64, containers: Vec<Load> }
 
-pub struct Box { pub id: str, pub name: str, pub image: str, pub state: str, pub status: str, pub ports: Vec<Port> }
+pub struct Box { pub id: str, pub name: str, pub image: str, pub state: str, pub status: str, pub ports: Vec<Port>, pub volumes: Vec<str> = [] }
 
 /// The last readings of one running container.
 pub struct Trend { pub up_s: u64, pub cpu_ns: u64, pub time_ns: i64, pub memory: u64, pub limit: u64, pub pids: u64, pub cpu: Vec<f32>, pub mem: Vec<f32> }
@@ -17,32 +18,56 @@ const KEPT: u64 = 120
 
 @derive(std.Json, Eq) pub struct Picture { Id: str, RepoTags: Vec<str> = [], Created: i64 = 0, Size: u64 = 0 }
 
+@derive(std.Json) pub struct Volumes { Volumes: Vec<Volume> = [] }
+@derive(std.Json) pub struct Volume { Name: str, CreatedAt: str = "", UsageData: Option<VolumeUse> = .None }
+@derive(std.Json) pub struct VolumeUse { Size: i64 = 0, RefCount: i64 = 0 }
+/// The room everything takes on the disk.
+@derive(std.Json) pub struct Room { LayersSize: u64 = 0, Images: Vec<Picture> = [], Containers: Vec<RoomBox> = [], Volumes: Vec<Volume> = [] }
+@derive(std.Json) pub struct RoomBox { Id: str, State: str = "", SizeRw: u64 = 0 }
+@derive(std.Json) pub struct Freed { SpaceReclaimed: u64 = 0 }
+@derive(std.Json) pub struct Engine {
+    ServerVersion: str = "", Containers: u64 = 0, ContainersRunning: u64 = 0, ContainersPaused: u64 = 0, ContainersStopped: u64 = 0, Images: u64 = 0
+    Driver: str = "", LoggingDriver: str = "", CgroupVersion: str = "", KernelVersion: str = "", OperatingSystem: str = "", Architecture: str = "", NCPU: u64 = 0, MemTotal: u64 = 0, DockerRootDir: str = "", SecurityOptions: Vec<str> = []
+}
+/// One line of the answer to a pull.
+@derive(std.Json) pub struct Step { status: str = "", id: str = "", progressDetail: Option<StepSize> = .None, error: str = "" }
+@derive(std.Json) pub struct StepSize { current: u64 = 0, total: u64 = 0 }
+
+/// An image on its way: its layers, by ID.
+pub struct Fetch { pub parts: Map<str, Part> = Map.new() }
+@derive(Copy) pub struct Part { pub now: u64 = 0, pub total: u64 = 0, pub stage: Stage = .Waiting }
+@derive(Copy, Eq) pub enum Stage { Waiting, Arriving, Unpacking, Done }
+
 // What `inspect` says, as far as the app shows it.
 @derive(std.Json) pub struct Facts { Id: str, Created: str = "", State: FactState = FactState {}, HostConfig: FactHost = FactHost {}, Mounts: Vec<FactMount> = [], Config: FactConfig = FactConfig {}, NetworkSettings: FactNets = FactNets {} }
 @derive(std.Json) pub struct FactState { Status: str = "", Pid: i64 = 0, ExitCode: i64 = 0, OOMKilled: bool = false, StartedAt: str = "" }
-@derive(std.Json) pub struct FactHost { NetworkMode: str = "", Memory: u64 = 0, NanoCpus: u64 = 0, PidsLimit: u64 = 0, ReadonlyRootfs: bool = false, Privileged: bool = false }
+@derive(std.Json) pub struct FactHost { NetworkMode: str = "", Memory: u64 = 0, NanoCpus: u64 = 0, PidsLimit: u64 = 0, ReadonlyRootfs: bool = false, Privileged: bool = false, RestartPolicy: Policy = Policy {} }
+@derive(std.Json) pub struct Policy { Name: str = "no", MaximumRetryCount: u64 = 0 }
 @derive(std.Json) pub struct FactMount { Source: str = "", Destination: str = "", RW: bool = true }
-@derive(std.Json) pub struct FactConfig { Hostname: str = "", User: str = "", Env: Vec<str> = [], Cmd: Vec<str> = [], WorkingDir: str = "" }
+@derive(std.Json) pub struct FactConfig { Hostname: str = "", User: str = "", Env: Vec<str> = [], Cmd: Vec<str> = [], WorkingDir: str = "", Tty: bool = false }
 @derive(std.Json) pub struct FactNets { Networks: Map<str, FactNet> = Map.new() }
 @derive(std.Json) pub struct FactNet { IPAddress: str = "" }
 
 // What `create` is asked for.
 @derive(std.Json) struct NewBox { Image: str, Env: Vec<str>, HostConfig: NewHost }
-@derive(std.Json) struct NewHost { PortBindings: Map<str, Vec<NewPort>> }
+@derive(std.Json) struct NewHost { PortBindings: Map<str, Vec<NewPort>>, RestartPolicy: Policy }
 @derive(std.Json) struct NewPort { HostPort: str }
+@derive(std.Json) struct NewVolume { Name: str }
+/// What the Run form offers for when the container ends, as the engine calls it.
+const AGAIN: [str; 4] = ["no", "on-failure", "unless-stopped", "always"]
 
 /// `Look` asks for the facts of a container, `Pictures` for the images, `Unload` deletes one,
-/// `Create` makes a container and starts it.
-@derive(Copy, Eq) pub enum Act { Start, Stop, Restart, Remove, Look, Pictures, Pull, Unload, Create }
+/// `Create` makes a container and starts it, `Room` measures the disk, the `Prune`s clean up.
+@derive(Copy, Eq) pub enum Act { Start, Stop, Restart, Pause, Resume, Rename, Remove, Look, Pictures, Pull, Unload, Create, Volumes, MakeVolume, DropVolume, Room, Info, PruneBoxes, PruneUnnamed, PruneImages, PruneVolumes }
 pub struct Job { pub act: Act, pub id: str, pub name: str, pub body: str = "" }
 
 pub struct LogRow { pub text: str, pub err: bool = false }
 /// Older lines than this many are let go.
 const LOG_KEPT: u64 = 100_000
 
-@derive(Copy, Eq) pub enum Page { Containers, Images }
-@derive(Copy, Eq) pub enum Tab { Logs, Stats, Details }
-@derive(Copy, Eq) pub enum Field { Find, LogFind, Pull, Name, Ports, Env }
+@derive(Copy, Eq) pub enum Page { Containers, Images, Volumes, Cleanup, Health }
+@derive(Copy, Eq) pub enum Tab { Logs, Terminal, Stats, Details }
+@derive(Copy, Eq) pub enum Field { Find, LogFind, Pull, Name, Ports, Env, Volume, NewName }
 
 /// What the background threads report.
 pub enum News {
@@ -53,6 +78,15 @@ pub enum News {
     Loads { now: Loads }
     Pictures { list: Vec<Picture> }
     Facts { id: str, text: str }
+    Step { id: str, step: Step }
+    Volumes { list: Vec<Volume> }
+    Room { room: Room }
+    Info { info: Engine }
+    Freed { bytes: u64 }
+    /// `n` tells one terminal from the one before it.
+    TermOpen { n: u64 }
+    TermBytes { n: u64, bytes: Vec<u8> }
+    TermEnd { n: u64, why: str }
     LogStart { id: str }
     LogRows { id: str, rows: Vec<LogRow> }
     LogEnd { id: str }
@@ -83,6 +117,18 @@ pub enum Msg {
     Open { port: u32 }
     Light
     Heard
+    StopPull { id: str }
+    MakeVolume
+    AskRename { id: str }
+    Rename
+    Again { which: u64 }
+    /// Asks before, and then does, a clean-up.
+    AskSweep { act: Act }
+    Sweep { act: Act }
+    /// Something typed or done with the mouse in the terminal.
+    Hit { kind: ui.InputKind, x: f32, y: f32, mods: ui.Mods }
+    NewTerm
+    LeaveTerm
 }
 
 pub struct State {
@@ -138,7 +184,48 @@ pub struct State {
     pub run_ports: ui.TextField = ui.TextField {}
     pub run_env: ui.TextField = ui.TextField {}
     pub run_why: str = ""
+    /// Position in `AGAIN`.
+    pub run_again: u64 = 0
+
+    /// The images on their way, and those to give up.
+    pub fetches: Map<str, Fetch> = Map.new()
+    pub stops: Vec<str> = []
+
+    pub volumes: Vec<Volume> = []
+    pub volumed: bool = false
+    pub new_volume: ui.TextField = ui.TextField {}
+    pub doomed_volume: str = ""
+    pub room: Option<Room> = .None
+    pub info: Option<Engine> = .None
+    /// The clean-up the user is about to do, and what the last one gave back.
+    pub sweep: Option<Act> = .None
+    pub note: str = ""
+
+    /// The container being renamed, while its form is open.
+    pub renaming: str = ""
+    pub new_name: ui.TextField = ui.TextField {}
+    pub rename_why: str = ""
+    /// Where the engine is, for the Health page.
+    pub place: str = ""
+
+    /// The terminal: `pane` holds its screen while `term_on`; `term_live` once the shell runs.
+    pub pane: ui.terminal.PaneState = ui.terminal.PaneState.new(24, 80, .Dark)
+    pub cells: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
+    pub term_n: u64 = 0
+    pub term_on: bool = false
+    pub term_live: bool = false
+    pub term_end: str = ""
+    pub term_out: Vec<TermDo> = []
+    pub term_wheel: f32 = 0.0
+    /// The pane wants what is on the clipboard.
+    pub paste: bool = false
+    pub win_w: f32 = 1180.0
+    pub win_h: f32 = 700.0
+    pub now_ns: u64 = 0
 }
+
+/// Whether its processes exist, moving or not.
+pub fn alive(state: str) -> bool { state == "running" || state == "paused" || state == "restarting" }
 
 /// Text from an image or a container is not trusted: no control or direction-changing
 /// characters, and no more than fits a row.
@@ -164,7 +251,7 @@ pub fn State.shown(s: State) -> Vec<u64> {
     let out: Vec<u64> = []
     for i in 0..s.boxes.len() {
         let b = s.boxes[i]
-        if s.only_running && b.state != "running" { continue }
+        if s.only_running && !alive(b.state) { continue }
         let hit = want.is_empty() || std.text.lower(b.name).contains(want) || std.text.lower(b.image).contains(want) || b.id.starts_with(want)
         if !hit { for p in b.ports { if "${p.PublicPort}" == want { hit = true } } }
         if hit { out.push(i) }
@@ -202,6 +289,61 @@ pub fn State.log_first(s: State, fit: u64) -> u64 {
     if s.log_follow { last } else { std.num.min(s.log_top.to_u64(), last) }
 }
 
+/// Whether a question lies over the page.
+fn State.asking(s: State) -> bool { !s.doomed.is_empty() || !s.doomed_image.is_empty() || !s.doomed_volume.is_empty() || !s.renaming.is_empty() || !s.run.is_empty() || s.sweep.is_some() }
+
+fn State.keep(mut s: State) { s.doomed = ""; s.doomed_image = ""; s.doomed_volume = ""; s.renaming = ""; s.run = ""; s.sweep = .None }
+
+/// The names of the containers that have this volume.
+pub fn State.users_of_volume(s: State, name: str) -> Vec<str> { let out: Vec<str> = []; for b in s.boxes { if b.volumes.contains(name) { out.push(b.name.clone()) } }; out }
+
+/// What a clean-up would delete: how many things, and at most how many bytes.
+pub fn State.spare(s: State, act: Act) -> (u64, u64) {
+    let (n, size) = (0u64, 0u64)
+    let .Some(r) = s.room else { return (0, 0) }
+    match act {
+        .PruneBoxes => for c in r.Containers { if !alive(c.State) { n += 1; size += c.SizeRw } }
+        .PruneUnnamed => for p in r.Images { if p.RepoTags.len() == 0 && users_of(s, p) == 0 { n += 1; size += p.Size } }
+        .PruneImages => for p in r.Images { if users_of(s, p) == 0 { n += 1; size += p.Size } }
+        .PruneVolumes => for v in r.Volumes { if v.UsageData is .Some(u) { if u.RefCount <= 0 { n += 1; size += std.num.max(u.Size, 0i64).to_u64() } } }
+        _ => ()
+    }
+    (n, size)
+}
+
+/// Takes in one line of a pull.
+fn Fetch.note(mut f: Fetch, st: Step) {
+    if st.id.is_empty() || st.status.starts_with("Pulling from") { return }
+    let p = f.parts.lookup(st.id) ?? Part {}
+    match st.status {
+        "Already exists" | "Pull complete" => { p.stage = .Done; p.now = p.total }
+        "Extracting" => { p.stage = .Unpacking; p.now = p.total }
+        "Downloading" => { p.stage = .Arriving; if st.progressDetail is .Some(d) { p.now = d.current; p.total = d.total } }
+        _ => ()
+    }
+    f.parts.insert(st.id.clone(), p)
+}
+
+/// How much of it is here, from 0 to 1. The size of a layer is unknown until it begins to
+/// arrive, so each counts the same; unpacking is the last tenth.
+pub fn Fetch.share(f: Fetch) -> f32 {
+    let sum: f32 = 0.0
+    for id in f.parts.keys_view() {
+        if f.parts.lookup(id) is .Some(p) {
+            sum += match p.stage { .Waiting => 0.0, .Arriving => if p.total == 0 { 0.0 } else { std.num.min((p.now.to_f64() / p.total.to_f64()).to_f32(), 1.0) * 0.9 }, .Unpacking => 0.9, .Done => 1.0 }
+        }
+    }
+    if f.parts.len() == 0 { 0.0 } else { sum / f.parts.len().to_f32() }
+}
+
+pub fn Fetch.text(f: Fetch) -> str {
+    let (done, bytes, opening) = (0u64, 0u64, false)
+    for id in f.parts.keys_view() { if f.parts.lookup(id) is .Some(p) { bytes += p.now; if p.stage == .Done { done += 1 }; if p.stage == .Unpacking { opening = true } } }
+    if f.parts.len() == 0 { return "Asking the registry" }
+    let of = "$done of ${f.parts.len()} layers"
+    if bytes == 0 { of } else if opening { "$of, ${human(bytes)} here, unpacking" } else { "$of, ${human(bytes)} so far" }
+}
+
 fn State.ask(mut s: State, act: Act, id: str, name: str) { s.jobs.push(Job { act, id: id.clone(), name: name.clone() }) }
 
 /// The ports of the form, "8080:80 53:53/udp", as `create` wants them.
@@ -230,12 +372,17 @@ fn is_safe(s: str) -> bool {
     !s.is_empty()
 }
 
+/// A name for a container or a volume.
+fn is_name(s: str) -> bool { is_safe(s) && !s.contains("/") && !s.contains(":") && !s.contains("@") }
+const NAME_RULE: str = "A name can have letters, digits, dots, dashes and underscores."
+
 /// The command that does what the form does.
 pub fn State.run_command(s: State) -> str {
     let out: str = "bctl run -d"
     if !s.run_name.value.trim().is_empty() { out.push(" --name ${s.run_name.value.trim()}") }
     for p in words(s.run_ports.value) { out.push(" -p $p") }
     for e in words(s.run_env.value) { out.push(" -e $e") }
+    if s.run_again != 0 { out.push(" --restart ${AGAIN[s.run_again]}") }
     out.push(" ${s.run}")
     out
 }
@@ -245,7 +392,7 @@ pub fn State.hear(mut s: State, move n: News) {
     match move n {
         .Joining { why } => { s.link = .Joining; s.why = why }
         .Up => { s.link = .Up; s.why = "" }
-        .Down { why } => { s.link = .Down; s.why = tame(why); s.trends = Map.new(); s.busy = Map.new() }
+        .Down { why } => { s.link = .Down; s.why = tame(why); s.trends = Map.new(); s.busy = Map.new(); s.fetches = Map.new() }
         .Boxes { list } => {
             s.listed = true
             let boxes: Vec<Box> = []
@@ -254,13 +401,17 @@ pub fn State.hear(mut s: State, move n: News) {
                 boxes.push(Box {
                     id: c.Id.clone(), name: tame(if name.starts_with("/") { name[1..name.len()].clone() } else { name }), image: tame(c.Image),
                     state: c.State.clone(), status: tame(c.Status), ports: c.Ports.clone(),
+                    volumes: { let vs: Vec<str> = []; for m in c.Mounts { if m.Type == "volume" { vs.push(m.Name.clone()) } }; vs },
                 })
             }
             s.boxes = boxes
             if !s.doomed.is_empty() && s.box(s.doomed).is_none() { s.doomed = "" }
+            // Something has happened, so what else is on screen may have changed too.
+            if s.page == .Images { s.ask(.Pictures, "", "") }
+            if s.page == .Volumes { s.ask(.Volumes, "", "") }
             if !s.at.is_empty() {
                 if s.box(s.at) is .Some(b) {
-                    let up = b.state == "running"
+                    let up = alive(b.state)
                     let id = s.at.clone()
                     s.ask(.Look, id, "")
                     // Started again: its log goes on.
@@ -274,14 +425,15 @@ pub fn State.hear(mut s: State, move n: News) {
             s.cpus = now.cpus
             for l in now.containers {
                 let t = Trend { up_s: if now.time_ns > l.started_ns { ((now.time_ns - l.started_ns) / 1_000_000_000).to_u64() } else { 0 }, cpu_ns: l.cpu_ns, time_ns: now.time_ns, memory: l.memory, limit: l.limit, pids: l.pids, cpu: [], mem: [] }
-                if s.trends.get_view(l.id) is .Some(was) {
+                // After a gap, such as while the window was minimised, the history starts again.
+                if s.trends.get_view(l.id) is .Some(was) { if now.time_ns - was.time_ns < 5_000_000_000 {
                     t.cpu = was.cpu.clone()
                     t.mem = was.mem.clone()
                     seen = true
                     if now.time_ns > was.time_ns && l.cpu_ns >= was.cpu_ns {
                         t.cpu.push(((l.cpu_ns - was.cpu_ns).to_f64() * 100.0 / (now.time_ns - was.time_ns).to_f64()).to_f32())
                     }
-                }
+                } else { s.all_cpu = []; s.all_mem = [] } }
                 t.mem.push(l.memory.to_f32())
                 trim(mut t.cpu)
                 trim(mut t.mem)
@@ -293,6 +445,14 @@ pub fn State.hear(mut s: State, move n: News) {
             if seen || now.containers.len() == 0 { s.all_cpu.push(cpu); s.all_mem.push(mem); trim(mut s.all_cpu); trim(mut s.all_mem) }
         }
         .Pictures { list } => { s.pictures = list; s.pictured = true }
+        .Step { id, step } => if s.busy.contains(id) { let f = s.fetches.remove(id) ?? Fetch {}; f.note(step); s.fetches.insert(id, f) }
+        .Volumes { list } => { s.volumes = list; s.volumed = true }
+        .Room { room } => { s.room = .Some(room) }
+        .Info { info } => { s.info = .Some(info) }
+        .Freed { bytes } => { s.note = if bytes == 0 { "Done. It took no room on the disk." } else { "Done. ${human(bytes)} given back." } }
+        .TermOpen { n } => if n == s.term_n { s.term_live = true }
+        .TermBytes { n, bytes } => if n == s.term_n && s.term_on { s.term_feed(bytes.view_of()) }
+        .TermEnd { n, why } => if n == s.term_n { s.term_live = false; s.term_end = tame(why) }
         .Facts { id, text } => if id == s.at { if (try std.json.decode<Facts>(text)) is .Ok(f) { s.facts = .Some(f.clone()) }; s.facts_text = text }
         .LogStart { id } => if id == s.at { s.log = []; s.hits = []; s.log_live = true }
         .LogRows { id, rows } => if id == s.at {
@@ -308,13 +468,20 @@ pub fn State.hear(mut s: State, move n: News) {
         .LogEnd { id } => if id == s.at { s.log_live = false }
         .Done { id, name, act, error } => {
             let _ = s.busy.remove(id)
+            let _ = s.fetches.remove(id)
             if act == .Create && error.is_none() { s.page = .Containers }
+            // What was deleted or made takes a different amount of room now.
+            if act == .MakeVolume || act == .DropVolume || act == .PruneBoxes || act == .PruneUnnamed || act == .PruneImages || act == .PruneVolumes { s.ask(.Room, "", "") }
             if error is .Some(e) {
-                let what: str = match act { .Start => "start", .Stop => "stop", .Restart => "restart", .Remove | .Unload => "delete", .Pull => "get", .Create => "run", .Look => "inspect", .Pictures => "list images" }
+                let what: str = match act {
+                    .Start => "start", .Stop => "stop", .Restart => "restart", .Pause => "pause", .Resume => "resume", .Rename => "rename", .Remove | .Unload | .DropVolume => "delete"
+                    .Pull => "get", .Create => "run", .Look => "inspect", .MakeVolume => "create", .Pictures => "list the images", .Volumes => "list the volumes", .Room => "measure the disk"
+                    .Info => "ask the engine about itself", .PruneBoxes | .PruneUnnamed | .PruneImages | .PruneVolumes => "delete"
+                }
                 let said = tame(e)
                 // The engine names an image as it was asked to: by its ID.
                 if act == .Unload { said = said.replace(id, name) }
-                s.error = "Could not $what $name: $said"
+                s.error = if name.is_empty() { "Could not $what: $said" } else { "Could not $what $name: $said" }
             }
         }
     }
@@ -330,6 +497,7 @@ fn State.leave(mut s: State) {
     s.hits = []
     s.log_live = false
     s.want_log = .Some("")
+    s.close_term()
 }
 
 /// Changes the state as the user asked.
@@ -342,11 +510,17 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             .Name => { let _ = s.run_name.apply_change(change); s.run_why = "" }
             .Ports => { let _ = s.run_ports.apply_change(change); s.run_why = "" }
             .Env => { let _ = s.run_env.apply_change(change); s.run_why = "" }
+            .Volume => { let _ = s.new_volume.apply_change(change) }
+            .NewName => { let _ = s.new_name.apply_change(change); s.rename_why = "" }
         }
         .Go { page } => {
             if !s.at.is_empty() { s.leave() }
             s.page = page
+            s.note = ""
             if page == .Images { s.ask(.Pictures, "", "") }
+            if page == .Volumes { s.ask(.Volumes, "", "") }
+            if page == .Volumes || page == .Cleanup { s.ask(.Room, "", "") }
+            if page == .Health { s.ask(.Info, "", "") }
         }
         .Enter { id } => {
             s.leave()
@@ -358,7 +532,16 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.ask(.Look, id, "")
         }
         .Leave => s.leave()
-        .Turn { tab } => { s.tab = tab }
+        .Turn { tab } => {
+            s.tab = tab
+            if tab == .Terminal {
+                if !s.term_on { if s.box(s.at) is .Some(b) { if b.state == "running" { s.open_term() } } }
+                if s.term_on { cmds.focus(TERM()) }
+            }
+        }
+        .NewTerm => { s.open_term(); cmds.focus(TERM()) }
+        .LeaveTerm => cmds.focus(TABS())
+        .Hit { kind, x, y, mods } => s.hit(kind, x, y, mods)
         .Scroll { by, fit } => {
             let last = if s.hits.len() > fit { (s.hits.len() - fit).to_f32() } else { 0.0 }
             let from = if s.log_follow { last } else { std.num.min(s.log_top, last) }
@@ -377,15 +560,45 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.ask(.Pull, name, name)
             s.pull.set("")
         }
-        .AskRun { image } => { s.run = image; s.run_why = ""; s.run_name.set(""); s.run_ports.set(""); s.run_env.set("") }
+        .AskRun { image } => { s.run = image; s.run_why = ""; s.run_name.set(""); s.run_ports.set(""); s.run_env.set(""); s.run_again = 0 }
+        .Again { which } => { s.run_again = which }
+        .StopPull { id } => s.stops.push(id)
+        .MakeVolume => {
+            let name = s.new_volume.value.trim().clone()
+            if name.is_empty() { return }
+            if !is_name(name) { s.error = NAME_RULE; return }
+            s.error = ""
+            s.jobs.push(Job { act: .MakeVolume, id: "", name: name.clone(), body: std.json.encode(NewVolume { Name: name }) })
+            s.new_volume.set("")
+        }
+        .AskRename { id } => if s.box(id) is .Some(b) { s.new_name.set(b.name); s.renaming = id; s.rename_why = "" }
+        .Rename => {
+            let name = s.new_name.value.trim().clone()
+            if !is_name(name) { s.rename_why = NAME_RULE; return }
+            let id = s.renaming.clone()
+            s.renaming = ""
+            if s.box(id) is .Some(b) { if b.name != name && !s.busy.contains(id) {
+                s.error = ""
+                s.busy.insert(id.clone(), .Rename)
+                s.jobs.push(Job { act: .Rename, id, name: b.name.clone(), body: name })
+            } }
+        }
+        .AskSweep { act } => { s.sweep = .Some(act); s.note = "" }
+        .Sweep { act } => {
+            s.sweep = .None
+            if s.link != .Up || s.busy.contains("sweep") { return }
+            s.error = ""
+            s.busy.insert("sweep", act)
+            s.ask(act, "sweep", match act { .PruneBoxes => "the stopped containers", .PruneUnnamed => "the unnamed images", .PruneImages => "the unused images", _ => "the unused volumes" })
+        }
         .Run => {
             let name = s.run_name.value.trim().clone()
-            if !name.is_empty() && (!is_safe(name) || name.contains("/") || name.contains(":") || name.contains("@")) { s.run_why = "A name can have letters, digits, dots, dashes and underscores."; return }
+            if !name.is_empty() && !is_name(name) { s.run_why = NAME_RULE; return }
             for e in words(s.run_env.value) { if !e.contains("=") { s.run_why = "\"$e\" is not a variable. Write KEY=value"; return } }
             match ports_of(s.run_ports.value) {
                 .Err(why) => { s.run_why = why }
                 .Ok(ports) => {
-                    let body = std.json.encode(NewBox { Image: s.run.clone(), Env: words(s.run_env.value), HostConfig: NewHost { PortBindings: ports } })
+                    let body = std.json.encode(NewBox { Image: s.run.clone(), Env: words(s.run_env.value), HostConfig: NewHost { PortBindings: ports, RestartPolicy: Policy { Name: AGAIN[s.run_again].clone() } } })
                     s.jobs.push(Job { act: .Create, id: s.run.clone(), name: name, body })
                     s.error = ""
                     s.run = ""
@@ -394,7 +607,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Seek => cmds.focus(if s.at.is_empty() { FIND_FIELD() } else { LOG_FIND() })
         .Clear => {
-            if !s.run.is_empty() { s.run = "" } else if !s.doomed_image.is_empty() { s.doomed_image = "" } else if !s.error.is_empty() { s.error = "" } else if !s.at.is_empty() {
+            if s.asking() { s.keep() } else if !s.error.is_empty() { s.error = "" } else if !s.at.is_empty() {
                 if s.log_find.value.is_empty() { s.leave() } else { s.log_find.set(""); s.hits = []; s.note_hits(0) }
             } else { s.find.set("") }
         }
@@ -408,17 +621,19 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 if s.link == .Up && !s.busy.contains(id) { s.error = ""; s.busy.insert(id.clone(), act); s.ask(act, id, name) }
                 return
             }
+            s.doomed_volume = ""
             if s.link != .Up || s.busy.contains(id) { return }
+            if act == .DropVolume { if is_name(id) { s.error = ""; s.busy.insert(id.clone(), act); s.ask(act, id, id) }; return }
             if s.box(id) is .Some(b) {
                 s.error = ""
                 s.busy.insert(id.clone(), act)
                 s.jobs.push(Job { act, id, name: b.name.clone() })
             }
         }
-        .Ask { id } => { if s.page == .Images && s.at.is_empty() { s.doomed_image = id } else { s.doomed = id } }
-        .Keep => { s.doomed = ""; s.doomed_image = ""; s.run = "" }
+        .Ask { id } => { if !s.at.is_empty() || s.page == .Containers { s.doomed = id } else if s.page == .Images { s.doomed_image = id } else { s.doomed_volume = id } }
+        .Keep => s.keep()
         .Open { port } => s.open.push(port)
-        .Light => { s.light = !s.light }
+        .Light => { s.light = !s.light; s.dress_term() }
         .Heard => ()
     }
 }
