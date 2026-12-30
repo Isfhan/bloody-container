@@ -206,14 +206,14 @@ export function start(canvas, story, beats, tags) {
             const c = wire.clone(); c.position.x = 0; c.visible = true; g.add(c)
             g.visible = false; g.userData.y = PLATE_TOP + R * k * .97; scene.add(g); others.push(g); halos.push(halo(x)); addSparks(x)
         }
-        dirty = true
+        renderer.compile(scene, camera)
     }
 
     //        turn  tilt far  looking at
     const eye = [[-37, 17, 15.2, 0, 1.28, 0], [-16, 20, 18.5, 0, 1.75, .3], [12, 10, 11.2, -.35, 1.3, 0], [41, 22, 16.2, 1.1, .75, 1.5],
         [20, 24, 13, .1, 1, .35], [5, 9, 11.6, 0, 1.4, 0], [-17, 15, 29, .3, 1.1, 1]]
     const gone = new T.Vector3(), aim = new T.Vector3()
-    let W = 0, HT = 0, phone = false, want = 0, at = 0, px = 0, py = 0, sx = 0, sy = 0, dirty = true, shown = true, last = 0, running = 0
+    let W = 0, HT = 0, phone = false, want = 0, at = 0, px = 0, py = 0, sx = 0, sy = 0, shown = true, last = 0, running = 0
     let sag = 0, sagV = 0, wasY = 9, arrive = 0, age = 9, glow = 0, jolt = 0, clock = 0, slow = 0, ratio = 0, touched = 0, nightWas = -1
     const inside = new T.Vector3()
 
@@ -271,14 +271,14 @@ export function start(canvas, story, beats, tags) {
 
         const i = clamp(Math.floor(t), 0, eye.length - 2), k = ease(t - i), e = eye[i].map((a, j) => mix(a, eye[i + 1][j], k))
         const mid = Math.sin(k * Math.PI), turn = (e[0] + sx * 6) * Math.PI / 180, tilt = (e[1] + mid * 2 - sy * 3) * Math.PI / 180
-        const r = e[2] * (1 + .06 * mid) * Math.max(1, (phone ? 1.02 : 1.5) / (W / HT)) * (phone && t > 5 ? mix(1, 1.5, t - 5) : 1)
+        const r = e[2] * (1 + .06 * mid) * Math.max(1, (phone ? 1.02 : 1.5) / (W / HT)) * (phone ? Math.max(1, W / HT / .56) * mix(1, mix(1.22, .98, clamp((HT / W - 1.9) / .26)), 1 - clamp(t)) * (t > 5 ? mix(1, 1.42, t - 5) : 1) : 1)
         aim.set(e[3], e[4], e[5])
         camera.position.set(aim.x + Math.sin(turn) * Math.cos(tilt) * r, aim.y + Math.sin(tilt) * r, aim.z + Math.cos(turn) * Math.cos(tilt) * r)
         if (jolt > .01) camera.position.y += Math.sin(clock * 46) * jolt * .05
         camera.lookAt(aim)
         below.position.set(camera.position.x, -camera.position.y, camera.position.z); below.lookAt(aim.x, -aim.y, aim.z)
         const first = 1 - clamp(t), wide = ease(t - 5)
-        camera.setViewOffset(W, HT, phone ? 0 : -W * mix(mix(.17, .15, first), .02, wide), HT * (phone ? mix(.2, -.02, first) : mix(0, -.13, first + wide)), W, HT)
+        camera.setViewOffset(W, HT, phone ? 0 : -W * mix(mix(.17, .15, first), .02, wide), HT * (phone ? mix(.2, HT / W > 2 ? .045 : .02, first) : mix(0, -.13, first + wide)), W, HT)
 
         camera.updateMatrixWorld(); below.projectionMatrix.copy(camera.projectionMatrix); below.projectionMatrix.elements[9] *= -1; below.projectionMatrixInverse.copy(below.projectionMatrix).invert()
         if (Math.abs(night - nightWas) > .002) { nightWas = night; story.style.setProperty('--night', night.toFixed(3)); story.classList.toggle('dark', night > .5) }

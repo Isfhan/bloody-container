@@ -137,11 +137,12 @@ footer { background: var(--sheet); padding: 7vh var(--side); display: grid; grid
 footer p { margin: 0; font-size: 1.05rem }
 
 @media (min-width: 820px) and (max-width: 1240px) {
-  .live .words { max-width: 35vw } .live .beat:last-child .words { max-width: 36rem }
+  .live .words { max-width: 31vw } .live .beat:last-child .words { max-width: 36rem }
   .live .hero .words { max-width: 29vw }
   .hero .lead { font-size: 1.2rem } .words h2 { font-size: 2.8rem } .words p { font-size: 1.12rem }
   .swap { grid-template-columns: minmax(0, 1fr) } .big { justify-self: start }
 }
+@media (min-width: 1700px) { .words p { font-size: 1.45rem } .words { max-width: 35rem } body { font-size: 1.25rem } .hero .small { font-size: 1.15rem } }
 /* A phone, or any window taller than wide: the picture above, the words below. */
 @media (max-width: 819px) {
   nav a:not(.keep) { display: none }
@@ -161,6 +162,7 @@ footer p { margin: 0; font-size: 1.05rem }
 @media (max-width: 819px) and (max-aspect-ratio: 115/100) {
   h1 { white-space: normal; font-size: 29vw; line-height: .82 }
   .live .hero { padding-bottom: 4vh }
+  @media (min-width: 560px) { h1 { font-size: 21vw } .live .hero .words { max-width: 34rem } .words p, .hero .lead { font-size: 1.35rem } }
   .live .beat:not(.hero) { min-height: 175vh; align-items: center }
   .live .beat:not(.hero) .words { margin-top: 44vh }
   .live .beat:last-child { padding-top: 0; align-items: center }
@@ -168,10 +170,11 @@ footer p { margin: 0; font-size: 1.05rem }
   html:not(.live) .hero { min-height: 0; padding-top: 84px }
   html:not(.live) .hero .still-pic { margin: 0 0 1.5rem }
 }
+@media (max-width: 819px) and (min-aspect-ratio: 115/100) { .live .words, .live .hero .words { max-width: 38vw } .words p, .hero .lead { font-size: 1.02rem } .words h2 { font-size: 2.1rem } .cmd code { font-size: .85rem } }
 /* A phone on its side. */
 @media (max-height: 520px) and (min-aspect-ratio: 115/100) {
   header { padding-block: 8px } .hero, html:not(.live) .hero { padding-top: 54px }
-  h1 { font-size: 13vw } .live .words { max-width: 44vw } .live .hero .words { max-width: 40vw }
+  h1 { font-size: 13vw } .live .words { max-width: 40vw } .live .hero .words { max-width: 40vw }
   .hero .lead { font-size: 1.02rem; margin-bottom: .5em } .hero .small { display: none } .go { margin: 0 }
   .words h2 { font-size: 2rem } .words p { font-size: 1rem; margin-bottom: .7em } .cmd code { font-size: .85rem }
   .live .beat { min-height: 210vh } .live .hero { min-height: 100svh; padding-bottom: 3vh } .live .beat:last-child .words { max-width: 60vw }
