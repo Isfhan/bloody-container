@@ -28,6 +28,7 @@ Bloody Container, a container engine written in Blood
   bctl info | events
   bctl daemon [-H SOCKET]                   serve the Docker API
   bctl dial-stdio [-H SOCKET]               join stdin and stdout to that API
+  bctl mcp [--allow-write]                  let an assistant use it; see bctl mcp --help
 
 Options for run and create:
   -d  --rm  -i  -t  --name N  -e K=V  -v /HOST:/IN[:ro]  -p HOST:IN[/udp]  -w DIR  -u USER
@@ -277,6 +278,7 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
             while a.option() is .Some(o) { match o { "-H" | "--host" => { at = a.value(o)? }, _ => fail unknown(o) } }
             serve(if at.starts_with("unix://") { at[7..at.len()].clone() } else { at })?
         }
+        "mcp" => cmd_mcp(argv)?,
         "dial-stdio" => {
             let at = "/run/bloody.sock"
             while a.option() is .Some(o) { match o { "-H" | "--host" => { at = a.value(o)? }, _ => fail unknown(o) } }
