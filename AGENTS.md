@@ -1,0 +1,27 @@
+# Bloody Container
+
+A container engine written in Blood 0.0.28, with no C. An experiment, not for production. `README.md` says what each file does.
+
+## Commands
+
+```sh
+blood check                                      # types and ownership
+blood test                                       # unit tests
+blood build -o bloody                            # needs Clang 16+
+sudo tests/e2e.sh ./bloody "$(command -v busybox)"   # end-to-end tests; needs a static busybox
+sudo bash try.sh                                 # all of it, with Docker Hub; writes try-log.txt
+```
+
+The end-to-end tests use fixed ports and one bridge, so run one copy at a time.
+
+## Rules
+
+- **Leave the user's Docker alone.** Never delete, prune, stop, reset, upgrade or reconfigure Docker, its images, containers, volumes or the `docker-desktop` WSL distribution. Never run `wsl --unregister`. Ask before `wsl --shutdown`: it stops Docker too.
+- **Ask before** installing anything system-wide, changing `.wslconfig` or Windows features, making a repo public, publishing a release, or spending money.
+- **Never expose the engine on a TCP port**, not even on localhost. Whoever reaches the API is root in that Linux.
+- **Do not weaken security** (seccomp, capabilities, `nodev` mounts, digest checks, path resolution) to make a test pass. Do not delete or loosen a failing test: fix the cause.
+- **Every bug fix gets a test** that fails without it. Tests wait for events, not for fixed times: disks can be slow.
+- **Report honestly.** Say what ran and what it printed, and what is untested. Never mock data in the app.
+- **Look things up.** Blood is new and changes often. Read `blood guide` and its repo's `docs/guide` and `skills` before writing any. Check current versions of Tauri and GitHub Actions.
+- **Name and look.** The product is "Bloody Container". No "Docker" in the product name, repo name, app ID or logo, and no copying of Docker's logo, whale, colours or screens. "Docker-compatible" in a description is fine.
+- Commit in small steps. Stop at the end of each phase and wait for a go-ahead.
