@@ -7,6 +7,7 @@ pub const GATEWAY: str = "10.83.0.1"
 pub const SUBNET: str = "10.83.0.0/16"
 
 const RTM_NEWLINK: u16 = 16
+const RTM_DELLINK: u16 = 17
 const RTM_NEWADDR: u16 = 20
 const RTM_NEWROUTE: u16 = 24
 
@@ -139,8 +140,30 @@ pub fn ensure_bridge() needs { Kernel, std.sys.Host } fails { Oops } {
 /// The host's end of container `id`'s cable. Interface names hold 15 bytes at most.
 fn host_end(id: str) -> str { "ve${id[0..10]}" }
 
+/// Takes container `id`'s cable away, if there is one. The kernel does so too once the container's
+/// namespace is gone, but in its own time, and until then the name is taken.
+pub fn unplug(id: str) needs { Kernel } {
+    let index = index_of(host_end(id))
+    if index == 0 { return }
+    let m = Msg.new(RTM_DELLINK, 0)
+    m.link(index, false)
+    // It may go by itself in the meantime, which is as good.
+    let _ = try m.send("disconnect the container")
+}
+
+/// The hardware address that goes with `ip`: locally administered, then the four bytes of `ip`.
+/// The host and other containers remember which hardware address an IP had for up to a minute, so
+/// a random one would leave the next container with this IP unreachable for that long.
+fn mac_of(ip: str) -> Vec<u8> fails { Oops } {
+    let out: Vec<u8> = [2, 189]
+    for b in ip_bytes(ip)? { out.push(b) }
+    out
+}
+
 /// Runs a cable from the bridge into process `pid`'s network namespace, where it is `eth0`.
-pub fn plug_in(id: str, pid: i32) needs { Kernel } fails { Oops } {
+pub fn plug_in(id: str, pid: i32, ip: str) needs { Kernel } fails { Oops } {
+    // Left over if this container's last shim was killed.
+    unplug(id)
     let m = Msg.new(RTM_NEWLINK, 0x600)
     m.link(0, true)
     m.text(3, host_end(id))
@@ -150,6 +173,7 @@ pub fn plug_in(id: str, pid: i32) needs { Kernel } fails { Oops } {
     let data = m.open(2)
     let peer = m.open(1)
     m.link(0, false)
+    m.raw(1, mac_of(ip)?)
     m.text(3, "eth0")
     m.num(19, pid.to_u32())
     m.close(peer)
@@ -201,14 +225,18 @@ fn port_rules(p: Port, ip: str) -> Vec<(str, str, str)> {
     ]
 }
 
-pub fn publish(ports: Vec<Port>, ip: str) needs { std.sys.Host } fails { Oops } {
+fn publish(ports: Vec<Port>, ip: str) needs { std.sys.Host } fails { Oops } {
     for p in ports { for r in port_rules(p, ip) { rule(r.0, r.1, r.2)? } }
 }
 
 /// Holds a published port open on the host for as long as the container runs. The firewall rules
 /// carry the traffic, so nothing is ever accepted here, but holding the port makes a clash an
 /// error, and shows WSL that the port should be reachable from Windows as localhost.
-pub fn hold_ports(ports: Vec<Port>) needs { Kernel } fails { Oops } {
+///
+/// `publish` adds those rules between binding, which finds most clashes, and listening. The other
+/// way round, a client that came before the rules would connect here and wait for ever.
+pub fn open_ports(ports: Vec<Port>, ip: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    let held: Vec<i32> = []
     for p in ports {
         let udp = p.proto == "udp"
         // SOCK_CLOEXEC, so that no program inherits it.
@@ -220,7 +248,12 @@ pub fn hold_ports(ports: Vec<Port>) needs { Kernel } fails { Oops } {
         for b in ip_bytes(if p.host_ip.is_empty() { "0.0.0.0" } else { p.host_ip.clone() })? { a.push(b) }
         while a.len() < 16 { a.push(0) }
         let _ = Kernel.bind(fd, a.view_of(), 16) catch { e => fail sys_oops("publish port ${p.host}", e) }
-        if !udp { let _ = Kernel.listen(fd, 1) catch { e => fail sys_oops("publish port ${p.host}", e) } }
+        held.push(fd)
+    }
+    publish(ports, ip)?
+    for i in 0..ports.len() {
+        if ports[i].proto == "udp" { continue }
+        let _ = Kernel.listen(held[i], 1) catch { e => fail sys_oops("publish port ${ports[i].host}", e) }
     }
 }
 
@@ -276,6 +309,10 @@ test "port mappings" {
     assert parse_port("8080:80")? == Port { host: 8080, inside: 80 }
     assert parse_port("127.0.0.1:53:53/udp")? == Port { host_ip: "127.0.0.1", host: 53, inside: 53, proto: "udp" }
     assert (try parse_port("80")).is_err() && (try parse_port("0:80")).is_err() && (try parse_port("1:70000")).is_err()
+}
+
+test "one address, one hardware address" {
+    assert mac_of("10.83.1.2")? == [2, 189, 10, 83, 1, 2]
 }
 
 test "addresses are handed out lowest first" {

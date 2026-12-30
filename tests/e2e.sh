@@ -7,6 +7,8 @@ trap finish EXIT
 is() { if [ "$2" == "$3" ]; then ok=$((ok+1)); else bad=$((bad+1)); echo "FAIL $1"; echo "  want: $3"; echo "  got:  $2"; fi; }
 has() { if [[ "$2" == *"$3"* ]]; then ok=$((ok+1)); else bad=$((bad+1)); echo "FAIL $1"; echo "  want: ...$3..."; echo "  got:  $2"; fi; }
 run() { $V run --rm "$@" 2>&1; }
+# Waits up to 20 s for a command to succeed, as a slow disk can delay a start.
+until_ok() { for _ in $(seq 200); do "$@" >/dev/null 2>&1 && return; sleep 0.1; done; }
 
 mkdir "$W/base"; cp "$BB" "$W/base/busybox"; cat > "$W/base/Dockerfile" <<'D'
 FROM scratch
@@ -57,7 +59,7 @@ run -v keep:/k t touch /k/a; is "named volume" "$(run -v keep:/k t ls /k)" a
 # Network
 python3 -m http.server 18081 --bind 127.0.0.1 >/dev/null 2>&1 & BUSY=$!; sleep 0.7
 has "a port in use is refused" "$(run -p 18081:80 t true)" "address in use"; kill $BUSY
-$V run -d --name web -p 18080:80 t sh -c 'mkdir /w; echo page > /w/index.html; httpd -f -p 80 -h /w' >/dev/null; sleep 0.5
+$V run -d --name web -p 18080:80 t sh -c 'mkdir /w; echo page > /w/index.html; httpd -f -p 80 -h /w' >/dev/null; until_ok curl -sf --noproxy '*' http://127.0.0.1:18080/
 is "published port on loopback" "$(curl -s --noproxy '*' http://127.0.0.1:18080/)" page
 is "a published port is seen listening" "$(awk '$4=="0A" && $2 ~ /:46A0$/' /proc/net/tcp | wc -l)" 1
 A=$(hostname -I | awk '{print $1}'); is "published port on the host's address" "$(curl -s --noproxy '*' http://$A:18080/)" page
@@ -77,7 +79,11 @@ is "exec joins the container" "$($V exec web hostname)" "$($V exec web cat /etc/
 has "a taken name is refused" "$($V run -d --name web t true 2>&1)" "taken"
 has "rm refuses a running container" "$($V rm web 2>&1)" "running"
 $V stop -t 1 web >/dev/null; has "stopped" "$($V ps -a)" "Exited (137)"
-$V start web >/dev/null; sleep 0.5; is "restarted, port and all" "$(curl -s --noproxy '*' http://127.0.0.1:18080/)" page
+$V start web >/dev/null; until_ok curl -sf --noproxy '*' http://127.0.0.1:18080/; is "restarted, port and all" "$(curl -s --noproxy '*' http://127.0.0.1:18080/)" page
+M=$($V exec web cat /sys/class/net/eth0/address); $V stop -t 0 web >/dev/null; $V start web >/dev/null
+is "one address keeps one hardware address" "$($V exec web cat /sys/class/net/eth0/address)" "$M"
+is "restarted at once, ten times" "$(for i in $(seq 10); do $V stop -t 0 web; $V start web; done 2>&1 | grep -c -e exists -e bloody:)" 0
+$V stop -t 0 web >/dev/null; is "a stopped container's cable is gone" "$(ip -o link | grep -c "ve$($V inspect web | grep -oE '"Id": "[0-9a-f]{10}' | cut -c8-)")" 0
 $V rm -f web >/dev/null; is "port rules are gone" "$(iptables-save | grep -c 18080)" 0
 C=$($V run -d t sh -c 'echo one; echo two >&2; sleep 0.3; echo three'); is "logs follow to the end" "$($V logs -f $C 2>&1)" $'one\ntwo\nthree'
 is "wait" "$($V wait $C)" 0
@@ -89,8 +95,13 @@ for i in $(seq 12); do $V rm -f p$i >/dev/null & done; wait
 
 # Terminal and signals
 is "a terminal of its own" "$(script -qec "$V run --rm -it t sh -c 'test -t 0 && test -t 1 && stty size && echo tty'" /dev/null </dev/null | tr -d '\r' | tail -1)" tty
-( $V run --name sig t sh -c 'trap "echo caught; exit 5" TERM; while :; do sleep 0.1; done' > "$W/sig"; echo $? >> "$W/sig" ) & sleep 0.6; pkill -TERM -f "run --name sig"; wait $!
-is "TERM is passed on" "$(tr '\n' ' ' < "$W/sig")" "caught 5 "
+( $V run --name sig t sh -c 'trap "echo caught; exit 5" TERM; echo up; while :; do sleep 0.1; done' > "$W/sig"; echo $? >> "$W/sig" ) & S=$!; until_ok grep up "$W/sig"; pkill -TERM -f "run --name sig"; wait $S
+is "TERM is passed on" "$(tr '\n' ' ' < "$W/sig")" "up caught 5 "
+# Holding the network lock stops a container halfway through its start.
+exec 8>/run/bloody/net.lock; flock 8
+( exec 8>&-; $V run --name early t sh -c 'sleep 0.3; echo survived' > "$W/early" 2>/dev/null ) & S=$!
+until_ok grep -e '-> FLOCK' /proc/locks; pkill -TERM -f "run --name early"; sleep 0.2; exec 8>&-; wait $S
+is "a signal during the start does not kill the engine" "$(cat "$W/early")" survived
 
 # Hostile images
 rm -rf /tmp/victim /tmp/pwned-*; mkdir /tmp/victim; mkdir "$W/h"; python3 "$HERE/hostile.py" "$W/h" "$BB"
@@ -101,6 +112,7 @@ done
 has "a lying image is refused" "$($V load "$W/h/liar.tar" 2>&1)" "but the image says"
 rmdir /tmp/victim
 $V load "$W/h/big.tar" >/dev/null 2>&1; is "a zipped layer over 64 MiB" "$(run --net none big ls -l /big | awk '{print $5}')" 83886080
+$V load "$W/h/devices.tar" >/dev/null 2>&1; is "device nodes in an image are left out" "$(run --net none devices sh -c 'cat /after; ls / | busybox grep -cE "mem|pipe|nnn"' 2>&1 | tr '\n' ' ')" "after0 "
 
 # The docker command, if there is one
 # In WSL, a `docker` under /mnt is Docker Desktop's Windows program, which cannot reach a socket in here.

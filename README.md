@@ -81,7 +81,7 @@ sudo tests/e2e.sh ./bloody       # end-to-end tests
 
 Rootless mode, user namespaces, AppArmor and SELinux, `push`, registry logins and proxies, zstd layers,
 arm64, user-defined networks and DNS between containers, IPv6, restart policies, health checks, Compose,
-Swarm, volume and image pruning, file capabilities and other extended attributes in layers, `.dockerignore`,
+Swarm, volume and image pruning, file capabilities and other extended attributes in layers, device nodes in layers (left out), `.dockerignore`,
 Dockerfile heredocs, `RUN --mount`, `HEALTHCHECK` and `VOLUME`, and terminals over the API.
 
 Not exercised so far: memory, CPU and process limits under cgroup v2. The GitHub workflow here covers them.

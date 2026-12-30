@@ -182,11 +182,24 @@ fn set_time(path: str, sec: i64, ns: u32) needs { Kernel } {
     let _ = try Kernel.utimensat(-100, z(path), t, 256)
 }
 
+fn archive_reader() -> tar.Reader {
+    tar.Reader.with_options(tar.Options { validate_paths: false, skip_root_entry: false, max_pax_records: 4096, max_pax_bytes: 1 << 20 })
+}
+
+/// Where the header of a device node or a FIFO is, if that is what the reader stopped at.
+/// The tar package refuses archives that hold any, and older images do, in `/dev`.
+fn special_at(e: tar.Error) -> Option<u64> {
+    if e is .UnsupportedType { at, flag } { if flag == '3' || flag == '4' || flag == '6' { return .Some(at) } }
+    .None
+}
+
 fn unpack_here(fd: i32, dir: str, layer: bool) -> str needs { Kernel } fails { Oops } {
     let _ = Kernel.chroot(z(dir)) catch { e => fail sys_oops("chroot $dir", e) }
     let _ = Kernel.chdir(z("/")) catch { e => fail sys_oops("chdir", e) }
     let _ = Kernel.umask(0)
-    let r = tar.Reader.with_options(tar.Options { validate_paths: false, skip_root_entry: false, max_pax_records: 4096, max_pax_bytes: 1 << 20 })
+    let r = archive_reader()
+    // Where in the file `r` began.
+    let base: u64 = 0
     let buf: Vec<u8> = Vec.filled(1 << 18, 0)
     let times: Vec<DirTime> = []
     let out: i32 = -1
@@ -198,7 +211,18 @@ fn unpack_here(fd: i32, dir: str, layer: bool) -> str needs { Kernel } fails { O
         if n == 0 { break }
         r.push(buf.view_of()[0..n])
         while true {
-            let step = r.next() catch { e => fail Oops { msg: "bad archive: $e" } }
+            let step = match try r.next() {
+                .Ok(s) => s,
+                .Err(e) => {
+                    // Leave such nodes out: a container gets its own /dev and could not use others.
+                    // They have no data, so a new reader goes on right after the header.
+                    let at = special_at(e) ?? fail Oops { msg: "bad archive: $e" }
+                    base += at + 512
+                    let _ = Kernel.lseek(fd, base.to_i64(), 0) catch { e => fail sys_oops("seek in the archive", e) }
+                    r = archive_reader()
+                    break
+                }
+            }
             match move step {
                 .Entry(h) => {
                     let path = clean_name(h.path)?

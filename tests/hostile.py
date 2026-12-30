@@ -33,3 +33,5 @@ image('oldlink', layer(('.old', {'kind': S, 'link': '/tmp/victim'})))
 image('liar', layer(), lie=True)
 # Not hostile, only large: more than the 64 MiB at which the gzip decoder stops by default.
 image('big', layer(('big', {'data': bytes(80 << 20)})), zipped=True)
+# Device nodes and a FIFO between ordinary files, one with a name too long for a plain header.
+image('devices', layer(('mem', {'kind': tarfile.CHRTYPE}), ('n' * 150, {'kind': tarfile.BLKTYPE}), ('pipe', {'kind': tarfile.FIFOTYPE}), ('after', {'data': b'after'})))

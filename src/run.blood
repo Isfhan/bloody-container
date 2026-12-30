@@ -259,6 +259,9 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
     }
     for fd in [go_r, bad_w, out_w, err_w] { shut(fd) }
     if console is .Some(t) { shut(t.inner) }
+    // From here on there are rules and records to clean up, so a signal must not end this process.
+    // One that comes early waits until the container's program runs.
+    let signals: i32 = if echo { catch_signals() } else { -1 }
     let set_up: Result<(), Oops> = try {
         join_cgroup(id, pid)?
         if s.net == "bridge" {
@@ -273,9 +276,8 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
                 lease = held
                 // Saved inside the lock, so that nobody else is given the same address.
                 save_state(id, State { status: "running", pid, shim: Kernel.getpid(), shim_born: born(Kernel.getpid()), ip: ip.clone(), started })?
-                plug_in(id, pid)?
-                hold_ports(s.ports)?
-                publish(s.ports, ip)?
+                plug_in(id, pid, ip)?
+                open_ports(s.ports, ip)?
             }?
             write_file_in_place("${home_of(id)}/hosts", "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n$ip\t${s.hostname}\n")?
         } else {
@@ -289,7 +291,6 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
     if why.is_empty() {
         if ready >= 0 { let _ = try write_all(ready, b"+"); shut(ready) }
         if echo {
-            let signals = catch_signals()
             if console is .Some(t) { t.relay(signals, pid) }
             pump(out_r, err_r, log, echo, signals, pid)
         } else { pump(out_r, err_r, log, echo, -1, pid) }
@@ -299,7 +300,8 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
     }
     let code = wait_for(pid)?
     unpublish(s.ports, ip)
-    if lease >= 0 { shut(lease) }
+    // The cable goes before the address can be given to another container.
+    if lease >= 0 { unplug(id); shut(lease) }
     let oom = was_oom_killed(id)
     drop_cgroup(id)
     shut(log)
