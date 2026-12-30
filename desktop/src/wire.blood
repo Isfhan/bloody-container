@@ -1,0 +1,130 @@
+/// Talking to the engine. It listens on a Unix socket inside WSL, so each connection is a
+/// `wsl.exe` running `bloody dial-stdio`, kept open and used again: starting one takes about a
+/// sixth of a second. Nothing here goes through a shell, and nothing listens on a TCP port.
+namespace desk
+
+/// Why the engine did not do something, in its own words where it gave any.
+@derive(Eq)
+pub struct Trouble { pub msg: str, pub status: u32 = 0 }
+
+pub struct Line { child: std.sys.IoChild, held: std.bytes.Bytes }
+
+/// Where the engine is: the full path of `wsl.exe`, so that no other program of that name can
+/// stand in for it, and the WSL distribution.
+pub struct Place { pub wsl: str, pub distro: str }
+
+/// The program and arguments that run `bloody` with `words` there. Each argument is passed
+/// on as it is.
+fn bloody_command(at: Place, words: Vec<str>) -> std.sys.Command {
+    let c = std.sys.command(at.wsl)
+    for a in ["-d", at.distro.clone(), "-u", "root", "--exec", "/usr/local/bin/bloody"] { std.sys.arg(mut c, a) }
+    for w in words { std.sys.arg(mut c, w) }
+    c
+}
+
+pub fn dial(at: Place) -> Line needs { std.sys.Process } fails { Trouble } {
+    let child = std.sys.spawn_io(bloody_command(at, ["dial-stdio"]), std.sys.SpawnOptions.piped()) catch { e => fail Trouble { msg: "Cannot start wsl.exe: $e" } }
+    Line { child, held: std.bytes.Bytes.new() }
+}
+
+/// Ends the connection and its `wsl.exe`.
+pub fn Line.hang_up(move l: Line) needs { std.sys.Process } { let Line { child, held } = move l; let _ = held; child.abort() }
+
+/// Reads more into `held`; fails when the other side has gone, with what it said on the way out.
+fn Line.fill(mut l: Line) fails { Trouble } {
+    let more = std.bytes.Bytes.with_capacity(65536)
+    let n = l.child.read_stdout_some(mut more) catch { _ => 0u64 }
+    if n == 0 {
+        let why = std.bytes.Bytes.with_capacity(4096)
+        let _ = try l.child.read_stderr_within(mut why, 1_000_000_000)
+        fail Trouble { msg: spoken(why.view_of()) }
+    }
+    l.held.push_bytes(more.view_of())
+}
+
+/// Waits for something to read, up to `ms` milliseconds; false if nothing came.
+pub fn Line.wait(mut l: Line, ms: u64) -> bool fails { Trouble } {
+    if l.has_line() { return true }
+    let more = std.bytes.Bytes.with_capacity(65536)
+    let n = l.child.read_stdout_within(mut more, ms * 1_000_000) catch { e => if e.kind == .TimedOut { return false } else { fail Trouble { msg: "The connection to the engine closed." } } }
+    if n == 0 { fail Trouble { msg: "The connection to the engine closed." } }
+    l.held.push_bytes(more.view_of())
+    true
+}
+
+/// What `wsl.exe` or `bloody` printed. The first writes UTF-16, so the zero bytes go.
+fn spoken(bytes: [u8]) -> str {
+    let kept: Vec<u8> = []
+    for b in bytes { if b != 0 && b != '\r' { kept.push(b) } }
+    let t = std.text.from_utf8_lossy(kept.view_of()).trim().clone()
+    if t.starts_with("bloody: ") { t = t[8..t.len()].clone() }
+    if t.is_empty() { "The connection to the engine closed." } else { t }
+}
+
+/// Whether a whole line is here already.
+pub fn Line.has_line(l: Line) -> bool { for b in l.held.view_of() { if b == '\n' { return true } }; false }
+
+/// One line, without its end.
+pub fn Line.next(mut l: Line) -> str fails { Trouble } {
+    let from: u64 = 0
+    while true {
+        for i in from..l.held.len() {
+            if l.held.view_of()[i] != '\n' { continue }
+            let end = if i > 0 && l.held.view_of()[i - 1] == '\r' { i - 1 } else { i }
+            let s = std.text.from_utf8_lossy(l.held.view_of()[0..end])
+            l.held.consume(i + 1)
+            return s
+        }
+        from = l.held.len()
+        l.fill()?
+    }
+    ""
+}
+
+struct Head { status: u32, size: u64 }
+
+fn Line.head(mut l: Line) -> Head fails { Trouble } {
+    let first = l.next()?.split(" ")
+    let h = Head { status: if first.len() > 1 { (std.num.parse_u64(first[1]) ?? 0).to_u32() } else { 0 }, size: 0 }
+    if h.status == 0 || !first[0].starts_with("HTTP/1.") { fail Trouble { msg: "The engine's answer makes no sense." } }
+    while true {
+        let s = l.next()?
+        if s.is_empty() { return h }
+        let low = std.text.ascii_lower_str(s)
+        if low.starts_with("content-length:") { h.size = std.num.parse_u64(low[15..low.len()].trim()) ?? 0 }
+    }
+    h
+}
+
+fn Line.send(mut l: Line, method: str, path: str) fails { Trouble } {
+    l.child.write_all(std.bytes.of_str("$method $path HTTP/1.1\r\nHost: bloody\r\nContent-Length: 0\r\n\r\n")) catch { e => fail Trouble { msg: "Cannot reach the engine: $e" } }
+}
+
+@derive(std.Json) struct Said { message: str = "" }
+
+/// One request and its answer; the connection stays open for the next.
+pub fn Line.call(mut l: Line, method: str, path: str) -> str fails { Trouble } {
+    l.send(method, path)?
+    let h = l.head()?
+    while l.held.len() < h.size { l.fill()? }
+    let body = std.text.from_utf8_lossy(l.held.view_of()[0..h.size])
+    l.held.consume(h.size)
+    // 304 is Docker's answer when there was nothing to do.
+    if h.status >= 400 {
+        let said: Said = std.json.decode(body) ?? Said {}
+        fail Trouble { msg: if said.message.is_empty() { "The engine answered ${h.status}." } else { said.message.clone() }, status: h.status }
+    }
+    body
+}
+
+/// Starts an answer that goes on until this side closes; read it with `next`.
+pub fn Line.follow(mut l: Line, path: str) fails { Trouble } {
+    l.send("GET", path)?
+    let h = l.head()?
+    if h.status != 200 { fail Trouble { msg: "The engine answered ${h.status}.", status: h.status } }
+}
+
+test "what wsl.exe says is UTF-16" {
+    assert spoken([87, 0, 83, 0, 76, 0, 13, 0, 10, 0]) == "WSL"
+    assert spoken(b"bloody: no engine answers on /run/bloody.sock: no such file or directory\n") == "no engine answers on /run/bloody.sock: no such file or directory"
+}

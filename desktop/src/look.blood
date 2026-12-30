@@ -1,0 +1,49 @@
+/// Colours and small parts shared by every screen. One accent: the red of the name. It marks
+/// what is selected and what destroys; everything else is a warm grey.
+namespace desk
+
+@derive(Copy)
+pub struct Look {
+    pub kit: ui.tokens.Theme
+    pub ground: ui.Color, pub panel: ui.Color, pub raised: ui.Color, pub rule: ui.Color
+    pub ink: ui.Color, pub soft: ui.Color, pub faint: ui.Color
+    pub accent: ui.Color, pub on_accent: ui.Color, pub live: ui.Color
+}
+
+fn rgb(v: u32) -> ui.Color { ui.Color.from_rgb(v, 1.0) }
+
+pub fn look(light: bool) -> Look {
+    if light {
+        Look {
+            kit: .Light, ground: rgb(0xfbfaf9), panel: rgb(0xf2f0ee), raised: rgb(0xffffff), rule: rgb(0xe1ddd9),
+            ink: rgb(0x1f1b19), soft: rgb(0x625b56), faint: rgb(0x79716b), accent: rgb(0xb3263a), on_accent: rgb(0xffffff), live: rgb(0x1f8a57),
+        }
+    } else {
+        Look {
+            kit: .Dark, ground: rgb(0x171514), panel: rgb(0x1e1b1a), raised: rgb(0x282423), rule: rgb(0x34302e),
+            ink: rgb(0xeeeae7), soft: rgb(0xb3aaa4), faint: rgb(0x948a84), accent: rgb(0xe0526a), on_accent: rgb(0x1c0a0e), live: rgb(0x4fbf86),
+        }
+    }
+}
+
+/// A line of text that never wraps or pushes its neighbours.
+fn line(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, pt: f32, face: u8, ink: ui.Color) {
+    let st = v.style(ui.Style { font: ui.Font { size_pt: pt, face, tabular_digits: true }, color: .Some(ink), clip_children: true })
+    v.text_box(key, text, w, .Fixed { pt: pt * 1.5 }, st)
+}
+
+/// The ground with a little ink in it, for highlights; mixed as the eye sees it.
+fn wash(k: Look, amount: f32) -> ui.Color { ui.Color.over_srgb(k.ground, k.ink, amount) }
+
+/// A square button with a picture; `label` is what a screen reader says.
+fn tool(mut v: ui.View<Msg>, k: Look, key: str, symbol: str, label: str, ink: ui.Color, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        let st = v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(k.ink.with_alpha(0.06)), pressed_bg: .Some(k.ink.with_alpha(0.12)), focus_for: v.scope_id().child("press") })
+        v.button_box("press", "", .Fill, .Fill, st, move msg)
+        v.describe_label(label)
+        v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.icon("i", symbol, ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { pt_size: 13.0, tint: .Color { color: ink } })
+        }
+    }
+}

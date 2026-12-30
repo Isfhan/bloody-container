@@ -1,0 +1,51 @@
+/// The app's entry: starts the threads, then shows what they report until the window closes.
+namespace desk
+
+@derive(Copy, Eq) pub enum Win1 { Main }
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, Win, std.sys.Threads.Live } {
+        let at = Place { wsl: "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\wsl.exe", distro: std.sys.Env.var("BLOODY_DISTRO") ?? "bloody-ubuntu" }
+        let news = std.sync.Channel.unbounded<News>()
+        // Stopping can take ten seconds, so it has a thread of its own.
+        let quick = std.sync.Channel.unbounded<Job>()
+        let slow = std.sync.Channel.unbounded<Job>()
+        let window = Win.thread_id()
+        let t1 = std.sys.Thread.spawn(Post { out: news.sink(), window, at: at.clone() }) { move p => { watch_events(p); p.release() } }
+        let t2 = std.sys.Thread.spawn(Post { out: news.sink(), window, at: at.clone() }) { move p => { watch_loads(p); p.release() } }
+        let t3 = std.sys.Thread.spawn(Desk { post: Post { out: news.sink(), window, at: at.clone() }, jobs: quick.with_receiver({ r => r.share() }) }) { move d => { work(d); d.release() } }
+        let t4 = std.sys.Thread.spawn(Desk { post: Post { out: news.sink(), window, at: at.clone() }, jobs: slow.with_receiver({ r => r.share() }) }) { move d => { work(d); d.release() } }
+
+        let s = State { light: windows_is_light() }
+        let r = ui.app.Runner.open<Win1, Msg>()
+        while r.next(mut s, shell, { _id, s, mut v => draw(s, mut v) }, update) {
+            let heard = false
+            while news.try_recv() is .Ok(n) { s.hear(move n); heard = true }
+            if heard { r.invalidate(.Main) }
+            for j in s.jobs {
+                let job = Job { act: j.act, id: j.id.clone(), name: j.name.clone() }
+                if j.act == .Stop || j.act == .Restart { let _ = slow.try_send(move job) } else { let _ = quick.try_send(move job) }
+            }
+            s.jobs.clear()
+            for p in s.open { open_port(p) }
+            s.open.clear()
+        }
+        r.close()
+        // The threads may be waiting on the engine; the process takes them with it.
+        std.sys.Process.exit(0)
+        match move t1 { .Ok(t) => t.join(), .Err(e) => { let std.sys.Thread.SpawnError { arg, error } = move e; let _ = error; arg.release() } }
+        match move t2 { .Ok(t) => t.join(), .Err(e) => { let std.sys.Thread.SpawnError { arg, error } = move e; let _ = error; arg.release() } }
+        match move t3 { .Ok(t) => t.join(), .Err(e) => { let std.sys.Thread.SpawnError { arg, error } = move e; let _ = error; arg.release() } }
+        match move t4 { .Ok(t) => t.join(), .Err(e) => { let std.sys.Thread.SpawnError { arg, error } = move e; let _ = error; arg.release() } }
+        news.release()
+        quick.release()
+        slow.release()
+        0
+    }
+}
+
+fn shell(s: State, mut sh: ui.app.Shell<Win1, Msg>) {
+    let w = ui.app.WindowSpec.standard(1180.0, 700.0)
+    w.theme = if s.light { .Light } else { .Dark }
+    sh.window_with(.Main, "Bloody Container", w)
+}

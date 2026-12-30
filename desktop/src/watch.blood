@@ -1,0 +1,137 @@
+/// The threads that wait on the engine, so that the window never does.
+namespace desk
+
+/// The few Windows calls that `ui` has no name for.
+pub shareable extern service Win {
+    fn thread_id() -> u32 = "GetCurrentThreadId"
+    fn post_thread(id: u32, msg: u32, w: u64, l: i64) -> i32 = "PostThreadMessageW"
+    fn shell_open(window: u64, @ptr verb: [u16], @ptr file: [u16], args: u64, dir: u64, show: i32) -> u64 = "ShellExecuteW"
+    /// `type_out` may be null.
+    fn reg_get(root: u64, @ptr key: [u16], @ptr value: [u16], flags: u32, type_out: u64, @ptr mut data: [u32], @ptr mut size: [u32]) -> i32 = "RegGetValueW"
+}
+
+/// Text as Windows wants it: UTF-16 with a zero at the end. Only for ASCII.
+fn wide(s: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for i in 0..s.len() { out.push(s.byte(i).to_u16()) }
+    out.push(0)
+    out
+}
+
+/// Opens a published port in the browser. Only the number varies, so the address cannot be
+/// anything but this computer.
+pub fn open_port(port: u32) needs { Win } { let _ = Win.shell_open(0, wide("open"), wide("http://localhost:$port/"), 0, 0, 1) }
+
+/// Whether Windows is set to light apps.
+pub fn windows_is_light() -> bool needs { Win } {
+    let v: Vec<u32> = [0]
+    let size: Vec<u32> = [4]
+    // HKEY_CURRENT_USER; 16 is RRF_RT_REG_DWORD.
+    let r = Win.reg_get(0xffff_ffff_8000_0001, wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), wide("AppsUseLightTheme"), 16, 0, mut v.items.slice_mut(0, 1), mut size.items.slice_mut(0, 1))
+    r == 0 && v[0] == 1
+}
+
+pub struct Post { pub out: std.sync.Sink<News>, pub window: u32, pub at: Place }
+
+pub fn Post.release(move p: Post) { let Post { out, window, at } = move p; let _ = (window, at); out.release() }
+
+/// Hands news to the window's thread and wakes it: 0x8001 is the message `ui` itself uses.
+fn Post.tell(p: Post, move n: News) needs { Win } {
+    let _ = p.out.try_send(move n)
+    let _ = Win.post_thread(p.window, 0x8001, 0, 0)
+}
+
+fn list_on(mut l: Line, p: Post) needs { Win } fails { Trouble } {
+    let text = l.call("GET", "/containers/json?all=1")?
+    let list: Vec<Listed> = std.json.decode(text) catch { e => fail Trouble { msg: "The engine's list makes no sense: ${e.format()}" } }
+    p.tell(.Boxes { list })
+}
+
+/// Keeps the list right: asks for it once, then again whenever the engine says something has
+/// happened. Starts the engine if it is not there.
+pub fn watch_events(p: Post) needs { Win, std.sys.Process, std.sys.Clock } {
+    let pause: i64 = 200
+    while true {
+        let r: Result<(), Trouble> = try {
+            let events = dial(p.at)?
+            defer events.hang_up()
+            events.follow("/events")?
+            let lists = dial(p.at)?
+            defer lists.hang_up()
+            list_on(mut lists, p)?
+            p.tell(.Up)
+            pause = 200
+            while true {
+                // "Exited 5 minutes ago" goes stale without any event.
+                let _ = events.wait(30_000)?
+                // A restart is four events; let them arrive and ask once.
+                while events.has_line() { let _ = events.next()? }
+                list_on(mut lists, p)?
+            }
+        }
+        if r is .Err(e) {
+            if e.msg.starts_with("no engine answers") {
+                p.tell(.Joining { why: "Starting the engine" })
+                start_engine(p.at)
+            } else { p.tell(.Down { why: e.msg.clone() }) }
+        }
+        std.time.sleep(std.time.millis(pause))
+        pause = std.num.min(pause * 2, 5000i64)
+    }
+}
+
+/// Runs the engine in its own `wsl.exe`, which also keeps WSL from shutting down. It outlives
+/// this app, and so do the containers.
+fn start_engine(at: Place) needs { std.sys.Process, std.sys.Clock } {
+    let o = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: false, detached: true }
+    let c = std.sys.spawn_io(bloody_command(at, ["daemon"]), o) catch { _ => return }
+    if c.detach() is .Err(e) { let std.sys.IoDetachError { child, error } = move e; let _ = error; child.abort() }
+}
+
+/// Passes on the live numbers.
+pub fn watch_loads(p: Post) needs { Win, std.sys.Process, std.sys.Clock } {
+    while true {
+        let r: Result<(), Trouble> = try {
+            let l = dial(p.at)?
+            defer l.hang_up()
+            l.follow("/bloody/stats")?
+            while true { if (try std.json.decode<Loads>(l.next()?)) is .Ok(now) { p.tell(.Loads { now: now.clone() }) } }
+        }
+        let _ = r
+        std.time.sleep(std.time.millis(1000))
+    }
+}
+
+pub struct Desk { pub post: Post, pub jobs: std.sync.Receiver<Job> }
+
+pub fn Desk.release(move d: Desk) { let Desk { post, jobs } = move d; jobs.release(); post.release() }
+
+/// Carries out what the user asked for, one thing after another on one connection.
+pub fn work(d: Desk) needs { Win, std.sys.Process, std.sys.Clock } {
+    while true {
+        // Connected before there is anything to do, so that a click does not wait for WSL.
+        let line = dial(d.post.at) catch { e => {
+            let j = d.jobs.recv() catch { _ => return }
+            d.post.tell(.Done { id: j.id.clone(), name: j.name.clone(), act: j.act, error: .Some(e.msg.clone()) })
+            continue
+        } }
+        defer line.hang_up()
+        while true {
+            let j = d.jobs.recv() catch { _ => return }
+            let r = try carry_out(mut line, j)
+            let error: Option<str> = if r is .Err(e) { .Some(e.msg.clone()) } else { .None }
+            let lost = if r is .Err(e) { e.status == 0 } else { false }
+            d.post.tell(.Done { id: j.id.clone(), name: j.name.clone(), act: j.act, error })
+            if lost { break }
+        }
+    }
+}
+
+fn carry_out(mut line: Line, j: Job) -> str fails { Trouble } {
+    match j.act {
+        .Start => line.call("POST", "/containers/${j.id}/start")?,
+        .Stop => line.call("POST", "/containers/${j.id}/stop")?,
+        .Restart => line.call("POST", "/containers/${j.id}/restart")?,
+        .Remove => line.call("DELETE", "/containers/${j.id}?force=1")?,
+    }
+}

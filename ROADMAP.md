@@ -2,7 +2,7 @@
 
 Next, in this order:
 
-1. A desktop app for Windows and Linux, in `desktop/`.
+1. A desktop app for Windows and Linux, in `desktop/`: the Containers screen is there, on Windows.
 2. Installers built by GitHub Actions.
 3. An arm64 port, and with it macOS.
 

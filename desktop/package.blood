@@ -1,0 +1,17 @@
+/// The Bloody Container desktop app: native windows, drawn by Blood's own `ui` package.
+Package {
+    name: "desk"
+    version: "0.1.0"
+    entry: "desk.main"
+    src: "src"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["GetCurrentThreadId", "PostThreadMessageW", "ShellExecuteW", "RegGetValueW"]
+        windows: Link { libs: ["user32", "shell32", "advapi32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+    windows: Windows { product: "Bloody Container", description: "Bloody Container" }
+}

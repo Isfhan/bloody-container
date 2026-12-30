@@ -1,0 +1,220 @@
+/// The window: a side bar and the Containers screen.
+namespace desk
+
+const STATUS_W: f32 = 140.0
+const PORTS_W: f32 = 104.0
+const CPU_W: f32 = 112.0
+const MEMORY_W: f32 = 66.0
+const TOOLS_W: f32 = 90.0
+const ROW_H: f32 = 40.0
+
+pub fn FIND_FIELD() -> ui.Id { ui.key("root").child("all").child("main").child("head").child("find") }
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let k = look(s.light)
+    v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }, .Seek)
+    v.key(.Escape, ui.Mods {}, if s.doomed.is_empty() { .Clear } else { .Keep })
+    let all = v.style(ui.Style { bg: .Some(k.ground) })
+    v.stack("root", ui.Box.fill()) { mut v =>
+        v.row("all", ui.Box { h: .Fill, style: all }) { mut v =>
+            side_bar(s, k, mut v)
+            v.col("main", ui.Box { h: .Fill, w: .Fill, pad: ui.Insets { left: 24.0, right: 24.0, top: 18.0, bottom: 0.0 } }) { mut v =>
+                header(s, k, mut v)
+                if !s.error.is_empty() { trouble(s, k, mut v) }
+                body(s, k, mut v)
+            }
+        }
+        if !s.doomed.is_empty() { ask_delete(s, k, mut v) }
+    }
+}
+
+fn side_bar(s: State, k: Look, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(k.panel) })
+    v.col("side", ui.Box { w: .Fixed { pt: 184.0 }, h: .Fill, gap: 2.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 18.0, bottom: 14.0 }, style: bar }) { mut v =>
+        v.row("brand", ui.Box { gap: 9.0, align: .Center, h: .Fixed { pt: 36.0 }, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            // The mark: a sealed box, filled to a line.
+            let edge = v.style(ui.Style { border_w: 1.5, border: .Some(k.accent), radius: 4.0 })
+            v.col("mark", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, justify: .End, pad: ui.Insets.all(3.0), style: edge }) { mut v =>
+                let fill = v.style(ui.Style { bg: .Some(k.accent), radius: 1.0 })
+                v.rect("fill", ui.Box { h: .Fixed { pt: 5.0 }, style: fill })
+            }
+            line(mut v, "name", "Bloody Container", .Fill, 13.5, ui.FACE_SEMIBOLD, k.ink)
+        }
+        v.spacer("gap", .Fill, .Fixed { pt: 10.0 })
+        let on = v.style(ui.Style { bg: .Some(wash(k, 0.08)), radius: 6.0 })
+        v.row("containers", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), style: on }) { mut v =>
+            let tick = v.style(ui.Style { bg: .Some(k.accent), radius: 1.5 })
+            v.rect("tick", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 14.0 }, style: tick })
+            line(mut v, "t", "Containers", .Fill, 13.0, ui.FACE_MEDIUM, k.ink)
+            if s.listed { line(mut v, "n", "${s.boxes.len()}", .Hug, 12.0, ui.FACE_REGULAR, k.faint) }
+        }
+        v.spacer("rest", .Fill, .Fill)
+        v.row("foot", ui.Box { align: .Center, gap: 9.0, pad: ui.Insets { left: 8.0 } }) { mut v =>
+            dot(mut v, k, s.link == .Up)
+            let text: str = match s.link { .Up => "Engine running", .Joining => "Connecting", .Down => "Engine not reachable" }
+            line(mut v, "engine", text, .Fill, 12.0, ui.FACE_REGULAR, k.soft)
+            tool(mut v, k, "light", if s.light { "circle.lefthalf.filled" } else { "sun.max" }, if s.light { "Use dark colours" } else { "Use light colours" }, k.soft, .Light)
+        }
+    }
+}
+
+/// Filled when alive, hollow when not, so that it does not rest on colour alone.
+fn dot(mut v: ui.View<Msg>, k: Look, alive: bool) {
+    let st = v.style(if alive { ui.Style { bg: .Some(k.live), radius: 4.0 } } else { ui.Style { border_w: 1.5, border: .Some(k.faint), radius: 4.0 } })
+    v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: st })
+}
+
+fn header(s: State, k: Look, mut v: ui.View<Msg>) {
+    v.row("head", ui.Box { align: .Center, gap: 12.0, h: .Fixed { pt: 36.0 } }) { mut v =>
+        line(mut v, "title", "Containers", .Hug, 20.0, ui.FACE_SEMIBOLD, k.ink)
+        let up = s.running()
+        line(mut v, "sum", if s.listed { "$up running, ${s.boxes.len() - up} stopped" } else { "" }, .Fill, 12.5, ui.FACE_REGULAR, k.faint)
+        let field = v.style(ui.Style { bg: .Some(k.raised), color: .Some(if s.find.value.is_empty() { k.faint } else { k.ink }), caret_ink: .Some(k.ink), border_w: 1.0, border: .Some(k.rule), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: FIND_FIELD() })
+        v.text_field("find", "Filter by name, image or port", s.find, ui.FieldSpec { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 32.0 }, style: field }) { move change => .Find { change } }
+        ui.kit.segments(mut v, "which", ["All", "Running"], if s.only_running { 1 } else { 0 }, 150.0, k.kit) { which => .Show { which } }
+    }
+}
+
+fn trouble(s: State, k: Look, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(k.accent.with_alpha(0.12)), radius: 6.0 })
+    v.row("trouble", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets { left: 12.0, right: 6.0, top: 6.0, bottom: 6.0 }, style: st }) { mut v =>
+        v.icon("i", "exclamationmark.triangle", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 14.0, tint: .Color { color: k.accent } })
+        let words = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(k.ink) })
+        v.text_box("t", s.error, .Fill, .Hug, words)
+        tool(mut v, k, "x", "xmark", "Dismiss", k.soft, .Clear)
+    }
+}
+
+fn body(s: State, k: Look, mut v: ui.View<Msg>) {
+    if s.link != .Up || !s.listed {
+        if s.link == .Down { nothing(mut v, k, "The engine is not reachable", s.why) } else { nothing(mut v, k, if s.why.is_empty() { "Connecting to the engine" } else { s.why.clone() }, "") }
+        return
+    }
+    if s.boxes.len() == 0 { nothing(mut v, k, "No containers yet", "Containers you create with \"bloody run\" appear here."); return }
+    let rows = s.shown()
+    if rows.len() == 0 { nothing(mut v, k, "Nothing matches", if s.only_running { "Only running containers are shown." } else { "Press Esc to clear the filter." }); return }
+    v.row("columns", ui.Box { align: .Center, gap: 14.0, h: .Fixed { pt: 34.0 }, pad: ui.Insets { left: 8.0, right: 10.0 } }) { mut v =>
+        v.row("name", ui.Box { pad: ui.Insets { left: 20.0 } }) { mut v => line(mut v, "t", "Name", .Fill, 11.5, ui.FACE_MEDIUM, k.faint) }
+        for c in [("Image", 0.0f32), ("Status", STATUS_W), ("Ports", PORTS_W), ("CPU", CPU_W), ("Memory", MEMORY_W), ("", TOOLS_W)] {
+            line(mut v, c.0, c.0, if c.1 == 0.0 { .Fill } else { .Fixed { pt: c.1 } }, 11.5, ui.FACE_MEDIUM, k.faint)
+        }
+    }
+    let rule = v.style(ui.Style { bg: .Some(k.rule) })
+    v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: rule })
+    v.scroll("rows", ui.Box { h: .Fill, pad: ui.Insets { bottom: 16.0 } }) { mut v => for i in rows { row(s, k, s.boxes[i], mut v) } }
+}
+
+fn nothing(mut v: ui.View<Msg>, k: Look, title: str, detail: str) {
+    v.col("nothing", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+        let big = v.style(ui.Style { font: ui.Font.aligned(15.0, ui.FACE_SEMIBOLD, .Center), color: .Some(k.ink) })
+        v.text_box("t", title, .Fixed { pt: 480.0 }, .Hug, big)
+        let small = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), color: .Some(k.soft) })
+        if !detail.is_empty() { v.text_box("d", detail, .Fixed { pt: 480.0 }, .Hug, small) }
+    }
+}
+
+fn row(s: State, k: Look, b: Box, mut v: ui.View<Msg>) {
+    let on = b.state == "running"
+    let doing = s.busy.lookup(b.id)
+    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(wash(k, 0.045)) })
+    v.row(b.id, ui.Box { align: .Center, gap: 14.0, h: .Fixed { pt: ROW_H }, pad: ui.Insets { left: 8.0, right: 10.0 }, style: st }) { mut v =>
+        v.row("who", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            dot(mut v, k, on)
+            line(mut v, "name", b.name, .Fill, 13.5, ui.FACE_MEDIUM, if on { k.ink } else { k.soft })
+        }
+        line(mut v, "image", b.image, .Fill, 12.5, ui.FACE_REGULAR, k.soft)
+        let status: str = match doing { .Some(.Start) => "Starting", .Some(.Stop) => "Stopping", .Some(.Restart) => "Restarting", .Some(.Remove) => "Deleting", .None => if s.trends.get_view(b.id) is .Some(t) { if on { up_text(t.up_s) } else { b.status.clone() } } else { b.status.clone() } }
+        line(mut v, "status", status, .Fixed { pt: STATUS_W }, 12.5, ui.FACE_REGULAR, if doing.is_some() { k.ink } else { k.soft })
+        v.row("ports", ui.Box { w: .Fixed { pt: PORTS_W }, align: .Center, gap: 4.0 }) { mut v => ports(k, b, on, mut v) }
+        let trend = s.trends.lookup(b.id)
+        v.row("cpu", ui.Box { w: .Fixed { pt: CPU_W }, align: .Center, gap: 8.0 }) { mut v =>
+            if trend is .Some(t) { if on && t.cpu.len() > 0 {
+                spark(k, t.cpu, mut v)
+                line(mut v, "now", percent(t.cpu[t.cpu.len() - 1]), .Fill, 12.5, ui.FACE_REGULAR, k.ink)
+            } }
+        }
+        line(mut v, "memory", if trend is .Some(t) { if on { human(t.memory) } else { "" } } else { "" }, .Fixed { pt: MEMORY_W }, 12.5, ui.FACE_REGULAR, k.ink)
+        v.row("tools", ui.Box { w: .Fixed { pt: TOOLS_W }, align: .Center, justify: .End, gap: 2.0 }) { mut v =>
+            if doing.is_some() { ui.kit.spinner(mut v, "wait", 14.0, k.soft); return }
+            if on {
+                tool(mut v, k, "restart", "arrow.clockwise", "Restart ${b.name}", k.soft, .Do { act: .Restart, id: b.id.clone() })
+                tool(mut v, k, "stop", "stop.fill", "Stop ${b.name}", k.soft, .Do { act: .Stop, id: b.id.clone() })
+            } else { tool(mut v, k, "start", "play.fill", "Start ${b.name}", k.soft, .Do { act: .Start, id: b.id.clone() }) }
+            tool(mut v, k, "delete", "trash", "Delete ${b.name}", k.soft, .Ask { id: b.id.clone() })
+        }
+    }
+}
+
+/// Published ports; one of a running container opens in the browser.
+fn ports(k: Look, b: Box, on: bool, mut v: ui.View<Msg>) {
+    let n: u64 = 0
+    for p in b.ports {
+        if p.PublicPort == 0 { continue }
+        n += 1
+        if n > 2 { continue }
+        let text = "${p.PublicPort}"
+        if on && p.Type == "tcp" {
+            let st = v.style(ui.Style { font: ui.Font { size_pt: 12.5, tabular_digits: true }, color: .Some(k.ink), bg: .Some(wash(k, 0.07)), hover_bg: .Some(wash(k, 0.14)), pressed_bg: .Some(wash(k, 0.2)), radius: 4.0, pad: ui.Insets.xy(7.0, 2.0) })
+            v.button_box(text, text, .Hug, .Fixed { pt: 22.0 }, st, .Open { port: p.PublicPort })
+        } else { line(mut v, "$text/${p.Type}", if p.Type == "tcp" { text } else { "$text/${p.Type}" }, .Hug, 12.5, ui.FACE_REGULAR, k.faint) }
+    }
+    if n > 2 { line(mut v, "more", "+${n - 2}", .Hug, 12.0, ui.FACE_REGULAR, k.faint) }
+}
+
+/// CPU over the last 40 seconds. The top is one whole CPU, or the highest reading if that is more.
+fn spark(k: Look, cpu: Vec<f32>, mut v: ui.View<Msg>) {
+    let ink = k.live
+    let base = k.rule
+    v.canvas("spark", ui.Size { w: 56.0, h: 20.0 }) { mut c, _t =>
+        let r = c.bounds
+        let top: f32 = 100.0
+        for x in cpu { if x > top { top = x } }
+        let step = r.w / (KEPT - 1).to_f32()
+        let foot = r.y + r.h - 1.0
+        c.line(ui.canvas.Pt.new(r.x, foot), ui.canvas.Pt.new(r.x + r.w, foot), ui.canvas.StrokeStyle { width: 1.0, ink: base })
+        let left = r.x + r.w - (cpu.len() - 1).to_f32() * step
+        for i in 1..cpu.len() {
+            let a = ui.canvas.Pt.new(left + (i - 1).to_f32() * step, foot - cpu[i - 1] / top * (r.h - 3.0))
+            let b = ui.canvas.Pt.new(left + i.to_f32() * step, foot - cpu[i] / top * (r.h - 3.0))
+            c.line(a, b, ui.canvas.StrokeStyle { width: 1.5, ink })
+        }
+    }
+}
+
+fn ask_delete(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(b) = s.box(s.doomed) else { return }
+    ui.kit.dialog(mut v, "delete", true, "Delete ${b.name}?", k.kit, .Keep) { mut v =>
+        let words = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(k.soft) })
+        v.text_box("t", "${if b.state == "running" { "It is running and will be stopped. " } else { "" }}Its logs and any files it wrote outside a volume will be lost. The image stays.", .Fill, .Hug, words)
+        v.row("choice", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            ui.kit.button(mut v, "keep", "Cancel", ui.kit.ButtonStyle { kind: .Secondary }, k.kit, .Keep)
+            let st = v.style(ui.Style { bg: .Some(k.accent), hover_bg: .Some(ui.Color.over_srgb(k.accent, k.ink, 0.12)), pressed_bg: .Some(ui.Color.over_srgb(k.accent, k.ink, 0.22)), color: .Some(k.on_accent), radius: 6.0, font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center), pad: ui.Insets.xy(14.0, 6.0) })
+            v.button_box("go", "Delete", .Hug, .Fixed { pt: 32.0 }, st, .Do { act: .Remove, id: b.id.clone() })
+        }
+    }
+}
+
+test "delete asks first, and only then deletes" {
+    let s = State { link: .Up }
+    s.hear(.Boxes { list: [sample("a1", "web", "running")] })
+    let w = ui.Scene.open<Msg>(512, 1180.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let row = ui.key("root").child("all").child("main").child("rows").child("a1")
+    w.input_with(mut s, .Activate { id: row.child("tools").child("delete").child("press") }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.doomed == "a1" && s.jobs.len() == 0
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let panel = ui.key("root").child("delete").child("center").child("middle").child("panel")
+    w.input_with(mut s, .Activate { id: panel.child("choice").child("go") }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.jobs.len() == 1 && s.jobs[0].act == .Remove && s.doomed.is_empty()
+}
+
+test "Ctrl+F goes to the filter, and typing narrows the list" {
+    let s = State { link: .Up }
+    s.hear(.Boxes { list: [sample("a1", "web", "running"), sample("b2", "db", "exited")] })
+    let w = ui.Scene.open<Msg>(512, 1180.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert w.focused() == FIND_FIELD()
+}

@@ -1,0 +1,229 @@
+/// What the app knows, and how it changes. Nothing here draws or talks to the engine, so all of
+/// it runs in a test.
+namespace desk
+
+// The engine's answers. Field names are Docker's.
+@derive(std.Json, Eq) pub struct Port { IP: str = "", PrivatePort: u32 = 0, PublicPort: u32 = 0, Type: str = "tcp" }
+@derive(std.Json, Eq) pub struct Listed { Id: str, Names: Vec<str> = [], Image: str = "", Ports: Vec<Port> = [], State: str = "", Status: str = "" }
+@derive(std.Json) pub struct Load { id: str, started_ns: i64 = 0, cpu_ns: u64, memory: u64, limit: u64, pids: u64 }
+@derive(std.Json) pub struct Loads { time_ns: i64, cpus: u64, containers: Vec<Load> }
+
+pub struct Box { pub id: str, pub name: str, pub image: str, pub state: str, pub status: str, pub ports: Vec<Port> }
+
+/// The last readings of one running container.
+pub struct Trend { pub up_s: u64, pub cpu_ns: u64, pub time_ns: i64, pub memory: u64, pub limit: u64, pub cpu: Vec<f32> }
+const KEPT: u64 = 40
+
+@derive(Copy, Eq) pub enum Act { Start, Stop, Restart, Remove }
+pub struct Job { pub act: Act, pub id: str, pub name: str }
+
+/// What the background threads report.
+pub enum News {
+    Joining { why: str }
+    Up
+    Down { why: str }
+    Boxes { list: Vec<Listed> }
+    Loads { now: Loads }
+    Done { id: str, name: str, act: Act, error: Option<str> }
+}
+
+@derive(Copy, Eq) pub enum Link { Joining, Up, Down }
+
+pub enum Msg {
+    Find { change: ui.FieldChange }
+    Seek
+    Clear
+    Show { which: u64 }
+    Do { act: Act, id: str }
+    Ask { id: str }
+    Keep
+    Open { port: u32 }
+    Light
+    Heard
+}
+
+pub struct State {
+    pub link: Link = .Joining
+    pub why: str = ""
+    /// Whether the engine has listed its containers yet: an empty list and no list differ.
+    pub listed: bool = false
+    pub boxes: Vec<Box> = []
+    pub trends: Map<str, Trend> = Map.new()
+    /// What each container has been asked to do and has not finished.
+    pub busy: Map<str, Act> = Map.new()
+    pub find: ui.TextField = ui.TextField {}
+    pub only_running: bool = false
+    /// The container the user is about to delete.
+    pub doomed: str = ""
+    pub error: str = ""
+    pub light: bool = false
+    /// For the main loop to carry out: `update` itself does nothing outside this record.
+    pub jobs: Vec<Job> = []
+    pub open: Vec<u32> = []
+}
+
+/// Text from an image or a container is not trusted: no control or direction-changing
+/// characters, and no more than fits a row.
+pub fn tame(s: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in s.chars() {
+        let u: u32 = c
+        if n >= 200 { out.push("…"); break }
+        n += 1
+        if u < 32 || (u >= 127 && u < 160) || (u >= 0x200b && u <= 0x200f) || (u >= 0x2028 && u <= 0x202e) || (u >= 0x2060 && u <= 0x206f) || u == 0xfeff { out.push("·") } else { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+fn State.box(s: State, id: str) -> Option<Box> { s.boxes.find({ b => b.id == id }) }
+
+pub fn State.running(s: State) -> u64 { let n: u64 = 0; for b in s.boxes { if b.state == "running" { n += 1 } }; n }
+
+/// The rows to show, by position in `boxes`.
+pub fn State.shown(s: State) -> Vec<u64> {
+    let want = std.text.lower(s.find.value).trim().clone()
+    let out: Vec<u64> = []
+    for i in 0..s.boxes.len() {
+        let b = s.boxes[i]
+        if s.only_running && b.state != "running" { continue }
+        let hit = want.is_empty() || std.text.lower(b.name).contains(want) || std.text.lower(b.image).contains(want) || b.id.starts_with(want)
+        if !hit { for p in b.ports { if "${p.PublicPort}" == want { hit = true } } }
+        if hit { out.push(i) }
+    }
+    out
+}
+
+/// Takes in what a thread reported.
+pub fn State.hear(mut s: State, move n: News) {
+    match move n {
+        .Joining { why } => { s.link = .Joining; s.why = why }
+        .Up => { s.link = .Up; s.why = "" }
+        .Down { why } => { s.link = .Down; s.why = tame(why); s.trends = Map.new(); s.busy = Map.new() }
+        .Boxes { list } => {
+            s.listed = true
+            let boxes: Vec<Box> = []
+            for c in list {
+                let name: str = if c.Names.len() > 0 { c.Names[0].clone() } else { c.Id.clone() }
+                boxes.push(Box {
+                    id: c.Id.clone(), name: tame(if name.starts_with("/") { name[1..name.len()].clone() } else { name }), image: tame(c.Image),
+                    state: c.State.clone(), status: tame(c.Status), ports: c.Ports.clone(),
+                })
+            }
+            s.boxes = boxes
+            if !s.doomed.is_empty() && s.box(s.doomed).is_none() { s.doomed = "" }
+        }
+        .Loads { now } => {
+            let next: Map<str, Trend> = Map.new()
+            for l in now.containers {
+                let t = Trend { up_s: if now.time_ns > l.started_ns { ((now.time_ns - l.started_ns) / 1_000_000_000).to_u64() } else { 0 }, cpu_ns: l.cpu_ns, time_ns: now.time_ns, memory: l.memory, limit: l.limit, cpu: [] }
+                if s.trends.get_view(l.id) is .Some(was) {
+                    t.cpu = was.cpu.clone()
+                    if now.time_ns > was.time_ns && l.cpu_ns >= was.cpu_ns {
+                        t.cpu.push(((l.cpu_ns - was.cpu_ns).to_f64() * 100.0 / (now.time_ns - was.time_ns).to_f64()).to_f32())
+                    }
+                    if t.cpu.len() > KEPT { t.cpu = t.cpu.slice(t.cpu.len() - KEPT, t.cpu.len()) }
+                }
+                next.insert(l.id.clone(), t)
+            }
+            s.trends = next
+        }
+        .Done { id, name, act, error } => {
+            let _ = s.busy.remove(id)
+            if error is .Some(e) {
+                let what: str = match act { .Start => "start", .Stop => "stop", .Restart => "restart", .Remove => "delete" }
+                s.error = "Could not $what $name: ${tame(e)}"
+            }
+        }
+    }
+}
+
+/// Changes the state as the user asked.
+pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Find { change } => { let _ = s.find.apply_change(change) }
+        .Seek => cmds.focus(FIND_FIELD())
+        .Clear => { if !s.error.is_empty() { s.error = "" } else { s.find.set("") } }
+        .Show { which } => { s.only_running = which == 1 }
+        .Do { act, id } => {
+            s.doomed = ""
+            if s.link != .Up || s.busy.contains(id) { return }
+            if s.box(id) is .Some(b) {
+                s.error = ""
+                s.busy.insert(id.clone(), act)
+                s.jobs.push(Job { act, id, name: b.name.clone() })
+            }
+        }
+        .Ask { id } => { s.doomed = id }
+        .Keep => { s.doomed = "" }
+        .Open { port } => s.open.push(port)
+        .Light => { s.light = !s.light }
+        .Heard => ()
+    }
+}
+
+/// "12.5 MB", in the units Docker uses.
+pub fn human(n: u64) -> str {
+    if n < 1024 { return "$n B" }
+    let v = n.to_f64()
+    for unit in ["KB", "MB", "GB", "TB"] {
+        v = v / 1024.0
+        if v < 1000.0 || unit == "TB" {
+            let tenths = (v * 10.0 + 0.5).to_u64()
+            return if v < 10.0 { "${tenths / 10}.${tenths % 10} $unit" } else { "${(v + 0.5).to_u64()} $unit" }
+        }
+    }
+    ""
+}
+
+/// "Up 3 minutes". The engine's own text is only as fresh as the last list.
+pub fn up_text(s: u64) -> str {
+    let (n, unit) = if s < 60 { (s, "second") } else if s < 3600 { (s / 60, "minute") } else if s < 86400 { (s / 3600, "hour") } else { (s / 86400, "day") }
+    "Up $n $unit${if n == 1 { "" } else { "s" }}"
+}
+
+pub fn percent(v: f32) -> str { let t = (v.to_f64() * 10.0 + 0.5).to_u64(); "${t / 10}.${t % 10}%" }
+
+fn sample(id: str, name: str, state: str) -> Listed { Listed { Id: id.clone(), Names: ["/$name"], Image: "nginx", State: state.clone(), Status: "Up", Ports: [Port { PublicPort: 8088, PrivatePort: 80 }] } }
+
+test "names lose their slash and anything that could disturb a row" {
+    let s = State {}
+    s.hear(.Boxes { list: [sample("a1", "web\n\u{202e}x", "running")] })
+    assert s.boxes[0].name == "web··x" && s.listed
+}
+
+test "the list can be searched by name, image, ID and port" {
+    let s = State {}
+    s.hear(.Boxes { list: [sample("a1", "web", "running"), sample("b2", "db", "exited")] })
+    s.find.set("WE")
+    assert s.shown() == [0]
+    s.find.set("8088")
+    assert s.shown() == [0, 1]
+    s.only_running = true
+    assert s.shown() == [0]
+    s.find.set("b2")
+    assert s.shown().len() == 0
+}
+
+test "CPU use comes from two readings" {
+    let s = State {}
+    s.hear(.Loads { now: Loads { time_ns: 1_000_000_000, cpus: 4, containers: [Load { id: "a", cpu_ns: 0, memory: 5, limit: 9, pids: 1 }] } })
+    s.hear(.Loads { now: Loads { time_ns: 2_000_000_000, cpus: 4, containers: [Load { id: "a", cpu_ns: 500_000_000, memory: 5, limit: 9, pids: 1 }] } })
+    assert (s.trends.lookup("a") ?? fail std.NotFound {}).cpu == [50.0]
+    // One that has stopped is forgotten.
+    s.hear(.Loads { now: Loads { time_ns: 3_000_000_000, cpus: 4, containers: [] } })
+    assert !s.trends.contains("a")
+}
+
+test "a container does one thing at a time, and a failure is shown" {
+    let s = State { link: .Up }
+    let c = ui.Cmds.new<Msg>()
+    s.hear(.Boxes { list: [sample("a1", "web", "running")] })
+    update(mut s, .Do { act: .Stop, id: "a1" }, mut c)
+    update(mut s, .Do { act: .Start, id: "a1" }, mut c)
+    assert s.jobs.len() == 1 && s.busy.contains("a1")
+    s.hear(.Done { id: "a1", name: "web", act: .Stop, error: .Some("no") })
+    assert !s.busy.contains("a1") && s.error == "Could not stop web: no"
+}
+
+test "sizes" { assert human(512) == "512 B" && human(5 << 20) == "5.0 MB" && human(3 << 30) == "3.0 GB" && human(300 << 20) == "300 MB" && percent(12.34) == "12.3%" && up_text(61) == "Up 1 minute" && up_text(7200) == "Up 2 hours" }
