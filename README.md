@@ -201,6 +201,18 @@ sudo bctl load nginx.tar
 Not everything Docker has is here. If an option is missing, you get an error; it is never quietly ignored.
 [Every Docker command, one by one](docs/docker-commands.md) says what works.
 
+## Let an assistant help
+
+`bctl mcp` lets an AI assistant look at your containers: any assistant that speaks the Model Context Protocol (MCP). It can only look, unless you allow more.
+It opens no port, and hides the values of environment variables.
+
+```json
+{ "mcpServers": { "bloody-container": { "command": "sudo", "args": ["-n", "/usr/local/bin/bctl", "mcp"] } } }
+```
+
+[For AI assistants](docs/agents.md) says how to set it up on Linux and Windows, what it can do, and what it never does. The folder [`skills`](skills) teaches an assistant how to
+use `bctl`.
+
 ## Size and memory
 
 | What | Measured |
