@@ -28,6 +28,8 @@ already planned.
    blood build -o bctl
    sudo tests/e2e.sh ./bctl "$(command -v busybox)"
    sudo tests/features.sh ./bctl
+   sudo tests/registry.sh ./bctl "$(command -v busybox)"
+   sudo tests/compose.sh ./bctl "$(command -v busybox)"
    ```
 
 5. Open a pull request and say what you ran and what it printed. "Not tested" is a fine answer; a guess is not.
@@ -48,4 +50,5 @@ They work in a folder of their own and do not touch your images.
 
 Write comments and messages in short, plain sentences, and keep commits small.
 
-By sending a change you agree that it is published under this project's [licence](LICENSE).
+By sending a change you agree that it is published under this project's [licence](LICENSE), the GNU AGPL,
+version 3. You keep the copyright on what you wrote.

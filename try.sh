@@ -14,7 +14,8 @@ step "Pull alpine from Docker Hub and run it"; "$B" run --rm alpine cat /etc/alp
 step "Limit memory to 64 MB"; "$B" run --rm -m 64m alpine true; result $?
 step "Web server"; "$B" rm -f bloody-try >/dev/null 2>&1; "$B" run -d --name bloody-try -p 8088:80 nginx; sleep 2
 curl -s --noproxy '*' http://127.0.0.1:8088 | grep -i '<title>'; result $?
-step "Test suite"; bash tests/e2e.sh "$B" "$(command -v busybox)" && bash tests/features.sh "$B"; result $?
+step "Test suite"; BB=$(command -v busybox)
+bash tests/e2e.sh "$B" "$BB" && bash tests/features.sh "$B" && bash tests/registry.sh "$B" "$BB" && bash tests/compose.sh "$B" "$BB"; result $?
 echo; echo "Now open http://localhost:8088 in your Windows browser: does the nginx page show?"
 echo "Afterwards stop it with: sudo $B rm -f bloody-try"
 sleep 0.2

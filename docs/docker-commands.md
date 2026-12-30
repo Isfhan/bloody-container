@@ -14,7 +14,7 @@ an option we lack is an error, never ignored. All of them need root.
 | `rm` | works | `-f` |
 | `ps`, `container ls` | works | `-a`, `-q`; no `--filter` or `--format` |
 | `logs` | works | `-f`, `-n` or `--tail`; no `--since` or `-t` |
-| `exec` | works | `-t`, `-u`, `-w`, `-e`; stdin is always open; no `-d` |
+| `exec` | works | `-i`, `-t`, `-u`, `-w`, `-e`; no `-d`, though the API has it |
 | `attach` | works | for containers with `-t` or `-i`; no Ctrl-P Ctrl-Q to leave |
 | `cp` | works | no `-` for a tar on stdin or stdout; for a path in a volume the container must be running |
 | `inspect` | works | containers and images; no `--format` |
@@ -29,13 +29,13 @@ an option we lack is an error, never ignored. All of them need root.
 
 | Docker | Here | Notes |
 |---|---|---|
-| `pull` | works | public images; linux/amd64 only |
+| `pull` | works | linux/amd64 only |
 | `images`, `image ls` | works | `-q`; no `--filter` or `--format` |
 | `rmi`, `image rm` | works | not `-f`; an image a container uses is not deleted |
 | `tag`, `history` | works | |
 | `save` | works | needs `-o FILE` |
 | `load` | works | `bctl load FILE` or `-i FILE`; not from stdin |
-| `build` | works | `-t`, `-f`, `--build-arg`, `--no-cache`; from a folder, not a URL or stdin. [Dockerfiles](#dockerfiles) |
+| `build` | works | `-t`, `-f`, `--build-arg`, `--target`, `--label`, `--no-cache`; from a folder, not a URL or stdin. [Dockerfiles](#dockerfiles) |
 | `image prune` | works | `-a`; asks first; `-f` |
 | `import`, `search` | missing | |
 
@@ -51,16 +51,25 @@ an option we lack is an error, never ignored. All of them need root.
 | `info`, `system info` | works | as JSON |
 | `version` | works | prints one line |
 
-## In progress
+## Networks and registries
 
-Being written now:
+| Docker | Here | Notes |
+|---|---|---|
+| `network ls`, `create`, `inspect`, `rm`, `connect`, `disconnect` | works | bridge networks only |
+| `network prune` | works | asks first; `-f` |
+| `login`, `logout` | works | `-u`, `--password-stdin`; `-p` is refused, because other users of the machine could read it |
+| `push` | works | tried against a test registry, not yet against one on the internet |
 
-| Docker | Notes |
-|---|---|
-| `network` and `--network NAME` | today `--network` takes `bridge`, `none` or `host` |
-| `compose` | |
-| `login`, `logout`, `push` | |
-| `.dockerignore` | today everything in the folder can be copied, and the file is ignored |
+Containers on a network of your own find each other by name through `/etc/hosts`. There is no DNS server, so a program that asks
+one directly does not find them.
+
+## Compose files
+
+`bctl compose` has `up`, `down`, `ps`, `logs`, `start`, `stop`, `restart`, `exec`, `pull`, `build` and `config`. There is no `run`, `cp` or `top`.
+
+A key it does not support stops it with that key's name: `tmpfs`, `init: true`, `ulimits`, `sysctls`, `secrets`, `configs`, `extends`,
+`include`, `links`, `driver_opts`, more than one replica, and ports without a number for this machine. `logging` options give a
+warning. `expose`, `develop`, `annotations` and resource `reservations` are read and have no effect.
 
 ## No plans yet
 
@@ -71,6 +80,7 @@ Being written now:
 These work as in Docker:
 
 `-d` `--rm` `-i` `-t` `--name` `-e` `-v` `--mount` `-p` `-w` `-u` `-m` `--cpus` `--pids-limit` `--network` `--hostname`
+`--network-alias` `--ip` `--add-host` `--stop-signal` `--health-cmd` `--no-healthcheck`
 `--entrypoint` `--read-only` `--privileged` `--cap-add` `--cap-drop` `--security-opt no-new-privileges` `-l` `--restart`
 
 With small differences:
@@ -81,16 +91,18 @@ With small differences:
 - `--restart` is for containers in the background. After a reboot they come back when `bctl daemon` starts.
 - An image's `VOLUME` lines do not make volumes.
 
-Any other option is an error. Often missed: `--env-file`, `--init`, `--add-host`, `--device`, `--tmpfs`, `--ulimit`, `--health-cmd`, `--pull`, `--platform`.
+Any other option is an error. Often missed: `--env-file`, `--init`, `--device`, `--tmpfs`, `--ulimit`, `--pull`, `--platform`.
 
 ## Dockerfiles
 
-`FROM` (with stages and `AS`), `ARG`, `RUN`, `COPY`, `ADD`, `ENV`, `LABEL`, `WORKDIR`, `USER`, `CMD`, `ENTRYPOINT`, `SHELL`, `STOPSIGNAL`
-and `EXPOSE` work.
+`FROM` (with stages and `AS`), `ARG`, `RUN`, `COPY`, `ADD`, `ENV`, `LABEL`, `WORKDIR`, `USER`, `CMD`, `ENTRYPOINT`, `SHELL`, `STOPSIGNAL`,
+`EXPOSE`, `HEALTHCHECK` and `VOLUME` work, and so do heredocs and `.dockerignore`.
 
 - `COPY` takes `--from`, `--chown`, `--chmod` and `--link`.
-- `ADD` copies files like `COPY`; it does not fetch URLs or unpack archives.
-- Not supported: heredocs, `RUN --mount`, `HEALTHCHECK`, `VOLUME`, `ONBUILD`.
+- `ADD` also unpacks local archives; it does not fetch URLs.
+- `RUN --mount` takes `type=cache` and `type=bind`, not secrets or SSH keys.
+- `VOLUME` is written down in the image; running it does not make a volume.
+- Not supported: `ONBUILD`.
 
 ## The docker command itself
 
@@ -98,4 +110,4 @@ and `EXPOSE` work.
 `rm`, `stats` and `events` that way, on machines that have a Linux `docker` command. The API also answers what `images`, `pull`, `load`, `save`,
 `inspect`, `logs`, `stop`, `cp`, `commit`, `top`, `diff`, `volume` and `system df` ask for.
 
-`docker build` does not work: use `bctl build`.
+`docker build` that way has not been tried: use `bctl build`.

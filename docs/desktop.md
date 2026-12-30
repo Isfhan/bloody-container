@@ -22,15 +22,21 @@ app also teaches you the command line.
 
 It follows Windows' light or dark setting, or you can choose. Deleting asks first. When the engine refuses something, you see its own words.
 
-### In progress
-
-A terminal in the container's page, a Volumes screen, and progress while an image downloads:
+**A terminal.** Type inside a running container. Ctrl+Shift+C copies and Ctrl+Shift+V pastes.
 
 ![A terminal in a container](images/terminal.png)
 
+**Volumes.** Which containers use each one, how big it is, and making or deleting them.
+
 ![The Volumes screen](images/volumes.png)
 
-Not there yet: settings, a tray icon, setting up WSL for you, an installer, and versions for Linux and macOS.
+**Clean up.** What takes room, and what could go.
+
+![The Clean up screen](images/cleanup.png)
+
+**Settings and health.** Colours, and what the engine says about itself.
+
+Not there yet: networks and compose projects, a tray icon, setting up WSL for you, an installer, and versions for Linux and macOS.
 
 ## How it reaches the engine
 

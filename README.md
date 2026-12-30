@@ -1,21 +1,30 @@
-<p align="center"><img src="desktop/logo.svg" width="96" alt="A steel container with a red drop"></p>
+![Bloody Container: a container engine and desktop app, written from scratch in Blood](docs/images/hero.png)
 
 # Bloody Container
 
-A container engine and a desktop app, written entirely in [Blood](https://github.com/anomalyco/blood), that
-Docker users can pick up with the commands they already know.
+**Run containers with the commands you already know, on an engine and a desktop app written entirely in
+[Blood](https://github.com/anomalyco/blood).**
 
-![The Containers screen of the desktop app](docs/images/containers.png)
+Type `bctl` where you would type `docker`. It runs the images you already have, builds your Dockerfiles, starts your
+compose files, and shows it all in a native window. It is free and open source, and stays that way: see [the licence](#licence).
 
-It runs images built by Docker, builds its own from Dockerfiles, and serves enough of the Docker API for the
-`docker` command to drive it. There is no C source in it: the engine, the command line and the window are all Blood.
+```sh
+sudo bctl run -d --name web -p 8080:80 nginx
+```
+
+[Install](#install) · [First five minutes](#your-first-five-minutes) · [Coming from Docker](#coming-from-docker) ·
+[Size and memory](#size-and-memory) · [What works](#what-works) · [Help out](#help-out)
 
 > **Young, and an experiment.** Nobody has audited its security. Blood itself is pre-alpha: its ownership checker
 > has known gaps and its TLS is unaudited. Do not use it for anything important, and do not run images you
 > distrust with it.
 
-**On this page:** [What it is](#what-it-is-and-is-not) · [Install](#install) · [First five minutes](#your-first-five-minutes) ·
-[Coming from Docker](#coming-from-docker) · [Status](#status) · [Build and test](#build-and-test) · [Help out](#help-out)
+## See it
+
+| | |
+|---|---|
+| ![A terminal inside a container](docs/images/terminal.png) **A terminal in every container.** Click one, start typing. | ![The log of a container](docs/images/logs.png) **Logs that keep up.** Follow, search and copy. |
+| ![The form that runs an image](docs/images/run.png) **Run an image from a form.** It shows the `bctl` command that does the same. | ![The Clean up screen](docs/images/cleanup.png) **See what takes room.** Nothing goes without a question. |
 
 ## What it is, and is not
 
@@ -26,8 +35,7 @@ It is three things that work together:
 - **The desktop app** shows the same containers in a window on Windows. See [the desktop app](docs/desktop.md).
 
 It is **not** a finished replacement for Docker, a Kubernetes, or a way to run code you do not trust. It keeps its
-own images and containers, so it can sit beside Docker without touching it. How fast it is compared with Docker
-has not been measured, so nothing is claimed here.
+own images and containers, so it can sit beside Docker without touching it.
 
 ## Install
 
@@ -94,10 +102,11 @@ sudo bctl run -d --name db --restart unless-stopped \
 sudo bctl volume ls
 ```
 
-And your own image, from a folder with a Dockerfile:
+Your own image, from a folder with a Dockerfile, and a whole project from its compose file:
 
 ```sh
 sudo bctl build -t mine .
+sudo bctl compose up -d
 ```
 
 `bctl help` lists everything.
@@ -113,6 +122,9 @@ Mostly, type `bctl` where you typed `docker`.
 | Get a shell | `docker exec -it web sh` | the same |
 | Follow a log | `docker logs -f --tail 100 web` | the same |
 | Build | `docker build -t mine .` | the same, for [most Dockerfiles](docs/docker-commands.md#dockerfiles) |
+| Start a project | `docker compose up -d` | `bctl compose up -d` |
+| Join containers | `docker network create shop` | the same |
+| Send an image to a registry | `docker login`, `docker push` | the same |
 | Keep data | `docker volume create data` | the same |
 | Copy files | `docker cp web:/etc/hosts .` | the same |
 | Move an image over from Docker | `docker save -o nginx.tar nginx` | `bctl load nginx.tar` |
@@ -127,39 +139,48 @@ sudo bctl daemon &
 sudo docker -H unix:///run/bloody.sock ps
 ```
 
-`docker build` does not work that way: use `bctl build`. The Windows `docker` command cannot reach a socket
+`docker build` has not been tried that way: use `bctl build`. The Windows `docker` command cannot reach a socket
 inside WSL, so use one installed in the same Linux.
 
-## Status
+## Size and memory
 
-Works today:
+| What | Measured |
+|---|---|
+| The engine and `bctl`, one file | 4.5 MB |
+| The desktop app, one file | 4.1 MB |
+| The engine's daemon, idle | 2.8 MB of memory |
+| What each running container adds, besides your program | about 0.65 MB |
+| `bctl run --rm --net none alpine true`, start to finish | 6.3 ms |
+| The same with a network of its own | 189 ms |
 
-- Run, stop, restart, pause, rename, remove, inspect; logs, live numbers, `exec`, terminals, copying files in and out
-- Pull from public registries, with every download checked against its digest; `docker save` archives both ways
-- Build from Dockerfiles, with stages and a cache
-- Published ports, bind mounts, named volumes, restart policies, limits on memory, CPU and processes
-- Confinement with Docker's default capabilities and system-call list, hidden kernel files and `nodev` mounts
-- The desktop app on Windows: containers, logs, numbers, details, images and a form to run them
+Times are the middle one of 21 runs, with the image already there. All of it was measured on 30 December 2026 on one laptop
+(Core i7-1165G7, WSL 2, kernel 5.15), and will differ on yours. On Windows, WSL needs memory of its own on top.
 
-### In progress
+**We have not compared it with Docker yet**, so we do not say it is faster. That needs both doing the same work on the same
+machine, and it is on [the roadmap](ROADMAP.md).
 
-Being written now, and not to be relied on until they move up:
+## What works
 
-- Networks with names of your own, and containers finding each other by name
-- Compose files
-- Registry logins and `push`
-- `.dockerignore`
+- **Containers:** run, stop, restart, pause, rename, inspect; logs, live numbers, `exec`, terminals, copying files; restart policies
+  and health checks
+- **Images:** pull and push, registry logins, every download checked against its digest, `docker save` archives both ways
+- **Builds:** Dockerfiles with stages, a cache, heredocs, `RUN --mount` and `.dockerignore`
+- **Networks:** published ports, networks of your own, containers finding each other by name
+- **Compose:** `up`, `down`, `ps`, `logs`, `exec`, `build` and more, for [most compose files](docs/docker-commands.md#compose-files)
+- **Storage and limits:** named volumes, bind mounts, limits on memory, CPU and processes
+- **Confinement:** Docker's default capabilities and system-call list, hidden kernel files and `nodev` mounts
+- **The desktop app on Windows:** containers, terminals, logs, numbers, images, volumes and cleaning up
 
 ### Missing
 
 - **Safety:** rootless mode, user namespaces, AppArmor and SELinux
-- **Images:** zstd layers, registry proxies, arm64; file capabilities and other extended attributes in layers; device
-  nodes in layers are left out
-- **Dockerfiles:** heredocs, `RUN --mount`, `HEALTHCHECK`, `VOLUME`
-- **Running:** health checks, IPv6, Swarm
-- **App:** Linux and macOS versions, a tray icon, installers
+- **Machines:** arm64, and the desktop app on Linux and macOS
+- **Images:** registry proxies; file capabilities and other extended attributes in layers; device nodes in layers are left out
+- **Running:** IPv6, a DNS server for container names (they are in `/etc/hosts`), Swarm
+- **App:** a tray icon, installers
 
-Not exercised so far: memory, CPU and process limits under cgroup v2. The GitHub workflow here covers them.
+Not tried so far: logging in or pushing to a registry on the internet (only to a test one), and the real `docker compose` command against
+this engine.
 
 What comes next is in [the roadmap](ROADMAP.md), and what changed in [the changelog](CHANGELOG.md).
 
@@ -171,7 +192,9 @@ blood test                        # unit tests
 blood build -o bctl
 sudo apt install -y busybox-static curl python3
 sudo tests/e2e.sh ./bctl "$(command -v busybox)"    # end-to-end tests
-sudo tests/features.sh ./bctl                   # volumes, copying, clean-up, restarts, terminals
+sudo tests/features.sh ./bctl                       # volumes, copying, clean-up, restarts, terminals
+sudo tests/registry.sh ./bctl "$(command -v busybox)"   # logins, pushing, builds
+sudo tests/compose.sh ./bctl "$(command -v busybox)"    # networks, health checks, compose files
 ```
 
 `sudo bash try.sh` does the last part and more after a build: it checks the machine, pulls from Docker Hub, starts a
@@ -191,12 +214,15 @@ The engine is in `src/`, the app in `desktop/`. [How it works](docs/how-it-works
 | `door.blood` | attaching to a background container | containerd-shim |
 | `store.blood` | layers: unpack, pack, whiteouts, hashes | containerd snapshotters |
 | `image.blood` | image configs, names, `load`, `save` | containerd, moby |
-| `registry.blood` | pulling | containerd's resolver |
+| `registry.blood`, `push.blood`, `login.blood` | pulling, pushing, registry logins | containerd's resolver |
 | `net.blood` | bridge, veth and routes over netlink, NAT, ports | libnetwork |
+| `networks.blood`, `networks_api.blood` | networks with names | libnetwork |
+| `compose.blood`, `compose_file.blood` | compose files | docker/compose |
+| `health.blood` | health checks | moby `daemon/health` |
 | `volumes.blood` | named volumes, disk use, clean-up | moby `volume/` |
 | `container.blood` | container records, logs, stop, remove | moby `daemon/` |
 | `files.blood` | copying in and out, `diff`, `commit` | moby `daemon/` |
-| `build.blood` | Dockerfiles | BuildKit |
+| `build.blood`, `ignore.blood` | Dockerfiles, `.dockerignore` | BuildKit |
 | `events.blood` | what happened, as a journal clients can follow | moby `daemon/events` |
 | `stats.blood` | live CPU, memory and process counts; `dial-stdio` | moby `daemon/stats` |
 | `api.blood` | the Docker API on a Unix socket | moby `daemon/server` |
@@ -210,7 +236,14 @@ Trying it and telling us what broke is the most useful thing you can do. [Contri
 
 ## Licence
 
-Apache 2.0, see [LICENSE](LICENSE). The system-call allowlist in `sandbox.blood` is generated from moby/profiles, also
-Apache 2.0, see [NOTICE](NOTICE).
+[GNU AGPL, version 3](LICENSE). In plain words, and the licence itself is what counts:
+
+- Anyone may use it, for anything, at work too, without paying. Running your own programs in it does not touch their licence.
+- Anyone may change it and share it.
+- Whoever passes on a changed version, or lets others use one over a network, must give those people its source under the
+  same licence. So nobody can take it, close it and sell it as their own secret.
+
+The name and the logo are not part of that: a changed version needs its own. The system-call allowlist in
+`sandbox.blood` is generated from moby/profiles, which is Apache 2.0: see [NOTICE](NOTICE).
 
 Docker is a trademark of Docker, Inc. This project is not affiliated with it or endorsed by it.

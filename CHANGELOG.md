@@ -14,8 +14,20 @@ What changed for people who use Bloody Container. Nothing has been released yet,
 - `bctl system df`, and `prune` for containers, images, volumes or all of it
 - Pulls fetch several layers side by side and report progress over the API
 - `bctl logs --tail`
+- Networks with names of your own, and containers finding each other by name
+- `bctl compose`
+- Health checks, from a Dockerfile, `bctl run` or a compose file
+- `bctl login`, `logout` and `push`
+- `.dockerignore`, heredocs, `RUN --mount`, `HEALTHCHECK`, `--target` and `--label` in builds
+- Layers compressed with zstd
+- Closing a terminal ends the program in it
 - The command is now called `bctl`; it was `bloody`
 
 ### Desktop app
 
 - First version, for Windows: containers, one container with its logs, numbers and details, images, and a form to run them
+- A terminal in each container, download progress with a way to cancel, volumes, cleaning up, and settings
+
+### Project
+
+- The licence is now the GNU AGPL, version 3; it was Apache 2.0
