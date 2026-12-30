@@ -63,6 +63,21 @@ pub fn join_cgroup(id: str, pid: i32) needs { Kernel } fails { Oops } {
     for d in cg_dirs(id) { put("$d/cgroup.procs", "$pid")? }
 }
 
+fn freezer(id: str) -> str needs { Kernel } { if is_v2() { "$CG/bloody/$id/cgroup.freeze" } else { "$CG/freezer/bloody/$id/freezer.state" } }
+
+pub fn set_frozen(id: str, on: bool) needs { Kernel } fails { Oops } {
+    put(freezer(id), if is_v2() { if on { "1" } else { "0" } } else if on { "FROZEN" } else { "THAWED" })?
+}
+
+pub fn is_frozen(id: str) -> bool needs { Kernel, std.sys.Host } { let s = (read_file(freezer(id)) ?? "").trim(); s == "1" || s == "FROZEN" || s == "FREEZING" }
+
+/// The processes in a container, by their numbers on this machine.
+pub fn pids_of(id: str) -> Vec<i32> needs { Kernel, std.sys.Host } {
+    let out: Vec<i32> = []
+    for l in (read_file("${cg_dirs(id)[0]}/cgroup.procs") ?? "").lines() { out.push((std.num.parse_u64(l.trim()) ?? 0).to_i32()) }
+    out
+}
+
 /// Whether the kernel killed something in this group for running out of memory.
 pub fn was_oom_killed(id: str) -> bool needs { Kernel, std.sys.Host } {
     let path: str = if is_v2() { "$CG/bloody/$id/memory.events" } else { "$CG/memory/bloody/$id/memory.oom_control" }

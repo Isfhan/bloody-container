@@ -152,7 +152,7 @@ pub fn build(dir: str, file: str, args: Vec<str>, fresh: bool) -> str needs { Ke
             for s in done { if !s.name.is_empty() && s.name == w[0] { let t = s.clone(); earlier = .Some(image_by_id(t.finish()?)?) } }
             let base: Option<Image> = if w[0] == "scratch" { .None } else if earlier.is_some() { earlier } else {
                 let have = find_image(w[0])?
-                if have.is_some() { have } else { let _ = pull(w[0])?; .Some(need_image(w[0])?) }
+                if have.is_some() { have } else { let _ = pull(w[0], Teller {})?; .Some(need_image(w[0])?) }
             }
             cur = .Some(new_stage(name, base, []))
             continue

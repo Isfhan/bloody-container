@@ -211,6 +211,14 @@ pub fn save_archive(names: Vec<str>, to: str) needs { Kernel, std.sys.Host } fai
     shut(fd)
 }
 
+/// Gives an image another name.
+pub fn tag_image(name: str, to: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    let _ = parse_ref(to)?
+    let img = need_image(name)?
+    set_tag(to, img.id)?
+    image_event("tag", "sha256:${img.id}", full_name(to))
+}
+
 /// Removes one name; the image goes with its last name, and layers go with their last image.
 pub fn remove_image(name: str) -> Vec<str> needs { Kernel, std.sys.Host } fails { Oops } {
     let img = need_image(name)?
@@ -235,6 +243,7 @@ pub fn remove_image(name: str) -> Vec<str> needs { Kernel, std.sys.Host } fails 
             for id in list_dir("${root()}/layers")? { if !used.contains(id) { remove_tree("${root()}/layers/$id") } }
         }
     }?
+    image_event(if said.len() > 0 && said[said.len() - 1].starts_with("Deleted") { "delete" } else { "untag" }, "sha256:${img.id}", full_name(name))
     said
 }
 

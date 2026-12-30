@@ -39,26 +39,74 @@ pub fn next_signal(fd: i32) -> Option<i32> needs { Kernel } {
     if n == 128 { .Some(info[0].to_i32()) } else { .None }
 }
 
-/// The two ends of a pseudo-terminal.
+/// Which of `fds` are ready for what is asked of them (1 to read, 4 to write, 0 only to hear of a
+/// hang-up), as poll's answer for each. Waits up to `ms` milliseconds, or for ever if -1.
+pub fn poll_each(want: Vec<(i32, u64)>, ms: i32) -> Vec<u64> needs { Kernel } {
+    let set: Vec<u64> = []
+    for w in want { set.push((w.0.to_i64() & 0xffff_ffff).to_u64() | (w.1 << 32)) }
+    let n = set.len()
+    let r = try Kernel.poll(mut set.items.slice_mut(0, n), n, ms)
+    let out: Vec<u64> = []
+    for i in 0..n { out.push(if r.is_ok() && want[i].0 >= 0 { set[i] >> 48 } else { 0 }) }
+    out
+}
+
+/// Whether whoever is at the other end of `fd` has gone altogether, not just stopped sending.
+pub fn hung_up(fd: i32) -> bool needs { Kernel } { poll_for([fd], 0, 0)[0] }
+
+/// Carries bytes one way without ever waiting for the taker, so that the other way keeps moving.
+pub struct Feed { pub from: i32, pub into: i32, held: Vec<u8>, at: u64 = 0, room: Vec<u8> = [] }
+
+pub fn Feed.new(from: i32, into: i32, early: Vec<u8>) -> Feed { Feed { from, into, held: early.clone() } }
+fn Feed.idle(f: Feed) -> bool { f.at >= f.held.len() }
+/// What to ask poll about its two ends.
+pub fn Feed.ask(f: Feed) -> ((i32, u64), (i32, u64)) { ((if f.idle() { f.from } else { -1 }, 1), (if f.idle() { -1 } else { f.into }, 4)) }
+
+/// Takes in what has arrived; false once there is no more to come.
+pub fn Feed.take(mut f: Feed) -> bool needs { Kernel } {
+    if f.room.len() == 0 { f.room = Vec.filled(16384, 0) }
+    let n = read_some(f.from, mut f.room.items.slice_mut(0, 16384)) ?? 0
+    if n == 0 { f.from = -1; return false }
+    f.held = f.room.slice(0, n)
+    f.at = 0
+    true
+}
+
+/// Passes some on. A piece this small never blocks on a pipe or terminal that poll calls ready.
+pub fn Feed.give(mut f: Feed) needs { Kernel } {
+    let end = std.num.min(f.at + 1024, f.held.len())
+    // The program may have closed its end; then the rest has nowhere to go.
+    if (try write_all(f.into, f.held.view_of()[f.at..end])).is_err() { f.at = f.held.len() } else { f.at = end }
+}
+
+/// The two ends of a pseudo-terminal, and its number under /dev/pts.
 @derive(Copy)
-pub struct Console { pub outer: i32, pub inner: i32 }
+pub struct Console { pub outer: i32, pub inner: i32, pub number: u64 }
 
 pub fn Console.open() -> Console needs { Kernel } fails { Oops } {
     let outer = Kernel.open(z("/dev/ptmx"), O_RDWR | O_CLOEXEC | 256, 0u32) catch { e => fail sys_oops("open a terminal", e) }
     let word: Vec<u8> = Vec.filled(8, 0)
     let _ = Kernel.ioctl(outer, TIOCSPTLCK, mut word.items.slice_mut(0, 8)) catch { e => fail sys_oops("unlock the terminal", e) }
     let _ = Kernel.ioctl(outer, TIOCGPTN, mut word.items.slice_mut(0, 8)) catch { e => fail sys_oops("name the terminal", e) }
-    let n = word[0].to_u64() + word[1].to_u64() * 256
-    let inner = Kernel.open(z("/dev/pts/$n"), O_RDWR | O_CLOEXEC | 256, 0u32) catch { e => fail sys_oops("open /dev/pts/$n", e) }
-    let c = Console { outer, inner }
-    c.fit()
-    c
+    let number = word[0].to_u64() + word[1].to_u64() * 256
+    let inner = Kernel.open(z("/dev/pts/$number"), O_RDWR | O_CLOEXEC | 256, 0u32) catch { e => fail sys_oops("open /dev/pts/$number", e) }
+    Console { outer, inner, number }
 }
 
-/// Gives the inner terminal the size of ours.
-fn Console.fit(c: Console) needs { Kernel } {
+/// Gives the terminal the size of ours.
+pub fn Console.fit(c: Console) needs { Kernel } {
     let size: Vec<u8> = Vec.filled(8, 0)
     if (try Kernel.ioctl(0, TIOCGWINSZ, mut size.items.slice_mut(0, 8))).is_ok() { let _ = try Kernel.ioctl(c.outer, TIOCSWINSZ, mut size.items.slice_mut(0, 8)) }
+}
+
+/// Sets the size of terminal `number`, from whichever process is asked to.
+pub fn resize_terminal(number: i64, rows: u64, cols: u64) needs { Kernel } {
+    if number < 0 || rows == 0 || cols == 0 || rows > 10_000 || cols > 10_000 { return }
+    // 256 is O_NOCTTY.
+    let fd = Kernel.open(z("/dev/pts/$number"), O_RDWR | O_CLOEXEC | 256, 0u32) ?? return
+    let size: Vec<u8> = [(rows & 255).to_u8(), (rows >> 8).to_u8(), (cols & 255).to_u8(), (cols >> 8).to_u8(), 0, 0, 0, 0]
+    let _ = try Kernel.ioctl(fd, TIOCSWINSZ, mut size.items.slice_mut(0, 8))
+    shut(fd)
 }
 
 /// In the child: makes the inner end this process's controlling terminal and standard streams.
@@ -69,38 +117,48 @@ pub fn Console.take_over(c: Console) needs { Kernel } fails { Oops } {
     for fd in 0..3i32 { let _ = Kernel.dup2(c.inner, fd) catch { e => fail sys_oops("dup2", e) } }
 }
 
-/// Passes bytes between our terminal and the container's until the container closes its end.
-/// Ours is raw meanwhile, so Ctrl-C and the rest reach the program inside.
-pub fn Console.relay(c: Console, signals: i32, pid: i32) needs { Kernel } {
+/// Makes our own terminal raw, so that Ctrl-C and the rest reach the program inside, and returns
+/// how it was. Empty if stdin is no terminal.
+pub fn go_raw() -> Vec<u8> needs { Kernel } {
     let old: Vec<u8> = Vec.filled(64, 0)
-    let ours = (try Kernel.ioctl(0, TCGETS, mut old.items.slice_mut(0, 64))).is_ok()
-    if ours {
-        let raw = old.clone()
-        // What cfmakeraw does to c_iflag, c_oflag and c_lflag, and reads of one byte or more.
-        raw[0] = raw[0] & 0x14; raw[1] = raw[1] & 0xfa
-        raw[4] = raw[4] & 0xfe
-        raw[12] = raw[12] & 0xb4; raw[13] = raw[13] & 0x7f
-        raw[17 + 6] = 1; raw[17 + 5] = 0
-        let _ = try Kernel.ioctl(0, TCSETS, mut raw.items.slice_mut(0, 64))
-    }
-    let fds: Vec<i32> = [c.outer, 0, signals]
+    if (try Kernel.ioctl(0, TCGETS, mut old.items.slice_mut(0, 64))).is_err() { return [] }
+    let raw = old.clone()
+    // What cfmakeraw does to c_iflag, c_oflag and c_lflag, and reads of one byte or more.
+    raw[0] = raw[0] & 0x14; raw[1] = raw[1] & 0xfa
+    raw[4] = raw[4] & 0xfe
+    raw[12] = raw[12] & 0xb4; raw[13] = raw[13] & 0x7f
+    raw[17 + 6] = 1; raw[17 + 5] = 0
+    let _ = try Kernel.ioctl(0, TCSETS, mut raw.items.slice_mut(0, 64))
+    old
+}
+
+pub fn go_back(old: Vec<u8>) needs { Kernel } { if old.len() > 0 { let was = old.clone(); let _ = try Kernel.ioctl(0, TCSETS, mut was.items.slice_mut(0, 64)) } }
+
+/// Where the person at a terminal is: the two ends to talk to, and what they have typed already.
+pub struct Seat { pub input: i32 = 0, pub output: i32 = 1, pub early: Vec<u8> = [] }
+
+/// Passes bytes between a person and the container's terminal until the container closes its end
+/// or the person leaves.
+pub fn Console.relay(c: Console, seat: Seat, signals: i32, pid: i32) needs { Kernel } {
+    let old: Vec<u8> = if seat.input == 0 { go_raw() } else { [] }
+    let typed = Feed.new(seat.input, c.outer, seat.early)
     let buf: Vec<u8> = Vec.filled(16384, 0)
     while true {
-        let ready = poll_in(fds)
-        if ready[2] {
-            if next_signal(signals) is .Some(sig) { if sig == 28 { c.fit() } else { let _ = try Kernel.kill(pid, sig) } }
-        }
-        if ready[0] {
+        let (hear, tell) = typed.ask()
+        let gone = typed.from < 0
+        let ready = poll_each([(c.outer, 1), hear, tell, (signals, 1)], if gone { 1000 } else { -1 })
+        if ready[3] != 0 { if next_signal(signals) is .Some(sig) { if sig == 28 { c.fit() } else { let _ = try Kernel.kill(pid, sig) } } }
+        if ready[0] != 0 {
             // Reading fails once the last process inside has closed the terminal.
             let n = read_some(c.outer, mut buf.items.slice_mut(0, buf.len())) ?? 0
             if n == 0 { break }
-            let _ = try write_all(1, buf.view_of()[0..n])
+            if (try write_all(seat.output, buf.view_of()[0..n])).is_err() { break }
         }
-        if ready[1] {
-            let n = read_some(0, mut buf.items.slice_mut(0, buf.len())) ?? 0
-            if n == 0 { fds[1] = -1 } else { let _ = try write_all(c.outer, buf.view_of()[0..n]) }
-        }
+        if ready[2] != 0 { typed.give() }
+        if ready[1] != 0 { let _ = typed.take() }
+        if gone && seat.input != 0 && hung_up(seat.input) { break }
     }
-    if ours { let _ = try Kernel.ioctl(0, TCSETS, mut old.items.slice_mut(0, 64)) }
+    go_back(old)
+    // The programs inside are told that their terminal is gone.
     shut(c.outer)
 }

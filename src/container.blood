@@ -2,7 +2,20 @@
 namespace bloody
 
 @derive(std.Json, Eq, Show)
-pub struct Bind { pub from: str, pub to: str, pub read_only: bool = false }
+pub struct Bind {
+    pub from: str, pub to: str, pub read_only: bool = false
+    /// The volume's name, if `from` is the folder of one.
+    pub volume: str = ""
+}
+
+/// What to do when a container's program ends by itself.
+@derive(std.Json, Eq, Show)
+pub struct Restart {
+    /// "no", "always", "unless-stopped" or "on-failure".
+    pub when: str = "no"
+    /// With "on-failure": how many times at most; 0 is no limit.
+    pub most: u64 = 0
+}
 
 @derive(std.Json)
 pub struct Spec {
@@ -26,8 +39,10 @@ pub struct Spec {
     pub privileged: bool = false
     pub no_new_privs: bool = false
     pub auto_remove: bool = false
-    /// The process gets the caller's own terminal or stdin, not a pipe to the log.
+    /// Its stdin stays open for whoever attaches.
     pub interactive: bool = false
+    pub tty: bool = false
+    pub restart: Restart = Restart {}
     pub caps: u64 = 0xa804_25fb
     pub stop_signal: i32 = 15
     pub labels: Map<str, str> = Map.new()
@@ -36,7 +51,7 @@ pub struct Spec {
 
 @derive(std.Json)
 pub struct State {
-    /// "created", "running" or "exited".
+    /// "created", "running", "restarting" (between two runs) or "exited".
     pub status: str = "created"
     pub pid: i32 = 0
     pub shim: i32 = 0
@@ -47,7 +62,19 @@ pub struct State {
     pub ip: str = ""
     pub started: i64 = 0
     pub finished: i64 = 0
+    /// How often it was started again by itself.
+    pub restarts: u64 = 0
+    /// The number of its terminal under /dev/pts, or -1.
+    pub terminal: i64 = -1
+    /// Frozen by `pause`. Asked of the kernel each time, never saved.
+    pub paused: bool = false
 }
+
+/// Whether the engine has a process for it, running or about to run again.
+pub fn State.is_up(s: State) -> bool { s.status == "running" || s.status == "restarting" }
+
+/// The one word Docker has for it.
+pub fn State.word(s: State) -> str { if s.paused { "paused" } else { s.status.clone() } }
 
 pub struct Container { pub spec: Spec, pub state: State }
 
@@ -73,12 +100,13 @@ pub fn read_container(id: str) -> Container needs { Kernel, std.sys.Host } fails
     let home = home_of(id)
     let spec = from_json<Spec>(read_file("$home/spec.json")?, "$home/spec.json")?
     let state = from_json<State>(read_file("$home/state.json")?, "$home/state.json")?
-    if state.status == "running" && born(state.shim) != state.shim_born {
+    if state.is_up() && born(state.shim) != state.shim_born {
         // The shim writes its last state just before it goes, so look once more.
         let again = from_json<State>(read_file("$home/state.json")?, "state")?
-        if again.status == "running" { again.status = "exited"; again.exit_code = 137; again.pid = 0 }
+        if again.is_up() { again.status = "exited"; again.exit_code = 137; again.pid = 0 }
         state = again
     }
+    state.paused = state.status == "running" && is_frozen(id)
     Container { spec, state }
 }
 
@@ -122,6 +150,8 @@ pub struct Request {
     pub no_new_privs: bool = false
     pub auto_remove: bool = false
     pub interactive: bool = false
+    pub tty: bool = false
+    pub restart: Restart = Restart {}
     pub cap_add: Vec<str> = []
     pub cap_drop: Vec<str> = []
     pub labels: Map<str, str> = Map.new()
@@ -140,7 +170,7 @@ pub fn env_value(env: Vec<str>, key: str) -> Option<str> {
     .None
 }
 
-fn valid_name(s: str) -> bool {
+pub fn valid_name(s: str) -> bool {
     if s.is_empty() || s.len() > 128 { return false }
     for i in 0..s.len() {
         let c = s.byte(i)
@@ -157,16 +187,22 @@ pub fn parse_bind(s: str) -> Bind fails { Oops } {
     Bind { from: p[0].clone(), to: std.path.normalize(p[1]), read_only: ro }
 }
 
-/// Where a volume lives on this machine: a path, or a named volume that is made on first use.
-fn bind_source(from: str) -> str needs { Kernel, std.sys.Host } fails { Oops } {
-    if from.starts_with("/") {
-        if !exists(from) { mkdirs(from, 493)? }
-        return std.sys.Fs.resolve(from) catch { e => fail io_oops(e) }
-    }
-    if !valid_name(from) { fail Oops { msg: "bad volume name: $from" } }
-    let dir = "${root()}/volumes/$from"
-    mkdirs(dir, 493)?
-    std.sys.Fs.resolve(dir) catch { e => fail io_oops(e) }
+/// `b` with the place it has on this machine: a path, or a named volume that is made on first use.
+fn settle_bind(b: Bind) -> Bind needs { Kernel, std.sys.Host } fails { Oops } {
+    let named = !b.from.starts_with("/")
+    let at: str = if named { make_volume(b.from, Map.new())? } else { b.from.clone() }
+    if !exists(at) { mkdirs(at, 493)? }
+    let from = std.sys.Fs.resolve(at) catch { e => fail io_oops(e) }
+    Bind { from, to: b.to.clone(), read_only: b.read_only, volume: if named { b.from.clone() } else { "" } }
+}
+
+/// "always", "on-failure:5" and so on.
+pub fn parse_restart(s: str) -> Restart fails { Oops } {
+    let bad = Oops { msg: "bad restart policy: $s (want no, always, unless-stopped or on-failure[:TIMES])" }
+    if s.is_empty() || s == "no" { return Restart {} }
+    if s == "always" || s == "unless-stopped" || s == "on-failure" { return Restart { when: s.clone() } }
+    if !s.starts_with("on-failure:") { fail bad }
+    Restart { when: "on-failure", most: std.num.parse_u64(s[11..s.len()].clone()) ?? fail bad }
 }
 
 fn signal_number(name: str) -> i32 {
@@ -205,7 +241,9 @@ pub fn create_from(r: Request, img: Image) -> str needs { Kernel, std.sys.Host }
     if r.net != "bridge" && r.net != "none" && r.net != "host" { fail Oops { msg: "unknown network: ${r.net} (want bridge, none or host)" } }
     if r.ports.len() > 0 && r.net != "bridge" { fail Oops { msg: "ports can be published only on the bridge network" } }
     let binds: Vec<Bind> = []
-    for b in r.binds { binds.push(Bind { from: bind_source(b.from)?, to: b.to.clone(), read_only: b.read_only }) }
+    for b in r.binds { binds.push(settle_bind(b)?) }
+    if r.restart.when != "no" && r.auto_remove { fail Oops { msg: "a container cannot both restart and be removed when it stops" } }
+    if r.tty && env_value(env, "TERM").is_none() { env.push("TERM=xterm") }
     let labels = c.labels.clone() ?? Map.new()
     r.labels.for_each { k, v => labels.insert(k.clone(), v.clone()) }
     let cwd: str = if !r.cwd.is_empty() { r.cwd.clone() } else { c.working_dir.clone() ?? "" }
@@ -216,7 +254,7 @@ pub fn create_from(r: Request, img: Image) -> str needs { Kernel, std.sys.Host }
         argv, env, cwd: std.path.normalize("/$cwd"), user: if r.user.is_empty() { c.user.clone() ?? "" } else { r.user.clone() },
         hostname, limits: r.limits.clone(), net: r.net.clone(), ports: r.ports.clone(), binds,
         read_only: r.read_only, privileged: r.privileged, no_new_privs: r.no_new_privs,
-        auto_remove: r.auto_remove, interactive: r.interactive,
+        auto_remove: r.auto_remove, interactive: r.interactive, tty: r.tty, restart: r.restart.clone(),
         caps: cap_mask(r.privileged, r.cap_add, r.cap_drop)?,
         stop_signal: if (c.stop_signal.clone() ?? "").is_empty() { SIGTERM } else { parse_signal(c.stop_signal.clone() ?? "")? },
         labels, created: std.time.wall_ns(),
@@ -257,10 +295,9 @@ fn resolv_conf(host: str, net: str) -> str {
 
 pub fn remove_container(name: str, force: bool) -> str needs { Kernel, std.sys.Host } fails { Oops } {
     let c = find_container(name)?
-    if c.state.status == "running" {
+    if c.state.is_up() {
         if !force { fail Oops { msg: "container ${c.spec.name} is running; stop it first or use -f" } }
-        signal_container(c, SIGKILL)?
-        let _ = wait_exit(c.spec.id, 10_000)?
+        let _ = stop_container(c.spec.id, 0)?
     }
     drop_cgroup(c.spec.id)
     std.sys.Fs.remove_tree(home_of(c.spec.id)) catch { e => if exists(home_of(c.spec.id)) { fail io_oops(e) } }
@@ -268,10 +305,41 @@ pub fn remove_container(name: str, force: bool) -> str needs { Kernel, std.sys.H
     c.spec.id.clone()
 }
 
-pub fn signal_container(c: Container, sig: i32) needs { Kernel } fails { Oops } {
+pub fn signal_container(c: Container, sig: i32) needs { Kernel, std.sys.Host } fails { Oops } {
     if c.state.status != "running" || c.state.pid <= 1 { fail Oops { msg: "container ${c.spec.name} is not running" } }
     let _ = Kernel.kill(c.state.pid, sig) catch { e => fail sys_oops("signal ${c.spec.name}", e) }
+    // A frozen process hears nothing, not even this.
+    if c.state.paused && (sig == SIGKILL || sig == SIGTERM) { freeze(c, false)? }
 }
+
+/// `kill`: a signal that ends the container also means that it is to stay stopped.
+pub fn kill_container(c: Container, sig: i32) needs { Kernel, std.sys.Host } fails { Oops } {
+    if c.state.status == "restarting" || sig == SIGKILL || sig == SIGTERM || sig == c.spec.stop_signal { touch(stop_note(c.spec.id))? }
+    if c.state.status != "restarting" { signal_container(c, sig)? }
+}
+
+/// Stops all of a container's processes where they are, or lets them go on.
+pub fn freeze(c: Container, on: bool) needs { Kernel, std.sys.Host } fails { Oops } {
+    if c.state.status != "running" { fail Oops { msg: "container ${c.spec.name} is not running" } }
+    if c.state.paused == on { fail Oops { msg: "container ${c.spec.name} is ${if on { "already" } else { "not" }} paused" } }
+    set_frozen(c.spec.id, on)?
+    container_event(if on { "pause" } else { "unpause" }, c.spec, .None)
+}
+
+pub fn rename_container(name: str, to: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    let bare: str = if to.starts_with("/") { to[1..to.len()].clone() } else { to.clone() }
+    if !valid_name(bare) { fail Oops { msg: "bad container name: $bare" } }
+    locked() {
+        let c = find_container(name)?
+        for other in all_containers()? { if other.spec.name == bare { fail Oops { msg: "the name $bare is taken by container ${other.spec.id[0..12]}" } } }
+        c.spec.name = bare.clone()
+        write_file("${home_of(c.spec.id)}/spec.json", std.json.encode(c.spec))?
+        container_event("rename", c.spec, .None)
+    }?
+}
+
+/// Where it is noted that a person stopped the container, so that it stays stopped.
+pub fn stop_note(id: str) -> str needs { std.sys.Host } { "${home_of(id)}/stopped" }
 
 /// Waits for a container to stop and returns its exit code, or `None` after `ms` milliseconds
 /// (0 waits for ever). A container that has been removed counts as stopped.
@@ -293,9 +361,15 @@ pub fn wait_exit(id: str, ms: u64) -> Option<i32> needs { Kernel, std.sys.Host }
 /// Asks nicely, then after `secs` seconds does not ask.
 pub fn stop_container(name: str, secs: u64) -> str needs { Kernel, std.sys.Host } fails { Oops } {
     let c = find_container(name)?
-    if c.state.status != "running" { return c.spec.id.clone() }
-    signal_container(c, c.spec.stop_signal)?
-    if secs == 0 || wait_exit(c.spec.id, secs * 1000)?.is_none() {
+    if !c.state.is_up() { return c.spec.id.clone() }
+    touch(stop_note(c.spec.id))?
+    if c.state.status == "restarting" {
+        // Its shim is only waiting, and looks for the note as it does.
+        let _ = wait_exit(c.spec.id, 10_000)?
+        return c.spec.id.clone()
+    }
+    signal_container(c, if secs == 0 { SIGKILL } else { c.spec.stop_signal })?
+    if secs == 0 { let _ = wait_exit(c.spec.id, 10_000)? } else if wait_exit(c.spec.id, secs * 1000)?.is_none() {
         let _ = try signal_container(c, SIGKILL)
         let _ = wait_exit(c.spec.id, 10_000)?
     }
@@ -307,7 +381,8 @@ pub struct LogLine { pub log: str, pub stream: str, pub time: str }
 
 /// Which lines `read_logs` gives: the `last` ones, or all there are. With `follow` it goes on
 /// until the container stops, or until `reader`, a connection, is closed from the other side.
-pub struct Wanted { pub follow: bool = false, pub last: Option<u64> = .None, pub reader: i32 = -1 }
+/// `from` is how far into the log to begin.
+pub struct Wanted { pub follow: bool = false, pub last: Option<u64> = .None, pub reader: i32 = -1, pub from: i64 = 0 }
 
 /// Passes each logged line to `each`.
 pub fn read_logs(id: str, want: Wanted, each: LogLine -> () from { each } fails E) needs { Kernel, std.sys.Host } fails { Oops, E } {
@@ -316,6 +391,7 @@ pub fn read_logs(id: str, want: Wanted, each: LogLine -> () from { each } fails 
     let held = std.bytes.Bytes.new()
     let buf: Vec<u8> = Vec.filled(65536, 0)
     let skip: u64 = 0
+    if want.from > 0 { let _ = try Kernel.lseek(fd, want.from, 0) }
     if want.last is .Some(last) {
         let lines: u64 = 0
         while true {
@@ -340,7 +416,7 @@ pub fn read_logs(id: str, want: Wanted, each: LogLine -> () from { each } fails 
             if over || !want.follow { break }
             // Read once more after seeing it stop: the last lines may have come in between.
             let c = try read_container(id)
-            if c is .Ok(v) { over = v.state.status == "exited" } else { over = true }
+            if c is .Ok(v) { over = !v.state.is_up() && v.state.status != "created" } else { over = true }
             if !over { if want.reader < 0 { std.time.sleep(std.time.millis(30)) } else if poll_for([want.reader], 1, 30)[0] { break } }
         }
     }
@@ -354,6 +430,8 @@ test "a new value replaces the old one" {
 }
 
 test "volumes and names" {
+    assert parse_restart("on-failure:3")? == Restart { when: "on-failure", most: 3 } && parse_restart("no")? == Restart {}
+    assert (try parse_restart("on-failure:x")).is_err() && (try parse_restart("sometimes")).is_err()
     assert parse_bind("/a:/b:ro")? == Bind { from: "/a", to: "/b", read_only: true }
     assert parse_bind("data:/b/../c")? == Bind { from: "data", to: "/c" }
     assert (try parse_bind("/a")).is_err() && (try parse_bind("/a:b")).is_err()

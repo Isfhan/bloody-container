@@ -47,7 +47,25 @@ fn challenge(header: str, key: str) -> Option<str> {
     .Some(header[from..to].clone())
 }
 
-struct Session { r: Ref, token: str }
+/// Where a pull says how it goes: a connection, in Docker's JSON, or stderr, in words.
+@derive(Copy)
+pub struct Teller { pub to: i32 = -1 }
+
+@derive(std.Json) struct Amount { current: u64, total: u64 }
+@derive(std.Json) struct Told { status: str, @std.Json(omit_empty: true) id: Option<str> = .None, @std.Json(omit_empty: true) progressDetail: Option<Amount> = .None }
+
+/// Fails if whoever asked has gone, which is how a pull is cancelled.
+fn Teller.say(t: Teller, status: str, id: str, amount: Option<Amount>) needs { Kernel, std.sys.Host } fails { Oops } {
+    if t.to < 0 {
+        if status == "Pull complete" || status == "Already exists" { std.sys.Stdio.eprintln("$id: ${std.text.ascii_lower_str(status)}") }
+        return
+    }
+    let line = Told { status: status.clone(), id: if id.is_empty() { .None } else { .Some(id.clone()) }, progressDetail: amount.clone() }
+    write_all(t.to, std.bytes.of_str("${std.json.encode(line)}\r\n")) catch { _ => fail Oops { msg: "cancelled" } }
+}
+
+/// `tell` hears of the download of the layer `id`, if that is not empty.
+struct Session { r: Ref, token: str, tell: Teller = Teller {}, id: str = "" }
 
 fn is_local(host: str) -> bool { host.starts_with("localhost") || host.starts_with("127.") }
 
@@ -84,11 +102,18 @@ fn fetch(mut s: Session, url: str, accept: str, to: str, max: u64) -> str needs 
         let fd = open_write(to)?
         defer shut(fd)
         let h = std.crypto.Sha256.new()
+        let total = std.num.parse_u64(st.header("content-length") ?? "0") ?? 0
+        let current: u64 = 0
+        let said: i64 = 0
         while true {
             let piece = st.next_chunk() catch { e => fail Oops { msg: "download from ${s.r.host}: $e" } }
             let .Some(b) = piece else { break }
             h.update(b.view_of())
             write_all(fd, b.view_of())?
+            current += b.len()
+            if s.id.is_empty() { continue }
+            let now = std.time.wall_ns()
+            if now - said > 100_000_000 || current == total { said = now; s.tell.say("Downloading", s.id, .Some(Amount { current, total }))? }
         }
         return std.enc.hex_str(h.finish())
     }
@@ -116,12 +141,13 @@ fn get_checked(mut s: Session, url: str, accept: str, want: str, to: str, max: u
 const ACCEPT: str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
 
 /// Pulls an image and returns its ID. Everything fetched by digest is checked against it.
-pub fn pull(name: str) -> str needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
-    let s = Session { r: parse_ref(name)?, token: "" }
+pub fn pull(name: str, tell: Teller) -> str needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    let s = Session { r: parse_ref(name)?, token: "", tell }
     let tmp = temp_dir()?
     defer remove_tree(tmp)
     let base = "${if is_local(s.r.host) { "http" } else { "https" }}://${s.r.host}/v2/${s.r.repo}"
     let got = fetch(mut s, "$base/manifests/${s.r.tag}", ACCEPT, "$tmp/manifest", 1 << 23)?
+    tell.say("Pulling from ${s.r.repo}", s.r.tag, .None)?
     if s.r.tag.starts_with("sha256:") && "sha256:$got" != s.r.tag { fail Oops { msg: "the manifest does not match ${s.r.tag}" } }
     let m = from_json<Manifest>(read_file("$tmp/manifest")?, "manifest")?
     if m.manifests is .Some(list) {
@@ -137,17 +163,65 @@ pub fn pull(name: str) -> str needs { Kernel, std.sys.Host, http.HostLookup, htt
     let text = read_file("$tmp/config")?
     let want = parse_config(text)?.rootfs.diff_ids
     if want.len() != layers.len() { fail Oops { msg: "$name lists ${layers.len()} layers, but its config ${want.len()}" } }
+    let todo: Vec<u64> = []
+    let seen: Set<str> = Set.new()
     for i in 0..layers.len() {
         let id = bare_digest(want[i])
-        if is_digest(id) && exists("${root()}/layers/$id") { continue }
-        std.sys.Stdio.eprintln("${layers[i].digest[7..19]}: ${human(layers[i].size)}")
-        get_checked(mut s, "$base/blobs/${layers[i].digest}", "", layers[i].digest, "$tmp/layer", std.num.max(layers[i].size, 1 << 20))?
-        let made = add_layer("$tmp/layer")?
-        if made != id { fail Oops { msg: "layer ${layers[i].digest} unpacks to $made, but the image says $id" } }
+        if !is_digest(id) || layers[i].digest.len() < 19 { fail Oops { msg: "$name names a layer badly" } }
+        let short = layers[i].digest[7..19].clone()
+        if exists("${root()}/layers/$id") { tell.say("Already exists", short, .None)?; continue }
+        // The same layer can be in an image twice.
+        if seen.insert(id) { todo.push(i); tell.say("Pulling fs layer", short, .None)? }
     }
+    fetch_layers(s, base, layers, want, todo, tmp)?
     let id = add_image(text)?
     set_tag(name, id)?
+    image_event("pull", "sha256:$id", full_name(name))
+    tell.say("Digest: sha256:$got", "", .None)?
+    tell.say("Status: Downloaded newer image for ${full_name(name)}", "", .None)?
     id
+}
+
+/// How many layers are fetched and unpacked side by side.
+const AT_ONCE: u64 = 4
+
+/// Fetches, checks and unpacks the layers `todo`, each in a process of its own.
+fn fetch_layers(s: Session, base: str, layers: Vec<Piece>, want: Vec<str>, todo: Vec<u64>, tmp: str) needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    let busy: Vec<Child> = []
+    let next: u64 = 0
+    while next < todo.len() || busy.len() > 0 {
+        while next < todo.len() && busy.len() < AT_ONCE {
+            let i = todo[next]
+            next += 1
+            busy.push(begin_child() { try { fetch_layer(s, base, layers[i], bare_digest(want[i]), "$tmp/$i")?; "" } }?)
+        }
+        // Whichever is done first makes room for another.
+        let pipes: Vec<i32> = []
+        for c in busy { pipes.push(c.said) }
+        let ready = poll_in(pipes)
+        let still: Vec<Child> = []
+        let bad: Option<str> = .None
+        for k in 0..busy.len() {
+            if !ready[k] { still.push(busy[k]); continue }
+            if (try busy[k].end()) is .Err(e) { bad = .Some(e.msg.clone()) }
+        }
+        busy = still
+        if bad is .Some(why) {
+            for c in busy { let _ = try Kernel.kill(c.pid, SIGKILL); let _ = try c.end() }
+            fail Oops { msg: why }
+        }
+    }
+}
+
+fn fetch_layer(s: Session, base: str, piece: Piece, want: str, tmp: str) needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    mkdirs(tmp, 448)?
+    let mine = Session { r: parse_ref("x")?, token: s.token.clone(), tell: s.tell, id: piece.digest[7..19].clone() }
+    mine.r = Ref { host: s.r.host.clone(), repo: s.r.repo.clone(), tag: s.r.tag.clone() }
+    get_checked(mut mine, "$base/blobs/${piece.digest}", "", piece.digest, "$tmp/layer", std.num.max(piece.size, 1 << 20))?
+    mine.tell.say("Extracting", mine.id, .None)?
+    let made = add_layer_by("$tmp/layer", tmp)?
+    if made != want { fail Oops { msg: "layer ${piece.digest} unpacks to $made, but the image says $want" } }
+    mine.tell.say("Pull complete", mine.id, .None)?
 }
 
 test "image references" {

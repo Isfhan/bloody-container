@@ -20,7 +20,7 @@ Package {
         "open", "close", "read", "write", "pipe2", "dup2", "poll", "lseek", "flock",
         "mkdir", "mknod", "symlink", "link", "unlink", "rmdir", "readlink", "lchown", "chmod", "umask",
         "utimensat", "lstat", "setxattr", "lgetxattr",
-        "socket", "bind", "listen", "setsockopt", "send", "recv", "if_nametoindex",
+        "socket", "bind", "listen", "accept4", "connect", "shutdown", "setsockopt", "send", "recv", "if_nametoindex",
         "sigprocmask", "signalfd", "ioctl", "inotify_init1", "inotify_add_watch", "malloc", "memcpy", "isatty",
     ] }
 }

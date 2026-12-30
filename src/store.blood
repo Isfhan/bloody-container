@@ -117,6 +117,11 @@ fn gunzip(from: str, to: str) needs { Kernel } fails { Oops } {
 pub fn add_layer(blob: str) -> str needs { Kernel, std.sys.Host } fails { Oops } {
     let tmp = temp_dir()?
     defer remove_tree(tmp)
+    add_layer_by(blob, tmp)?
+}
+
+/// The same with `tmp`, an empty folder in the store, to work in.
+pub fn add_layer_by(blob: str, tmp: str) -> str needs { Kernel, std.sys.Host } fails { Oops } {
     let plain: str = if is_gzip(blob)? { "$tmp/layer.tar" } else { blob.clone() }
     if plain != blob { gunzip(blob, plain)? }
     let id = hash_file(plain)?
@@ -314,9 +319,16 @@ fn pack_dir(dir: str, rel: str, fd: i32, mut w: tar.Writer, mut out: Vec<u8>, mu
         let inner: str = if rel.is_empty() { name.clone() } else { "$rel/$name" }
         let .Some(m) = lstat(path) else { fail Oops { msg: "$path vanished" } }
         if is_ours(inner, m) { continue }
+        pack_one(path, inner, m, fd, mut w, mut out, mut seen)?
+    }
+}
+
+/// Packs one file, or a folder with all that is in it, under the name `inner`.
+fn pack_one(path: str, inner: str, m: Meta, fd: i32, mut w: tar.Writer, mut out: Vec<u8>, mut seen: Map<u64, str>) needs { Kernel, std.sys.Host } fails { Oops } {
         let h = tar.Header { path: inner.clone(), mode: m.mode & 4095, uid: m.uid.to_u64(), gid: m.gid.to_u64(), mtime: m.mtime, mtime_nsec: m.mtime_ns }
         if m.is_whiteout() {
-            let gone: str = if rel.is_empty() { ".wh.$name" } else { "$rel/.wh.$name" }
+            let (dir, name) = split_name("/$inner")
+            let gone = clean_name("$dir/.wh.$name")?[1..].clone()
             put_entry(mut w, tar.Header.file(gone, 0), mut out)?
         } else if m.is_dir() {
             h.kind = .Directory
@@ -335,7 +347,7 @@ fn pack_dir(dir: str, rel: str, fd: i32, mut w: tar.Writer, mut out: Vec<u8>, mu
                     h.kind = .Hardlink
                     h.link = first.clone()
                     put_entry(mut w, h, mut out)?
-                    continue
+                    return
                 }
                 seen.insert(m.ino, inner.clone())
             }
@@ -355,7 +367,18 @@ fn pack_dir(dir: str, rel: str, fd: i32, mut w: tar.Writer, mut out: Vec<u8>, mu
         }
         // Sockets, fifos and devices are left out, as tar has no portable use for them here.
         if out.len() > 1 << 16 { write_all(fd, out.view_of())?; out.clear() }
-    }
+}
+
+/// Writes the file or folder `path` to `fd` as a tar in which it is called `name`; if `name` is
+/// empty, what is in the folder without the folder itself.
+pub fn pack_path(path: str, name: str, fd: i32) needs { Kernel, std.sys.Host } fails { Oops } {
+    let w = tar.Writer.with_options(tar.Options { validate_paths: false })
+    let out: Vec<u8> = []
+    let seen: Map<u64, str> = Map.new()
+    let .Some(m) = lstat(path) else { fail Oops { msg: "no such file: $path" } }
+    if name.is_empty() && m.is_dir() { pack_dir(path, "", fd, mut w, mut out, mut seen)? } else { pack_one(path, name, m, fd, mut w, mut out, mut seen)? }
+    w.finish(mut out) catch { e => fail Oops { msg: "tar: $e" } }
+    write_all(fd, out.view_of())?
 }
 
 fn put_entry(mut w: tar.Writer, h: tar.Header, mut out: Vec<u8>) fails { Oops } {

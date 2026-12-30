@@ -22,6 +22,7 @@ fn no(status: u32, msg: str) -> Http { Http { status, msg: msg.clone() } }
 
 pub fn serve(path: str) needs { Kernel, std.sys.Host, std.os.Libc, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Oops } {
     if (try std.os.unix_connect(path)) is .Ok(other) { std.os.close(move other) catch { _ => () }; fail Oops { msg: "an engine already serves $path" } }
+    if do_fork()? == 0 { let _ = try revive(); Kernel.exit_now(0) }
     // 0600: only root may connect.
     let _ = try Kernel.unlink(z(path))
     let sock = std.os.unix_listen_with_mode(path, 128, 384) catch { e => fail sys_oops("listen on $path", e) }
@@ -230,7 +231,7 @@ fn flag(c: Call, name: str) -> bool { let v = c.query.lookup(name) ?? ""; v == "
 fn route(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Http } {
     try { route_inner(mut c)? } catch {
         Http { status, msg } => fail Http { status, msg },
-        Oops { msg, .. } => fail no(if msg.starts_with("no such") { 404 } else if msg.contains("taken by") || msg.contains("is running;") { 409 } else { 500 }, if msg.starts_with("no such") { "No such ${msg[8..msg.len()].clone()}" } else { msg }),
+        Oops { msg, .. } => fail no(if msg.starts_with("no such") { 404 } else if msg.contains("taken by") || msg.contains("is running;") || msg.contains("in use by") || msg.contains("; remove it first") { 409 } else { 500 }, if msg.starts_with("no such") { "No such ${msg[8..msg.len()].clone()}" } else { msg }),
     }
 }
 
@@ -243,30 +244,36 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
     if top == "version" { reply(c, 200, r#"{"Platform":{"Name":"Bloody Container (written in Blood)"},"Version":"0.1.0","ApiVersion":"1.44","MinAPIVersion":"1.24","Os":"linux","Arch":"amd64","GitCommit":"","GoVersion":"none","KernelVersion":"","BuildTime":""}"#); return }
     if top == "info" { reply(c, 200, std.json.encode(engine_info()?)); return }
     if c.path == "/events" {
-        if (c.query.lookup("filters") ?? "{}") != "{}" { fail no(501, "Bloody Container cannot filter events yet") }
+        let want = filters(c, ["type", "event", "container", "image", "volume", "label"])?
         let (since, until) = (event_time(c, "since")?, event_time(c, "until")?)
         open_reply(mut c, "application/json")
-        follow_events(c.fd, since, until)?
+        follow_events(c.fd, since, until, want)?
         return
     }
     // Not in Docker: every running container in one stream, so that watching all of them takes one connection.
     if c.path == "/bloody/stats" { open_reply(mut c, "application/json"); send_all_stats(c.fd)?; return }
     if top == "containers" {
-        if c.path == "/containers/json" { reply(c, 200, std.json.encode(container_list(flag(c, "all"))?)); return }
+        if c.path == "/containers/json" { reply(c, 200, std.json.encode(container_list(flag(c, "all"), filters(c, ["id", "name", "status", "ancestor", "label", "volume"])?)?)); return }
         if c.path == "/containers/create" { api_create(c)?; return }
+        if c.path == "/containers/prune" {
+            let want = filters(c, ["label"])?
+            let f = prune_containers({ k => !wanted(k, want) })?
+            reply(c, 200, std.json.encode(Cleaned { ContainersDeleted: .Some(f.names.clone()), SpaceReclaimed: f.bytes }))
+            return
+        }
         if n < 3 { fail no(404, "no such page") }
         if c.method == "DELETE" { let _ = remove_container(p[2], flag(c, "force"))?; reply(c, 204, ""); return }
         let k = find_container(p[2])?
         let id = k.spec.id.clone()
         match last {
             "json" => reply(c, 200, container_json(k)),
-            "start" => { if k.state.status == "running" { reply(c, 304, "") } else { start_detached(id)?; reply(c, 204, "") } }
+            "start" => { if k.state.is_up() { reply(c, 304, "") } else { start_detached(id)?; reply(c, 204, "") } }
             "stop" | "restart" => {
                 let _ = stop_container(id, std.num.parse_u64(c.query.lookup("t") ?? "10") ?? 10)?
                 if last == "restart" { start_detached(id)? }
                 reply(c, 204, "")
             }
-            "kill" => { signal_container(k, parse_signal(c.query.lookup("signal") ?? "KILL")?)?; reply(c, 204, "") }
+            "kill" => { kill_container(k, parse_signal(c.query.lookup("signal") ?? "KILL")?)?; reply(c, 204, "") }
             "wait" => {
                 // The client starts the container only once it sees these headers.
                 open_reply(mut c, "application/json")
@@ -276,17 +283,18 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
             "logs" => {
                 let tail = c.query.lookup("tail") ?? "all"
                 let last: Option<u64> = if tail == "all" || tail.is_empty() { .None } else { .Some(std.num.parse_u64(tail) ?? fail no(400, "tail must be a number or \"all\"")) }
-                open_reply(mut c, "application/vnd.docker.multiplexed-stream")
-                read_logs(id, Wanted { follow: flag(c, "follow"), last, reader: c.fd }, { l => if flag(c, l.stream) { let _ = try write_all(c.fd, frame(l.stream, std.bytes.of_str(l.log))) } })?
+                open_reply(mut c, if k.spec.tty { "application/vnd.docker.raw-stream" } else { "application/vnd.docker.multiplexed-stream" })
+                read_logs(id, Wanted { follow: flag(c, "follow"), last, reader: c.fd }, { l =>
+                    let bytes = std.bytes.of_str(l.log)
+                    if flag(c, l.stream) { let _ = if k.spec.tty { try write_all(c.fd, bytes) } else { try write_all(c.fd, frame(l.stream, bytes)) } }
+                })?
             }
-            "attach" => {
-                hijack(mut c)
-                read_logs(id, Wanted { follow: true, last: .Some(0) }, { l => if flag(c, l.stream) { let _ = try write_all(c.fd, frame(l.stream, std.bytes.of_str(l.log))) } })?
-            }
+            "attach" => api_attach(mut c, k)?,
             "exec" => {
                 let e = json_body<ExecBody>(c)?
-                if e.tty ?? false { fail no(501, "Bloody Container's API cannot give a process a terminal yet; use: bctl exec -it") }
-                let x = Exec { container: id, argv: e.cmd.clone() ?? [], user: e.user.clone() ?? "", cwd: e.working_dir.clone() ?? "", env: e.env.clone() ?? [] }
+                let size = e.console_size.clone() ?? []
+                let x = Exec { container: id, argv: e.cmd.clone() ?? [], user: e.user.clone() ?? "", cwd: e.working_dir.clone() ?? "", env: e.env.clone() ?? [], tty: e.tty ?? false, stdin: e.attach_stdin ?? false }
+                if size.len() == 2 { x.rows = size[0]; x.cols = size[1] }
                 if x.argv.len() == 0 { fail no(400, "no command") }
                 let eid = random_hex(32)?
                 mkdirs("${root()}/exec", 448)?
@@ -294,17 +302,52 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
                 reply(c, 201, "{\"Id\":\"$eid\"}")
             }
             "stats" => api_stats(mut c, k)?,
-            "resize" => reply(c, 200, ""),
+            "resize" => { let (rows, cols) = size_asked(c); resize_terminal(k.state.terminal, rows, cols); reply(c, 200, "") }
+            "pause" | "unpause" => { freeze(k, last == "pause")?; reply(c, 204, "") }
+            "rename" => { rename_container(id, c.query.lookup("name") ?? "")?; reply(c, 204, "") }
+            "top" => {
+                if !k.state.is_up() { fail no(409, "container ${k.spec.name} is not running") }
+                reply(c, 200, std.json.encode(processes_of(id)))
+            }
+            "changes" => reply(c, 200, std.json.encode(changes(k)?)),
+            "archive" => api_archive(mut c, k)?,
             _ => fail no(501, "Bloody Container does not have $last yet"),
         }
         return
     }
     if top == "exec" && n == 4 && is_digest(p[2]) {
         let x = from_json<Exec>(read_file("${root()}/exec/${p[2]}")?, "exec")?
-        if last == "json" { reply(c, 200, "{\"ID\":\"${p[2]}\",\"Running\":${!x.done},\"ExitCode\":${x.code},\"ContainerID\":\"${x.container}\"}"); return }
+        if last == "json" { reply(c, 200, "{\"ID\":\"${p[2]}\",\"Running\":${x.running},\"ExitCode\":${x.code},\"ContainerID\":\"${x.container}\"}"); return }
         if last == "start" { api_exec(mut c, p[2], move x)?; return }
+        if last == "resize" { let (rows, cols) = size_asked(c); resize_terminal(x.terminal, rows, cols); reply(c, 200, ""); return }
+    }
+    if top == "volumes" { api_volumes(c, p)?; return }
+    if c.path == "/system/df" { reply(c, 200, std.json.encode(room_taken()?)); return }
+    if c.path == "/commit" {
+        let k = find_container(c.query.lookup("container") ?? "")?
+        let repo = c.query.lookup("repo") ?? ""
+        let tag = c.query.lookup("tag") ?? ""
+        let id = commit(k, if repo.is_empty() || tag.is_empty() { repo } else { "$repo:$tag" }, c.query.lookup("comment") ?? "")?
+        reply(c, 201, "{\"Id\":\"sha256:$id\"}")
+        return
     }
     if top == "images" {
+        if c.path == "/images/prune" {
+            let all = false
+            for f in filters(c, ["dangling"])? { if f.1 == "false" || f.1 == "0" { all = true } }
+            let f = prune_images(all)?
+            reply(c, 200, std.json.encode(Cleaned { ImagesDeleted: .Some(removals(f.names)), SpaceReclaimed: f.bytes }))
+            return
+        }
+        if n > 3 && last == "tag" && c.method == "POST" {
+            let repo = c.query.lookup("repo") ?? ""
+            let tag = c.query.lookup("tag") ?? ""
+            if repo.is_empty() { fail no(400, "a new name is needed") }
+            tag_image(unescape(std.text.join(p.slice(2, n - 1), "/")), if tag.is_empty() { repo } else { "$repo:$tag" })?
+            reply(c, 201, "")
+            return
+        }
+        if n > 3 && last == "history" { reply(c, 200, std.json.encode(image_past(need_image(unescape(std.text.join(p.slice(2, n - 1), "/")))?))); return }
         if c.path == "/images/json" { reply(c, 200, std.json.encode(image_list()?)); return }
         if c.path == "/images/load" {
             let tmp = temp_dir()?
@@ -319,9 +362,9 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
             let from = c.query.lookup("fromImage") ?? ""
             let tag = c.query.lookup("tag") ?? ""
             let name: str = if tag.is_empty() { from } else if tag.starts_with("sha256:") { "$from@$tag" } else { "$from:$tag" }
-            let id = pull(if name.starts_with("docker.io/library/") { name[18..name.len()].clone() } else { name })?
+            if name.is_empty() { fail no(501, "Bloody Container cannot import a file as an image yet; use load") }
             open_reply(mut c, "application/json")
-            let _ = try write_all(c.fd, std.bytes.of_str("{\"status\":\"Image ID: sha256:$id\"}\r\n"))
+            let _ = pull(if name.starts_with("docker.io/library/") { name[18..name.len()].clone() } else { name }, Teller { to: c.fd })?
             return
         }
         if c.path == "/images/get" || (last == "get" && n > 3) {
@@ -334,16 +377,43 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
             return
         }
         if n >= 3 && c.method == "DELETE" {
-            let out: Vec<Removed> = []
-            for l in remove_image(unescape(std.text.join(p.slice(2, n), "/")))? {
-                if l.starts_with("Untagged: ") { out.push(Removed { untagged: .Some(l[10..l.len()].clone()) }) } else { out.push(Removed { deleted: .Some(l[9..l.len()].clone()) }) }
-            }
-            reply(c, 200, std.json.encode(out))
+            reply(c, 200, std.json.encode(removals(remove_image(unescape(std.text.join(p.slice(2, n), "/")))?)))
             return
         }
         if n > 3 && last == "json" { reply(c, 200, image_json(need_image(unescape(std.text.join(p.slice(2, n - 1), "/")))?)?); return }
     }
     fail no(501, "Bloody Container does not have ${c.method} ${c.path} yet")
+}
+
+/// "Untagged: x" and "Deleted: x" as Docker's JSON has them.
+fn removals(said: Vec<str>) -> Vec<Removed> {
+    let out: Vec<Removed> = []
+    for l in said { if l.starts_with("Untagged: ") { out.push(Removed { untagged: .Some(l[10..l.len()].clone()) }) } else { out.push(Removed { deleted: .Some(l[9..l.len()].clone()) }) } }
+    out
+}
+
+fn size_asked(c: Call) -> (u64, u64) { (std.num.parse_u64(c.query.lookup("h") ?? "") ?? 0, std.num.parse_u64(c.query.lookup("w") ?? "") ?? 0) }
+
+/// Files in and out of a container, as a tar: what `docker cp` uses.
+fn api_archive(mut c: Call, k: Container) needs { Kernel, std.sys.Host } fails { Http, Oops } {
+    let path = c.query.lookup("path") ?? ""
+    if path.is_empty() { fail no(400, "which path?") }
+    if c.method == "PUT" {
+        let tmp = temp_dir()?
+        defer remove_tree(tmp)
+        body_to(c, "$tmp/in.tar", 1 << 36)?
+        // `cp` always sends it plain, but other clients may not.
+        let plain: str = if is_gzip("$tmp/in.tar")? { gunzip("$tmp/in.tar", "$tmp/plain.tar")?; "$tmp/plain.tar" } else { "$tmp/in.tar" }
+        copy_in(k, path, plain)?
+        reply(c, 200, "")
+        return
+    }
+    let about = std.enc.base64_str(std.bytes.of_str(stat_inside(k, path)?), .Standard)
+    let kind: str = if c.method == "HEAD" { "Content-Length: 0" } else { "Content-Type: application/x-tar" }
+    c.keep = false
+    c.begun = true
+    write_all(c.fd, std.bytes.of_str("HTTP/1.1 200 OK\r\nApi-Version: $API_VERSION\r\nX-Docker-Container-Path-Stat: $about\r\n$kind\r\nConnection: close\r\n\r\n"))?
+    if c.method != "HEAD" { let name = split_name(std.path.normalize("/$path")).1; copy_out(k, path, if name.is_empty() { "." } else { name }, c.fd)? }
 }
 
 fn send_file(path: str, to: i32) needs { Kernel } fails { Oops } {
@@ -366,45 +436,233 @@ fn frame(stream: str, bytes: [u8]) -> Vec<u8> {
 }
 
 @derive(std.Json)
-struct Exec { container: str, argv: Vec<str>, user: str, cwd: str, env: Vec<str>, done: bool = false, code: i32 = 0 }
+struct Exec {
+    container: str, argv: Vec<str>, user: str, cwd: str, env: Vec<str>, done: bool = false, code: i32 = 0, running: bool = false
+    tty: bool = false, stdin: bool = false, rows: u64 = 0, cols: u64 = 0
+    /// The number of its terminal under /dev/pts while it runs, or -1.
+    terminal: i64 = -1
+}
 
-fn api_exec(mut c: Call, eid: str, move x: Exec) needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
+fn api_exec(mut c: Call, eid: str, move x: Exec) needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Http, Oops } {
+    if !find_container(x.container)?.state.is_up() { fail no(409, "container ${x.container} is not running") }
+    let note = "${root()}/exec/$eid"
+    x.running = true
+    if x.tty {
+        let t = Console.open()?
+        resize_terminal(t.number.to_i64(), x.rows, x.cols)
+        x.terminal = t.number.to_i64()
+        write_file(note, std.json.encode(x))?
+        hijack(mut c)
+        x.code = exec_in(x.container, x.argv, x.user, x.cwd, x.env, .Some(t), Seat { input: c.fd, output: c.fd, early: c.rest.clone() }) catch { e => { let _ = try write_all(c.fd, std.bytes.of_str("${e.msg}\r\n")); e.code.to_i32() } }
+        x.terminal = -1
+        x.running = false
+        x.done = true
+        write_file(note, std.json.encode(x))?
+        return
+    }
+    write_file(note, std.json.encode(x))?
+    let (in_r, in_w) = make_pipe()?
     let (out_r, out_w) = make_pipe()?
     let (err_r, err_w) = make_pipe()?
     let pid = do_fork()?
     if pid == 0 {
-        let null = open_read("/dev/null") ?? -1
-        for d in [(null, 0i32), (out_w, 1i32), (err_w, 2i32)] { let _ = try Kernel.dup2(d.0, d.1) }
+        for d in [(in_r, 0i32), (out_w, 1i32), (err_w, 2i32)] { let _ = try Kernel.dup2(d.0, d.1) }
         let _ = try Kernel.close_range(436, 3, 0xffff_ffff, 0)
-        let code: i32 = exec_in(x.container, x.argv, x.user, x.cwd, x.env, false) catch { e => { std.sys.Stdio.eprintln(e.msg); e.code.to_i32() } }
+        let code: i32 = exec_in(x.container, x.argv, x.user, x.cwd, x.env, .None, Seat {}) catch { e => { std.sys.Stdio.eprintln(e.msg); e.code.to_i32() } }
         Kernel.exit_now(code)
     }
-    shut(out_w)
-    shut(err_w)
+    for fd in [in_r, out_w, err_w] { shut(fd) }
     hijack(mut c)
+    let typed = Feed.new(if x.stdin { c.fd } else { -1 }, in_w, if x.stdin { c.rest.clone() } else { [] })
+    if !x.stdin { shut(in_w); typed.into = -1 }
     let fds: Vec<i32> = [out_r, err_r]
     let buf: Vec<u8> = Vec.filled(32768, 0)
     while fds[0] >= 0 || fds[1] >= 0 {
-        let ready = poll_in(fds)
+        let (hear, tell) = typed.ask()
+        let ready = poll_each([(fds[0], 1), (fds[1], 1), hear, tell], -1)
         for i in 0..2 {
-            if !ready[i] { continue }
+            if ready[i] == 0 { continue }
             let n = read_some(fds[i], mut buf.items.slice_mut(0, buf.len())) ?? 0
             if n == 0 { shut(fds[i]); fds[i] = -1; continue }
             let _ = try write_all(c.fd, frame(if i == 0 { "stdout" } else { "stderr" }, buf.view_of()[0..n]))
         }
+        if ready[3] != 0 { typed.give() }
+        if ready[2] != 0 { if !typed.take() { shut(typed.into); typed.into = -1 } }
     }
     x.code = wait_for(pid)?
+    x.running = false
     x.done = true
-    write_file("${root()}/exec/$eid", std.json.encode(x))?
+    write_file(note, std.json.encode(x))?
+}
+
+/// Joins a client to a container that has a terminal or an open stdin.
+fn api_attach(mut c: Call, k: Container) needs { Kernel, std.sys.Host } fails { Http, Oops } {
+    let id = k.spec.id.clone()
+    let types = k.spec.interactive && flag(c, "stdin")
+    hijack(mut c)
+    if k.spec.tty { attach(id, Seat { input: c.fd, output: c.fd, early: c.rest.clone() }, true)?; return }
+    // Without a terminal the output comes from the log, where the two streams are told apart, and
+    // what the client types goes in by a process of its own.
+    let hand: i32 = if types { do_fork()? } else { -1 }
+    if hand == 0 { let _ = try attach(id, Seat { input: c.fd, output: c.fd, early: c.rest.clone() }, false); Kernel.exit_now(0) }
+    let r = try read_logs(id, Wanted { follow: true, last: .Some(0) }, { l => if flag(c, l.stream) { let _ = try write_all(c.fd, frame(l.stream, std.bytes.of_str(l.log))) } })
+    if hand > 0 { let _ = try Kernel.kill(hand, SIGKILL); let _ = try wait_for(hand) }
+    r?
+}
+
+/// The `filters` of a query, `{"label":["a"]}` or `{"label":{"a":true}}`: names and values.
+fn filters(c: Call, known: Vec<str>) -> Vec<(str, str)> fails { Http } {
+    let text = c.query.lookup("filters") ?? ""
+    let out: Vec<(str, str)> = []
+    if text.is_empty() { return out }
+    if (try std.json.decode<Map<str, Vec<str>>>(text)) is .Ok(m) { m.for_each { k, v => for w in v { out.push((k.clone(), w.clone())) } } }
+    else if (try std.json.decode<Map<str, Map<str, bool>>>(text)) is .Ok(m) { m.for_each { k, v => v.for_each { w, on => if on { out.push((k.clone(), w.clone())) } } } }
+    else { fail no(400, "bad filters: $text") }
+    // One that is not understood must not be passed over: a clean-up would take too much.
+    for f in out { if !known.contains(f.0) { fail no(501, "Bloody Container cannot filter by ${f.0} yet") } }
+    out
+}
+
+/// Whether `labels` has "key" or "key=value".
+fn has_label(labels: Map<str, str>, want: str) -> bool {
+    let cut = want.find("=") ?? want.len()
+    let have = labels.lookup(want[0..cut].clone()) ?? return false
+    cut == want.len() || have == want[cut + 1..want.len()]
+}
+
+/// Whether some of the filters of each name agree, as Docker has it; for labels, all must.
+fn passes(f: Vec<(str, str)>, agree: (str, str) -> bool from { agree }) -> bool {
+    for one in f {
+        if agree(one.0, one.1) { continue }
+        if one.0 == "label" { return false }
+        let any = false
+        for other in f { if other.0 == one.0 && agree(other.0, other.1) { any = true } }
+        if !any { return false }
+    }
+    true
+}
+
+fn wanted(k: Container, f: Vec<(str, str)>) -> bool {
+    passes(f) { name, v => match name {
+        "id" => k.spec.id.starts_with(v),
+        "name" => k.spec.name.contains(if v.starts_with("/") { v[1..v.len()] } else { v[0..v.len()] }),
+        "status" => k.state.word() == v,
+        "ancestor" => full_name(k.spec.image) == full_name(v) || k.spec.image_id.starts_with(bare_digest(v)),
+        "label" => has_label(k.spec.labels, v),
+        "volume" => { let any = false; for b in k.spec.binds { if b.volume == v || b.to == v || b.from == v { any = true } }; any }
+        _ => false,
+    } }
+}
+
+@derive(std.Json) struct VolumeUse { Size: i64, RefCount: i64 }
+@derive(std.Json) struct VolumeInfo { Name: str, Driver: str, Mountpoint: str, CreatedAt: str, Labels: Map<str, str>, Scope: str, Options: Map<str, str>, @std.Json(omit_empty: true) UsageData: Option<VolumeUse> = .None }
+fn volume_info(v: Volume) -> VolumeInfo { VolumeInfo { Name: v.name.clone(), Driver: "local", Mountpoint: v.path.clone(), CreatedAt: stamp(v.note.created), Labels: v.note.labels.clone(), Scope: "local", Options: Map.new() } }
+@derive(std.Json) struct VolumeList { Volumes: Vec<VolumeInfo>, Warnings: Vec<str> }
+@derive(std.Json) @std.Json(rename_all: "PascalCase") struct VolumeBody { name: str = "", labels: Option<Map<str, str>> = .None, driver: Option<str> = .None }
+@derive(std.Json) struct Cleaned { @std.Json(omit_empty: true) ContainersDeleted: Option<Vec<str>> = .None, @std.Json(omit_empty: true) VolumesDeleted: Option<Vec<str>> = .None, @std.Json(omit_empty: true) ImagesDeleted: Option<Vec<Removed>> = .None, SpaceReclaimed: u64 }
+
+fn api_volumes(c: Call, p: Vec<str>) needs { Kernel, std.sys.Host } fails { Http, Oops } {
+    if c.path == "/volumes/create" {
+        let b = json_body<VolumeBody>(c)?
+        if (b.driver.clone() ?? "local") != "local" && !(b.driver.clone() ?? "").is_empty() { fail no(501, "Bloody Container has only local volumes") }
+        let name: str = if b.name.is_empty() { random_hex(32)? } else { b.name.clone() }
+        let _ = make_volume(name, b.labels.clone() ?? Map.new())?
+        reply(c, 201, std.json.encode(volume_info(find_volume(name)?)))
+        return
+    }
+    if c.path == "/volumes/prune" {
+        // Docker asks for all=true when named volumes are to go as well; there are no others here.
+        for f in filters(c, ["all"])? { if f.0 == "all" && f.1 != "true" && f.1 != "1" { fail no(400, "bad filter: all=${f.1}") } }
+        let f = prune_volumes()?
+        reply(c, 200, std.json.encode(Cleaned { VolumesDeleted: .Some(f.names.clone()), SpaceReclaimed: f.bytes }))
+        return
+    }
+    if p.len() == 2 {
+        let want = filters(c, ["name", "label", "driver", "dangling"])?
+        let all = all_containers()?
+        let out: Vec<VolumeInfo> = []
+        for v in all_volumes()? {
+            let free = volume_users(v.name, all).len() == 0
+            let ok = passes(want) { k, w => match k { "name" => v.name.contains(w), "label" => has_label(v.note.labels, w), "driver" => w == "local", _ => free == (w == "true" || w == "1") } }
+            if ok { out.push(volume_info(v)) }
+        }
+        reply(c, 200, std.json.encode(VolumeList { Volumes: out, Warnings: [] }))
+        return
+    }
+    let name = unescape(p[2])
+    if c.method == "DELETE" { remove_volume(name)?; reply(c, 204, "") } else { reply(c, 200, std.json.encode(volume_info(find_volume(name)?))) }
+}
+
+@derive(std.Json) struct Room { Id: str, Names: Vec<str>, Image: str, State: str, SizeRw: u64 }
+@derive(std.Json) struct RoomTaken { LayersSize: u64, Images: Vec<ImageRow>, Containers: Vec<Room>, Volumes: Vec<VolumeInfo>, BuildCache: Vec<str> }
+
+/// How much room everything takes. This reads through every container's and volume's files.
+fn room_taken() -> RoomTaken needs { Kernel, std.sys.Host } fails { Oops } {
+    let all = all_containers()?
+    let boxes: Vec<Room> = []
+    for k in all { boxes.push(Room { Id: k.spec.id.clone(), Names: ["/${k.spec.name}"], Image: k.spec.image.clone(), State: k.state.word(), SizeRw: size_of("${home_of(k.spec.id)}/upper") }) }
+    let volumes: Vec<VolumeInfo> = []
+    for v in all_volumes()? {
+        let i = volume_info(v)
+        i.UsageData = .Some(VolumeUse { Size: size_of(v.path).to_i64(), RefCount: volume_users(v.name, all).len().to_i64() })
+        volumes.push(i)
+    }
+    RoomTaken { LayersSize: layers_size()?, Images: image_list()?, Containers: boxes, Volumes: volumes, BuildCache: [] }
+}
+
+@derive(std.Json) pub struct Processes { pub Titles: Vec<str>, pub Processes: Vec<Vec<str>> }
+
+/// The processes in a container, as `docker top` lists them.
+pub fn processes_of(id: str) -> Processes needs { Kernel, std.sys.Host } {
+    let rows: Vec<Vec<str>> = []
+    for pid in pids_of(id) {
+        let stat = read_file("/proc/$pid/stat") ?? continue
+        let i = stat.len()
+        while i > 0 && stat.byte(i - 1) != ')' { i -= 1 }
+        let f = stat[i..stat.len()].trim().clone().split(" ")
+        if f.len() < 13 { continue }
+        let uid = ""
+        for l in (read_file("/proc/$pid/status") ?? "").lines() { if l.starts_with("Uid:") { uid = l[4..l.len()].trim().clone().split("\t")[0].clone() } }
+        // Hundredths of a second.
+        let secs = ((std.num.parse_u64(f[11]) ?? 0) + (std.num.parse_u64(f[12]) ?? 0)) / 100
+        let line = (read_file("/proc/$pid/cmdline") ?? "").replace("\0", " ").trim().clone()
+        rows.push([uid, "$pid", f[1].clone(), "${two_digits(secs / 3600)}:${two_digits(secs / 60 % 60)}:${two_digits(secs % 60)}", if line.is_empty() { "[${(read_file("/proc/$pid/comm") ?? "").trim()}]" } else { line }])
+    }
+    Processes { Titles: ["UID", "PID", "PPID", "TIME", "CMD"], Processes: rows }
+}
+
+fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+@derive(std.Json) struct Past { Id: str, Created: i64, CreatedBy: str, Tags: Vec<str>, Size: u64, Comment: str }
+
+/// How an image was made, newest first.
+fn image_past(i: Image) -> Vec<Past> needs { Kernel, std.sys.Host } {
+    let out: Vec<Past> = []
+    let at: u64 = 0
+    let ids = i.config.rootfs.diff_ids
+    for h in i.config.history.clone() ?? [] {
+        let size: u64 = 0
+        if !h.empty_layer && at < ids.len() { if lstat("${root()}/layers/${bare_digest(ids[at])}/layer.tar") is .Some(m) { size = m.size }; at += 1 }
+        let made = std.time.parse_rfc3339(h.created.clone() ?? "") ?? std.time.Timestamp { ns: 0 }
+        out.push(Past { Id: "<missing>", Created: made.ns / 1_000_000_000, CreatedBy: h.created_by.clone() ?? "", Tags: [], Size: size, Comment: "" })
+    }
+    out.reverse()
+    if out.len() > 0 { out[0].Id = "sha256:${i.id}" }
+    out
 }
 
 @derive(std.Json) struct Progress { stream: str }
 @derive(std.Json) @std.Json(rename_all: "PascalCase")
 struct Removed { @std.Json(omit_empty: true) untagged: Option<str> = .None, @std.Json(omit_empty: true) deleted: Option<str> = .None }
 @derive(std.Json) @std.Json(rename_all: "PascalCase")
-struct ExecBody { cmd: Option<Vec<str>> = .None, user: Option<str> = .None, working_dir: Option<str> = .None, env: Option<Vec<str>> = .None, tty: Option<bool> = .None }
+struct ExecBody { cmd: Option<Vec<str>> = .None, user: Option<str> = .None, working_dir: Option<str> = .None, env: Option<Vec<str>> = .None, tty: Option<bool> = .None, attach_stdin: Option<bool> = .None, console_size: Option<Vec<u64>> = .None }
 @derive(std.Json) @std.Json(rename_all: "PascalCase")
 struct HostPort { host_ip: Option<str> = .None, host_port: Option<str> = .None }
+
+@derive(std.Json) @std.Json(rename_all: "PascalCase")
+struct PolicyBody { name: Option<str> = .None, maximum_retry_count: Option<i64> = .None }
+@derive(std.Json) @std.Json(rename_all: "PascalCase")
+struct MountBody { r#type: str = "volume", source: str = "", target: str = "", read_only: Option<bool> = .None }
 
 @derive(std.Json) @std.Json(rename_all: "PascalCase")
 struct HostConfig {
@@ -420,7 +678,8 @@ struct HostConfig {
     cap_add: Option<Vec<str>> = .None
     cap_drop: Option<Vec<str>> = .None
     security_opt: Option<Vec<str>> = .None
-    @std.Json(raw: true) mounts: str = "null"
+    mounts: Option<Vec<MountBody>> = .None
+    restart_policy: Option<PolicyBody> = .None
 }
 
 @derive(std.Json) @std.Json(rename_all: "PascalCase")
@@ -433,6 +692,7 @@ struct CreateBody {
     user: Option<str> = .None
     hostname: Option<str> = .None
     tty: Option<bool> = .None
+    open_stdin: Option<bool> = .None
     labels: Option<Map<str, str>> = .None
     host_config: Option<HostConfig> = .None
 }
@@ -442,9 +702,17 @@ fn positive(v: Option<i64>) -> u64 { let n = v ?? 0; if n > 0 { n.to_u64() } els
 fn api_create(c: Call) needs { Kernel, std.sys.Host } fails { Http, Oops } {
     let b = json_body<CreateBody>(c)?
     let h = b.host_config.clone() ?? HostConfig {}
-    if b.tty ?? false { fail no(501, "Bloody Container's API cannot give a process a terminal yet; use: bctl run -it") }
-    if h.mounts != "null" && h.mounts != "[]" { fail no(501, "Bloody Container does not have --mount yet; use -v") }
     let r = Request { image: b.image.clone(), name: c.query.lookup("name") ?? "" }
+    r.tty = b.tty ?? false
+    r.interactive = b.open_stdin ?? false
+    if h.restart_policy.clone() is .Some(p) { let when = p.name.clone() ?? ""; r.restart = parse_restart(if when == "on-failure" { "$when:${positive(p.maximum_retry_count)}" } else { when })? }
+    for m in h.mounts.clone() ?? [] {
+        if m.r#type != "bind" && m.r#type != "volume" { fail no(501, "Bloody Container does not have ${m.r#type} mounts yet") }
+        let from: str = if m.source.is_empty() { random_hex(32)? } else { m.source.clone() }
+        if (m.r#type == "bind") != from.starts_with("/") || !m.target.starts_with("/") { fail no(400, "bad mount: ${m.source} at ${m.target}") }
+        if m.r#type == "bind" && !exists(from) { fail no(400, "bind source path does not exist: $from") }
+        r.binds.push(Bind { from, to: std.path.normalize(m.target), read_only: m.read_only ?? false })
+    }
     r.argv = b.cmd.clone() ?? []
     r.entrypoint = b.entrypoint.clone()
     r.env = b.env.clone() ?? []
@@ -482,29 +750,34 @@ fn api_create(c: Call) needs { Kernel, std.sys.Host } fails { Http, Oops } {
 @derive(std.Json) struct PortInfo { IP: str, PrivatePort: u16, PublicPort: u16, Type: str }
 @derive(std.Json) struct Row {
     Id: str, Names: Vec<str>, Image: str, ImageID: str, Command: str, Created: i64, Ports: Vec<PortInfo>
-    Labels: Map<str, str>, State: str, Status: str, HostConfig: NetMode, Mounts: Vec<str>
+    Labels: Map<str, str>, State: str, Status: str, HostConfig: NetMode, Mounts: Vec<MountInfo>
 }
 @derive(std.Json) struct NetMode { NetworkMode: str }
 
-fn container_list(all: bool) -> Vec<Row> needs { Kernel, std.sys.Host } fails { Oops } {
+fn container_list(all: bool, want: Vec<(str, str)>) -> Vec<Row> needs { Kernel, std.sys.Host } fails { Oops } {
     let out: Vec<Row> = []
     for c in all_containers()? {
-        if !all && c.state.status != "running" { continue }
+        let by_status = false
+        for f in want { if f.0 == "status" { by_status = true } }
+        if (!all && !by_status && !c.state.is_up()) || !wanted(c, want) { continue }
+        let mounts: Vec<MountInfo> = []
+        for b in c.spec.binds { mounts.push(mount_info(b)) }
         let ports: Vec<PortInfo> = []
         for p in c.spec.ports { ports.push(PortInfo { IP: if p.host_ip.is_empty() { "0.0.0.0" } else { p.host_ip.clone() }, PrivatePort: p.inside, PublicPort: p.host, Type: p.proto.clone() }) }
         out.push(Row {
             Id: c.spec.id.clone(), Names: ["/${c.spec.name}"], Image: c.spec.image.clone(), ImageID: "sha256:${c.spec.image_id}",
             Command: std.text.join(c.spec.argv, " "), Created: c.spec.created / 1_000_000_000, Ports: ports, Labels: c.spec.labels.clone(),
-            State: c.state.status.clone(), Status: status_text(c), HostConfig: NetMode { NetworkMode: c.spec.net.clone() }, Mounts: [],
+            State: c.state.word(), Status: status_text(c), HostConfig: NetMode { NetworkMode: c.spec.net.clone() }, Mounts: mounts,
         })
     }
     out
 }
 
 @derive(std.Json) struct StateInfo { Status: str, Running: bool, Paused: bool, Restarting: bool, OOMKilled: bool, Dead: bool, Pid: i32, ExitCode: i32, Error: str, StartedAt: str, FinishedAt: str }
-@derive(std.Json) struct RunInfo { Hostname: str, User: str, Env: Vec<str>, Cmd: Vec<str>, Image: str, WorkingDir: str, Labels: Map<str, str>, Tty: bool }
-@derive(std.Json) struct HostInfo { NetworkMode: str, Memory: u64, NanoCpus: u64, PidsLimit: u64, ReadonlyRootfs: bool, Privileged: bool, AutoRemove: bool, Binds: Vec<str> }
-@derive(std.Json) struct MountInfo { Type: str, Source: str, Destination: str, RW: bool }
+@derive(std.Json) struct RunInfo { Hostname: str, User: str, Env: Vec<str>, Cmd: Vec<str>, Image: str, WorkingDir: str, Labels: Map<str, str>, Tty: bool, OpenStdin: bool }
+@derive(std.Json) struct HostInfo { NetworkMode: str, Memory: u64, NanoCpus: u64, PidsLimit: u64, ReadonlyRootfs: bool, Privileged: bool, AutoRemove: bool, Binds: Vec<str>, RestartPolicy: PolicyInfo }
+@derive(std.Json) struct PolicyInfo { Name: str, MaximumRetryCount: u64 }
+@derive(std.Json) struct MountInfo { Type: str, Name: str, Source: str, Destination: str, RW: bool }
 @derive(std.Json) struct NetInfo { IPAddress: str, Gateway: str, IPPrefixLen: u64 }
 @derive(std.Json) struct NetSettings { Networks: Map<str, NetInfo>, Ports: Map<str, Vec<Bound>> }
 @derive(std.Json) struct Bound { HostIp: str, HostPort: str }
@@ -513,7 +786,9 @@ fn container_list(all: bool) -> Vec<Row> needs { Kernel, std.sys.Host } fails { 
     Platform: str, HostConfig: HostInfo, Mounts: Vec<MountInfo>, Config: RunInfo, NetworkSettings: NetSettings
 }
 
-fn stamp(ns: i64) -> str { if ns == 0 { "0001-01-01T00:00:00Z" } else { std.time.format_rfc3339(std.time.Timestamp { ns }) } }
+fn mount_info(b: Bind) -> MountInfo { MountInfo { Type: if b.volume.is_empty() { "bind" } else { "volume" }, Name: b.volume.clone(), Source: b.from.clone(), Destination: b.to.clone(), RW: !b.read_only } }
+
+pub fn stamp(ns: i64) -> str { if ns == 0 { "0001-01-01T00:00:00Z" } else { std.time.format_rfc3339(std.time.Timestamp { ns }) } }
 
 pub fn container_json(c: Container) -> str {
     let s = c.spec
@@ -521,8 +796,8 @@ pub fn container_json(c: Container) -> str {
     let mounts: Vec<MountInfo> = []
     let binds: Vec<str> = []
     for b in s.binds {
-        mounts.push(MountInfo { Type: "bind", Source: b.from.clone(), Destination: b.to.clone(), RW: !b.read_only })
-        binds.push("${b.from}:${b.to}${if b.read_only { ":ro" } else { "" }}")
+        mounts.push(mount_info(b))
+        binds.push("${if b.volume.is_empty() { b.from.clone() } else { b.volume.clone() }}:${b.to}${if b.read_only { ":ro" } else { "" }}")
     }
     let nets: Map<str, NetInfo> = Map.new()
     if s.net == "bridge" { nets.insert("bridge", NetInfo { IPAddress: t.ip.clone(), Gateway: GATEWAY.clone(), IPPrefixLen: 16 }) }
@@ -531,16 +806,17 @@ pub fn container_json(c: Container) -> str {
     std.json.encode(ContainerInfo {
         Id: s.id.clone(), Created: stamp(s.created), Path: s.argv[0].clone(), Args: s.argv.slice(1, s.argv.len()),
         State: StateInfo {
-            Status: t.status.clone(), Running: t.status == "running", Paused: false, Restarting: false, OOMKilled: t.oom_killed, Dead: false,
+            Status: t.word(), Running: t.is_up(), Paused: t.paused, Restarting: t.status == "restarting", OOMKilled: t.oom_killed, Dead: false,
             Pid: t.pid, ExitCode: t.exit_code, Error: "", StartedAt: stamp(t.started), FinishedAt: stamp(t.finished),
         },
-        Image: "sha256:${s.image_id}", Name: "/${s.name}", RestartCount: 0, Driver: "overlayfs", Platform: "linux",
+        Image: "sha256:${s.image_id}", Name: "/${s.name}", RestartCount: t.restarts, Driver: "overlayfs", Platform: "linux",
         HostConfig: HostInfo {
             NetworkMode: s.net.clone(), Memory: s.limits.memory, NanoCpus: s.limits.milli_cpus * 1_000_000, PidsLimit: s.limits.pids,
             ReadonlyRootfs: s.read_only, Privileged: s.privileged, AutoRemove: s.auto_remove, Binds: binds,
+            RestartPolicy: PolicyInfo { Name: s.restart.when.clone(), MaximumRetryCount: s.restart.most },
         },
         Mounts: mounts,
-        Config: RunInfo { Hostname: s.hostname.clone(), User: s.user.clone(), Env: s.env.clone(), Cmd: s.argv.clone(), Image: s.image.clone(), WorkingDir: s.cwd.clone(), Labels: s.labels.clone(), Tty: false },
+        Config: RunInfo { Hostname: s.hostname.clone(), User: s.user.clone(), Env: s.env.clone(), Cmd: s.argv.clone(), Image: s.image.clone(), WorkingDir: s.cwd.clone(), Labels: s.labels.clone(), Tty: s.tty, OpenStdin: s.interactive },
         NetworkSettings: NetSettings { Networks: nets, Ports: ports },
     })
 }
@@ -577,11 +853,12 @@ pub fn image_json(i: Image) -> str needs { Kernel, std.sys.Host } fails { Oops }
 fn engine_info() -> EngineInfo needs { Kernel, std.sys.Host } fails { Oops } {
     let up: u64 = 0
     let all = all_containers()?
-    for c in all { if c.state.status == "running" { up += 1 } }
+    let paused: u64 = 0
+    for c in all { if c.state.is_up() { up += 1 }; if c.state.paused { paused += 1 } }
     let cpus = cpu_count()
     let mem = machine_memory()
     EngineInfo {
-        ID: "bloody", Name: read_file("/proc/sys/kernel/hostname")?.trim().clone(), ServerVersion: "0.1.0", Containers: all.len(), ContainersRunning: up, ContainersPaused: 0,
+        ID: "bloody", Name: read_file("/proc/sys/kernel/hostname")?.trim().clone(), ServerVersion: "0.1.0", Containers: all.len(), ContainersRunning: up - paused, ContainersPaused: paused,
         ContainersStopped: all.len() - up, Images: image_ids()?.len(), Driver: "overlayfs", LoggingDriver: "json-file", CgroupDriver: "cgroupfs",
         CgroupVersion: if is_v2() { "2" } else { "1" }, OperatingSystem: "Linux", OSType: "linux", Architecture: "x86_64", NCPU: cpus, MemTotal: mem,
         DockerRootDir: root(), SecurityOptions: ["name=seccomp,profile=builtin"],
@@ -590,6 +867,18 @@ fn engine_info() -> EngineInfo needs { Kernel, std.sys.Host } fails { Oops } {
 
 test "output is framed as Docker frames it" {
     assert frame("stderr", b"hi") == [2, 0, 0, 0, 0, 0, 0, 2, 'h', 'i']
+}
+
+test "what filters let through" {
+    let c = Call { method: "GET", path: "", query: Map.new(), headers: Map.new(), rest: [], fd: -1, keep: false }
+    c.query.insert("filters", r#"{"label":["a=1","b"]}"#)
+    assert filters(c, ["label"])? == [("label", "a=1"), ("label", "b")] && (try filters(c, ["name"])).is_err()
+    c.query.insert("filters", r#"{"status":{"running":true,"paused":false}}"#)
+    assert filters(c, ["status"])? == [("status", "running")]
+    let l: Map<str, str> = Map.new()
+    l.insert("a", "1")
+    assert has_label(l, "a") && has_label(l, "a=1") && !has_label(l, "a=2") && !has_label(l, "b")
+    assert passes([("n", "x"), ("n", "y")], { _, v => v == "y" }) && !passes([("label", "x"), ("label", "y")], { _, v => v == "y" })
 }
 
 test "URL escapes" {

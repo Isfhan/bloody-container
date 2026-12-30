@@ -45,6 +45,33 @@ fn place_file(path: str) -> str needs { Kernel } fails { Oops } {
     p
 }
 
+/// Mounts the image's layers and the container's own changes, as one tree, at `top`.
+fn mount_tree(s: Spec, top: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    // Relative names keep the option string inside the kernel's one-page limit.
+    let _ = Kernel.chdir(z("${root()}/layers")) catch { e => fail sys_oops("chdir to layers", e) }
+    let lower: Vec<str> = []
+    let i = s.layers.len()
+    while i > 0 { i -= 1; lower.push("${s.layers[i]}/fs") }
+    if lower.len() == 0 { mkdirs("${home_of(s.id)}/empty", 493)?; lower.push("${home_of(s.id)}/empty") }
+    let opts = "lowerdir=${std.text.join(lower, ":")},upperdir=${home_of(s.id)}/upper,workdir=${home_of(s.id)}/work"
+    if opts.len() > 4000 { fail Oops { msg: "the image has too many layers (${s.layers.len()})" } }
+    do_mount("overlay", top, "overlay", MS_NODEV, opts)?
+}
+
+/// Gives a new, empty volume what the image has in its place, as Docker does: owner and mode too, so
+/// that a program that does not run as root can write there. Runs inside the container's root.
+fn seed_volume(from: str, to: str, tmp: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    let .Some(m) = lstat(from) else { return }
+    if !m.is_dir() || list_dir(to)?.len() > 0 { return }
+    if list_dir(from)?.len() > 0 {
+        pack_layer(from, "$tmp/seed.tar")?
+        unpack("$tmp/seed.tar", to, false)?
+        let _ = try Kernel.unlink(z("$tmp/seed.tar"))
+    }
+    let _ = Kernel.lchown(z(to), m.uid, m.gid) catch { e => fail sys_oops("chown $to", e) }
+    let _ = Kernel.chmod(z(to), m.mode & 4095) catch { e => fail sys_oops("chmod $to", e) }
+}
+
 /// Builds the container's file tree and makes it this process's root. Runs in new mount, PID,
 /// network, IPC and UTS namespaces. Everything is mounted `nodev` except the device files bound
 /// from the host, so a device node made inside is inert.
@@ -52,15 +79,7 @@ fn enter_root(s: Spec) needs { Kernel, std.sys.Host } fails { Oops } {
     let home = home_of(s.id)
     let top = "$home/merged"
     do_mount("none", "/", "", MS_REC | MS_PRIVATE, "")?
-    // Relative names keep the option string inside the kernel's one-page limit.
-    let _ = Kernel.chdir(z("${root()}/layers")) catch { e => fail sys_oops("chdir to layers", e) }
-    let lower: Vec<str> = []
-    let i = s.layers.len()
-    while i > 0 { i -= 1; lower.push("${s.layers[i]}/fs") }
-    if lower.len() == 0 { mkdirs("$home/empty", 493)?; lower.push("$home/empty") }
-    let opts = "lowerdir=${std.text.join(lower, ":")},upperdir=$home/upper,workdir=$home/work"
-    if opts.len() > 4000 { fail Oops { msg: "the image has too many layers (${s.layers.len()})" } }
-    do_mount("overlay", top, "overlay", MS_NODEV, opts)?
+    mount_tree(s, top)?
 
     if lstat("$top/.old").is_some() { fail Oops { msg: "the image has a /.old, which Bloody Container needs" } }
     mkdirs("$top/.old", 448)?
@@ -94,6 +113,7 @@ fn enter_root(s: Spec) needs { Kernel, std.sys.Host } fails { Oops } {
     if !exists("$mtab/mtab") { let _ = try Kernel.symlink(z("/proc/mounts"), z("$mtab/mtab")) }
     for b in s.binds {
         let .Some(m) = lstat("/.old${b.from}") else { fail Oops { msg: "volume source ${b.from} is gone" } }
+        if !b.volume.is_empty() { seed_volume(resolve_inside(b.to)?, "/.old${b.from}", "/.old$home")? }
         let to: str = if m.is_dir() { place_dir(b.to)? } else { place_file(b.to)? }
         do_mount("/.old${b.from}", to, "", MS_BIND | MS_REC, "")?
         do_mount("none", to, "", MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV | (if b.read_only { MS_RDONLY } else { 0 }), "")?
@@ -219,6 +239,7 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
     let c = read_container(id)?
     let s = c.spec
     if c.state.status == "running" { fail Oops { msg: "container ${s.name} is already running" } }
+    let state = State { status: "running", shim: Kernel.getpid(), shim_born: born(Kernel.getpid()), restarts: c.state.restarts }
     let log = Kernel.open(z("${home_of(id)}/log.json"), O_WRONLY | O_APPEND | O_CLOEXEC, 0u32) catch { e => fail sys_oops("open the log", e) }
     let (go_r, go_w) = make_pipe()?
     let (bad_r, bad_w) = make_pipe()?
@@ -226,12 +247,17 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
     let (err_r, err_w) = make_pipe()?
     make_cgroup(id, s.limits)?
     let flags = NEW_NS | NEW_PID | NEW_UTS | NEW_IPC | SIGCHLD | (if s.net == "host" { 0 } else { NEW_NET })
-    // `-t` from a real terminal gets a terminal of its own; `-i` from a pipe shares the pipe.
-    let console: Option<Console> = if s.interactive && Kernel.isatty(0) == 1 { .Some(Console.open()?) } else { .None }
+    // Here, `-t` from a real terminal gets a terminal of its own and `-i` shares our stdin. In the
+    // background there is always a terminal if one was asked for, and a door to it.
+    let console: Option<Console> = if s.tty && (!echo || Kernel.isatty(0) == 1) { .Some(Console.open()?) } else { .None }
+    let shares = echo && (s.interactive || s.tty)
+    if console is .Some(t) { if echo { t.fit() }; state.terminal = t.number.to_i64() }
+    let (in_r, in_w) = if !echo && s.interactive && !s.tty { make_pipe()? } else { (-1i32, -1i32) }
+    let door: i32 = if !echo && (s.interactive || s.tty) { open_door(id)? } else { -1 }
     let ip = ""
     // Holds `ip` for as long as the container runs.
     let lease: i32 = -1
-    let started = std.time.wall_ns()
+    state.started = std.time.wall_ns()
     let pid: i32 = (Kernel.clone(56, flags, 0, 0, 0, 0) catch { e => fail sys_oops("make namespaces", e) }).to_i32()
     if pid == 0 {
         let r: Result<(), Oops> = try {
@@ -247,9 +273,9 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
             let name = std.bytes.of_str(s.hostname)
             let _ = Kernel.sethostname(name, std.ffi.CSize.from_u64(name.len())) catch { e => fail sys_oops("set the host name", e) }
             enter_root(s)?
-            if !s.interactive {
+            if !shares && console.is_none() {
                 let _ = Kernel.setsid() catch { e => fail sys_oops("setsid", e) }
-                let null = open_read("/dev/null")?
+                let null: i32 = if in_r >= 0 { in_r } else { open_read("/dev/null")? }
                 for d in [(null, 0i32), (out_w, 1i32), (err_w, 2i32)] { let _ = Kernel.dup2(d.0, d.1) catch { e => fail sys_oops("dup2", e) } }
             }
             become_program(s, s.user, s.cwd, s.argv, s.env.clone())?
@@ -257,7 +283,8 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
         if r is .Err(e) { let _ = try write_all(bad_w, std.bytes.of_str(e.msg)) }
         Kernel.exit_now(127)
     }
-    for fd in [go_r, bad_w, out_w, err_w] { shut(fd) }
+    for fd in [go_r, bad_w, out_w, err_w, in_r] { if fd >= 0 { shut(fd) } }
+    state.pid = pid
     if console is .Some(t) { shut(t.inner) }
     // From here on there are rules and records to clean up, so a signal must not end this process.
     // One that comes early waits until the container's program runs.
@@ -275,13 +302,14 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
                 ip = free
                 lease = held
                 // Saved inside the lock, so that nobody else is given the same address.
-                save_state(id, State { status: "running", pid, shim: Kernel.getpid(), shim_born: born(Kernel.getpid()), ip: ip.clone(), started })?
+                state.ip = ip.clone()
+                save_state(id, state)?
                 plug_in(id, pid, ip)?
                 open_ports(s.ports, ip)?
             }?
             write_file_in_place("${home_of(id)}/hosts", "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n$ip\t${s.hostname}\n")?
         } else {
-            save_state(id, State { status: "running", pid, shim: Kernel.getpid(), shim_born: born(Kernel.getpid()), started })?
+            save_state(id, state)?
         }
         write_all(go_w, std.bytes.of_str("go$ip"))?
     }
@@ -292,12 +320,17 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
         container_event("start", s, .None)
         if ready >= 0 { let _ = try write_all(ready, b"+"); shut(ready) }
         if echo {
-            if console is .Some(t) { t.relay(signals, pid) }
+            if console is .Some(t) { t.relay(Seat {}, signals, pid) }
             pump(out_r, err_r, log, echo, signals, pid)
+        } else if door >= 0 {
+            host(if console is .Some(t) { t.outer } else { -1 }, in_w, out_r, err_r, log, door)
+            let _ = try Kernel.unlink(z(door_path(id)))
+            shut(door)
         } else { pump(out_r, err_r, log, echo, -1, pid) }
     } else {
         let _ = try Kernel.kill(pid, SIGKILL)
         shut(out_r); shut(err_r)
+        if door >= 0 { let _ = try Kernel.unlink(z(door_path(id))); shut(door) }
     }
     let code = wait_for(pid)?
     unpublish(s.ports, ip)
@@ -307,7 +340,7 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
     drop_cgroup(id)
     shut(log)
     let end: i32 = if why.is_empty() { code } else { 127 }
-    save_state(id, State { status: "exited", exit_code: end, oom_killed: oom, started, finished: std.time.wall_ns() })?
+    save_state(id, State { status: "exited", exit_code: end, oom_killed: oom, started: state.started, finished: std.time.wall_ns(), restarts: state.restarts })?
     if why.is_empty() { container_event("die", s, .Some(end)) }
     if s.auto_remove {
         // Whoever waits for this container from another process reads its exit code from the
@@ -332,6 +365,9 @@ pub fn start_here(id: str) -> i32 needs { Kernel, std.sys.Host, std.sys.ProcSys 
 
 /// Starts a container in the background; returns once its program is running.
 pub fn start_detached(id: str) needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
+    let c = read_container(id)?
+    if c.state.is_up() { fail Oops { msg: "container ${c.spec.name} is already running" } }
+    let _ = try Kernel.unlink(z(stop_note(id)))
     let (r, w) = make_pipe()?
     let first = do_fork()?
     if first == 0 {
@@ -346,7 +382,8 @@ pub fn start_detached(id: str) needs { Kernel, std.sys.Host, std.sys.ProcSys } f
         let _ = try Kernel.dup2(w, keep)
         let _ = try Kernel.close_range(436, 3, 8, 0)
         let _ = try Kernel.close_range(436, 10, 0xffff_ffff, 0)
-        if (try shim(id, false, keep)) is .Err(e) { let _ = try write_all(keep, std.bytes.of_str(e.msg)) }
+        if (try shim(id, false, keep)) is .Err(e) { let _ = try write_all(keep, std.bytes.of_str(e.msg)); Kernel.exit_now(0) }
+        let _ = try keep_going(id)
         Kernel.exit_now(0)
     }
     shut(w)
@@ -356,26 +393,71 @@ pub fn start_detached(id: str) needs { Kernel, std.sys.Host, std.sys.ProcSys } f
     if said != "+" { fail Oops { msg: if said.is_empty() { "the container's shim died" } else { said } } }
 }
 
-/// Runs another program in a running container and returns its exit code.
-pub fn exec_in(name: str, argv: Vec<str>, user: str, cwd: str, extra_env: Vec<str>, tty: bool) -> i32 needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
+/// Whether a container that has just stopped by itself should start again.
+fn starts_again(r: Restart, s: State) -> bool {
+    match r.when {
+        "always" | "unless-stopped" => true,
+        "on-failure" => s.exit_code != 0 && (r.most == 0 || s.restarts < r.most),
+        _ => false,
+    }
+}
+
+/// Starts a container again each time it stops, for as long as its restart policy says so and
+/// nobody has stopped it. Waits longer each time, up to a minute, unless it ran for a while.
+fn keep_going(id: str) needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
+    let wait: u64 = 100
+    while true {
+        let c = read_container(id)?
+        let s = c.state
+        if exists(stop_note(id)) || !starts_again(c.spec.restart, s) { return }
+        if s.finished - s.started > 10_000_000_000 { wait = 100 }
+        s.status = "restarting"
+        s.shim = Kernel.getpid()
+        s.shim_born = born(s.shim)
+        save_state(id, s)?
+        let slept: u64 = 0
+        while slept < wait && !exists(stop_note(id)) { std.time.sleep(std.time.millis(50)); slept += 50 }
+        if exists(stop_note(id)) || !exists(home_of(id)) { s.status = "exited"; save_state(id, s)?; return }
+        wait = std.num.min(wait * 2, 60_000)
+        s.restarts += 1
+        save_state(id, s)?
+        // A start that fails has been recorded, and is tried again like any other stop.
+        let _ = try shim(id, false, -1)
+    }
+}
+
+/// Starts what should be running: after a reboot, containers that are to start by themselves.
+pub fn revive() needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
+    for c in all_containers()? {
+        let r = c.spec.restart.when.clone()
+        if c.state.status != "exited" || !(r == "always" || (r == "unless-stopped" && !exists(stop_note(c.spec.id)))) { continue }
+        let went = try start_detached(c.spec.id)
+        if went is .Err(e) { std.sys.Stdio.eprintln("bctl: could not start ${c.spec.name}: ${e.msg}") }
+    }
+}
+
+/// Runs another program in a running container and returns its exit code. With a `console` it gets
+/// that terminal, and whoever is at `seat` uses it.
+pub fn exec_in(name: str, argv: Vec<str>, user: str, cwd: str, extra_env: Vec<str>, console: Option<Console>, seat: Seat) -> i32 needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
     let c = find_container(name)?
     if c.state.status != "running" { fail Oops { msg: "container ${c.spec.name} is not running" } }
     let fds: Vec<i32> = []
     // The mount namespace goes last: after it, /proc here is the container's.
     for ns in ["ipc", "uts", "net", "pid", "cgroup", "mnt"] { fds.push(open_read("/proc/${c.state.pid}/ns/$ns")?) }
     let (bad_r, bad_w) = make_pipe()?
-    let console: Option<Console> = if tty && Kernel.isatty(0) == 1 { .Some(Console.open()?) } else { .None }
     let outer = do_fork()?
     if outer == 0 {
         let r: Result<(), Oops> = try {
-            if console is .Some(t) { t.take_over()? }
             join_cgroup(c.spec.id, Kernel.getpid())?
             for fd in fds { let _ = Kernel.setns(fd, 0) catch { e => fail sys_oops("join the container", e) } }
             // A PID namespace takes effect only for children.
             let inner = do_fork()?
             if inner != 0 { shut(bad_w); Kernel.exit_now(wait_for(inner)?) }
             let _ = Kernel.prctl(1, 9, 0, 0, 0) catch { e => fail sys_oops("prctl", e) }
+            // Only the program itself is in the terminal's session, so Ctrl-C reaches nothing of ours.
+            if console is .Some(t) { t.take_over()? }
             let env = c.spec.env.clone()
+            if console.is_some() && env_value(env, "TERM").is_none() { env.push("TERM=xterm") }
             for e in extra_env { set_env(mut env, e) }
             become_program(c.spec, if user.is_empty() { c.spec.user.clone() } else { user.clone() }, if cwd.is_empty() { c.spec.cwd.clone() } else { cwd.clone() }, argv, move env)?
         }
@@ -386,10 +468,17 @@ pub fn exec_in(name: str, argv: Vec<str>, user: str, cwd: str, extra_env: Vec<st
     for fd in fds { shut(fd) }
     let why = std.text.from_utf8_lossy(read_rest(bad_r, 4096)?)
     shut(bad_r)
-    if console is .Some(t) { shut(t.inner); if why.is_empty() { t.relay(-1, outer) } }
+    if console is .Some(t) { shut(t.inner); if why.is_empty() { t.relay(seat, -1, outer) } }
     let code = wait_for(outer)?
     if !why.is_empty() { fail Oops { msg: why, code: 126 } }
     code
+}
+
+test "restart policies" {
+    let failed = State { status: "exited", exit_code: 3, restarts: 2 }
+    assert starts_again(Restart { when: "always" }, State {}) && !starts_again(Restart {}, failed)
+    assert starts_again(Restart { when: "on-failure" }, failed) && !starts_again(Restart { when: "on-failure" }, State {})
+    assert !starts_again(Restart { when: "on-failure", most: 2 }, failed)
 }
 
 test "users come from the container's own files" {

@@ -33,6 +33,8 @@ pub fn container_event(action: str, s: Spec, code: Option<i32>) needs { Kernel, 
     emit("container", action, s.id, a)
 }
 
+pub fn volume_event(action: str, name: str) needs { Kernel, std.sys.Host } { emit("volume", action, name, Map.new()) }
+
 pub fn image_event(action: str, id: str, name: str) needs { Kernel, std.sys.Host } {
     let a: Map<str, str> = Map.new()
     a.insert("name", name.clone())
@@ -41,8 +43,8 @@ pub fn image_event(action: str, id: str, name: str) needs { Kernel, std.sys.Host
 
 /// Sends events to `to`, one JSON object a line, until the client goes away. `since` and `until`
 /// are in nanoseconds; without `since` it starts with what happens next, and with `until` it
-/// ends there.
-pub fn follow_events(to: i32, since: Option<i64>, until: Option<i64>) needs { Kernel, std.sys.Host } fails { Oops } {
+/// ends there. `want` are filters.
+pub fn follow_events(to: i32, since: Option<i64>, until: Option<i64>, want: Vec<(str, str)>) needs { Kernel, std.sys.Host } fails { Oops } {
     mkdirs(root(), 448)?
     let fd = Kernel.open(z(journal()), O_CREAT | O_CLOEXEC, 384u32) catch { e => fail sys_oops("open the journal", e) }
     defer shut(fd)
@@ -68,6 +70,12 @@ pub fn follow_events(to: i32, since: Option<i64>, until: Option<i64>) needs { Ke
                 let .Ok(e) = e else { continue }
                 if since is .Some(from) { if e.timeNano < from { continue } }
                 if until is .Some(end) { if e.timeNano > end { return } }
+                if !passes(want, { k, v => match k {
+                    "type" => e.Type == v,
+                    "event" => e.Action == v,
+                    "label" => has_label(e.Actor.Attributes, v),
+                    _ => e.Type == k && (e.id.starts_with(v) || e.Actor.Attributes.lookup("name") == .Some(v.clone())),
+                } }) { continue }
                 if (try write_all(to, std.bytes.of_str("${std.json.encode(e)}\n"))).is_err() { return }
             }
         }

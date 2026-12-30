@@ -1,0 +1,117 @@
+/// Named volumes, how much room everything takes, and cleaning up.
+namespace bloody
+
+@derive(std.Json)
+pub struct VolumeNote { pub created: i64 = 0, pub labels: Map<str, str> = Map.new() }
+pub struct Volume { pub name: str, pub path: str, pub note: VolumeNote }
+
+fn volume_dir(name: str) -> str needs { std.sys.Host } { "${root()}/volumes/$name" }
+fn volume_note(name: str) -> str needs { std.sys.Host } { "${root()}/volume-notes/$name.json" }
+
+/// Makes a volume unless it is there, and returns its folder.
+pub fn make_volume(name: str, labels: Map<str, str>) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    if !valid_name(name) { fail Oops { msg: "bad volume name: $name" } }
+    let dir = volume_dir(name)
+    if exists(dir) { return dir }
+    mkdirs("${root()}/volumes", 448)?
+    mkdirs("${root()}/volume-notes", 448)?
+    write_file(volume_note(name), std.json.encode(VolumeNote { created: std.time.wall_ns(), labels: labels.clone() }))?
+    mkdirs(dir, 493)?
+    volume_event("create", name)
+    dir
+}
+
+pub fn find_volume(name: str) -> Volume needs { Kernel, std.sys.Host } fails { Oops } {
+    if !valid_name(name) || !exists(volume_dir(name)) { fail Oops { msg: "no such volume: $name" } }
+    // Volumes made before there were notes have none.
+    let note: VolumeNote = if (try read_file(volume_note(name))) is .Ok(text) { from_json<VolumeNote>(text, "volume $name")? } else { VolumeNote { created: if lstat(volume_dir(name)) is .Some(m) { m.mtime * 1_000_000_000 } else { 0 } } }
+    Volume { name: name.clone(), path: volume_dir(name), note }
+}
+
+pub fn all_volumes() -> Vec<Volume> needs { Kernel, std.sys.Host } fails { Oops } {
+    let out: Vec<Volume> = []
+    for name in list_dir("${root()}/volumes")? { if (try find_volume(name)) is .Ok(v) { out.push(v) } }
+    out
+}
+
+/// The names of the containers that use a volume, stopped ones too.
+pub fn volume_users(name: str, among: Vec<Container>) -> Vec<str> needs { std.sys.Host } {
+    let dir = volume_dir(name)
+    let out: Vec<str> = []
+    for c in among { for b in c.spec.binds { if (b.volume == name || b.from == dir) && !out.contains(c.spec.name) { out.push(c.spec.name.clone()) } } }
+    out
+}
+
+pub fn remove_volume(name: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    let v = find_volume(name)?
+    locked() {
+        let users = volume_users(name, all_containers()?)
+        if users.len() > 0 { fail Oops { msg: "volume $name is in use by ${std.text.join(users, ", ")}; remove that first" } }
+        std.sys.Fs.remove_tree(v.path) catch { e => fail io_oops(e) }
+        let _ = try Kernel.unlink(z(volume_note(name)))
+    }?
+    volume_event("destroy", name)
+}
+
+/// Bytes in the files under `dir`. A file with several names counts once.
+pub fn size_of(dir: str) -> u64 needs { Kernel, std.sys.Host } { let seen: Set<u64> = Set.new(); add_sizes(dir, mut seen) }
+
+fn add_sizes(dir: str, mut seen: Set<u64>) -> u64 needs { Kernel, std.sys.Host } {
+    let sum: u64 = 0
+    let .Ok(list) = try std.sys.Fs.list(dir) else { return 0 }
+    for e in list {
+        let path = "$dir/${e.name}"
+        let .Some(m) = lstat(path) else { continue }
+        if m.is_dir() { sum += add_sizes(path, mut seen) }
+        else if m.is_file() && (m.nlink < 2 || seen.insert(m.ino)) { sum += m.size }
+    }
+    sum
+}
+
+/// What a clean-up took away, and the room it made.
+pub struct Freed { pub names: Vec<str> = [], pub bytes: u64 = 0 }
+
+fn layers_size() -> u64 needs { Kernel, std.sys.Host } fails { Oops } {
+    let sum: u64 = 0
+    for id in list_dir("${root()}/layers")? { if lstat("${root()}/layers/$id/layer.tar") is .Some(m) { sum += m.size } }
+    sum
+}
+
+/// Removes every container that is not running and that `keep` does not want.
+pub fn prune_containers(keep: Container -> bool from { keep }) -> Freed needs { Kernel, std.sys.Host } fails { Oops } {
+    let out = Freed {}
+    for c in all_containers()? {
+        if c.state.is_up() || keep(c) { continue }
+        let n = size_of("${home_of(c.spec.id)}/upper")
+        if (try remove_container(c.spec.id, false)).is_ok() { out.names.push(c.spec.id.clone()); out.bytes += n }
+    }
+    out
+}
+
+/// Removes images that no container uses: those without a name, or with `all` every one.
+pub fn prune_images(all: bool) -> Freed needs { Kernel, std.sys.Host } fails { Oops } {
+    let out = Freed {}
+    let before = layers_size()?
+    let used: Set<str> = Set.new()
+    for c in all_containers()? { used.insert(c.spec.image_id.clone()) }
+    let tags = load_tags()?
+    for id in image_ids()? {
+        if used.contains(id) || (!all && names_of(id, tags).len() > 0) { continue }
+        if (try remove_image(id)) is .Ok(said) { for l in said { out.names.push(l.clone()) } }
+    }
+    let after = layers_size()?
+    out.bytes = if before > after { before - after } else { 0 }
+    out
+}
+
+/// Removes volumes that no container uses.
+pub fn prune_volumes() -> Freed needs { Kernel, std.sys.Host } fails { Oops } {
+    let out = Freed {}
+    let all = all_containers()?
+    for v in all_volumes()? {
+        if volume_users(v.name, all).len() > 0 { continue }
+        let n = size_of(v.path)
+        if (try remove_volume(v.name)).is_ok() { out.names.push(v.name.clone()); out.bytes += n }
+    }
+    out
+}

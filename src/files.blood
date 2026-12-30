@@ -1,0 +1,137 @@
+/// A container's files from outside: copying in and out, what has changed, and keeping it as an image.
+namespace bloody
+
+/// In a child of its own: makes the container's file tree this process's root, running or not, so
+/// that no link in it can lead anywhere else.
+fn step_inside(c: Container, path: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    if c.state.status == "running" {
+        let fd = open_read("/proc/${c.state.pid}/ns/mnt")?
+        let _ = Kernel.setns(fd, 0) catch { e => fail sys_oops("join the container", e) }
+        shut(fd)
+    } else {
+        for b in c.spec.binds { if "$path/".starts_with("${b.to}/") { fail Oops { msg: "$path is in a volume; start ${c.spec.name} first" } } }
+        let _ = Kernel.unshare(NEW_NS.to_i32()) catch { e => fail sys_oops("new mount namespace", e) }
+        do_mount("none", "/", "", MS_REC | MS_PRIVATE, "")?
+        let top = "${home_of(c.spec.id)}/merged"
+        mount_tree(c.spec, top)?
+        let _ = Kernel.chroot(z(top)) catch { e => fail sys_oops("chroot", e) }
+    }
+    let _ = Kernel.chdir(z("/")) catch { e => fail sys_oops("chdir", e) }
+}
+
+/// `path` with every link on the way to it followed, but not one at its very end.
+fn place_of(path: str) -> str needs { Kernel } fails { Oops } {
+    let (dir, name) = split_name(std.path.normalize("/$path"))
+    if name.is_empty() { return "/" }
+    let at = resolve_inside(dir)?
+    if at == "/" { "/$name" } else { "$at/$name" }
+}
+
+/// What the API says about a path before copying it.
+@derive(std.Json) pub struct PathStat { name: str, size: u64, mode: u64, mtime: str, linkTarget: str }
+
+pub fn stat_inside(c: Container, path: str) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    in_child() { try {
+        step_inside(c, path)?
+        let at = place_of(path)?
+        let .Some(m) = lstat(at) else { fail Oops { msg: "no such file in ${c.spec.name}: $path" } }
+        // The two high bits are Go's marks for a folder and for a link.
+        let kind: u64 = if m.is_dir() { 1 << 31 } else if m.is_link() { 1 << 27 } else { 0 }
+        std.json.encode(PathStat { name: split_name(at).1, size: m.size, mode: kind | (m.mode & 511).to_u64(), mtime: stamp(m.mtime * 1_000_000_000), linkTarget: if m.is_link() { resolve_inside(at)? } else { "" } })
+    } }?
+}
+
+/// Writes `path` from the container to `fd` as a tar in which it is called `name`.
+pub fn copy_out(c: Container, path: str, name: str, fd: i32) needs { Kernel, std.sys.Host } fails { Oops } {
+    let _ = in_child() { try { step_inside(c, path)?; pack_path(place_of(path)?, name, fd)?; "" } }?
+}
+
+/// Unpacks the tar file `from` into the folder `dir` of the container.
+pub fn copy_in(c: Container, dir: str, from: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    let fd = open_read(from)?
+    let r = try in_child() { try {
+        step_inside(c, dir)?
+        let at = resolve_inside(dir)?
+        if lstat(at) is .Some(m) { if !m.is_dir() { fail Oops { msg: "$dir is not a folder" } } } else { fail Oops { msg: "no such folder in ${c.spec.name}: $dir" } }
+        unpack_here(fd, at, false)?
+    } }
+    shut(fd)
+    let _ = r?
+}
+
+/// `cp SRC DST`, where one of the two is `CONTAINER:PATH`. As with `cp -r`, a folder that exists
+/// gets the copy inside it, and `SRC/.` means what is in SRC.
+pub fn copy_files(src: str, dst: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    let (from_c, from) = side_of(src)
+    let (to_c, to) = side_of(dst)
+    if from_c.is_empty() == to_c.is_empty() { fail Oops { msg: "one side must be CONTAINER:PATH and the other a path here" } }
+    let c = find_container("$from_c$to_c")?
+    let inside = !to_c.is_empty()
+    let there: Option<u64> = if inside { if (try stat_inside(c, to)) is .Ok(s) { .Some(from_json<PathStat>(s, "stat")?.mode) } else { .None } }
+        else if lstat(to) is .Some(m) { .Some(if m.is_dir() { 1 << 31 } else { 0 }) } else { .None }
+    let into = (there ?? 0) >= (1 << 31)
+    let all = from.ends_with("/.")
+    let (dir, last) = split_name(std.path.normalize(to))
+    let name: str = if all && into { "" } else if into { split_name(std.path.normalize(from)).1 } else { last }
+    let place: str = if into { to.clone() } else if to.starts_with("/") || inside { dir } else { std.path.normalize("./$to/..") }
+    let tmp = temp_dir()?
+    defer remove_tree(tmp)
+    let fd = open_write("$tmp/files.tar")?
+    if inside { pack_path(std.path.normalize(from), name, fd)? } else { copy_out(c, from, name, fd)? }
+    shut(fd)
+    if inside { copy_in(c, place, "$tmp/files.tar")? } else { unpack("$tmp/files.tar", place, false)? }
+}
+
+/// A Windows-like or plain path has no container in front.
+fn side_of(s: str) -> (str, str) {
+    let i = s.find(":") ?? return ("", s.clone())
+    if s.starts_with("/") || s.starts_with(".") { return ("", s.clone()) }
+    (s[0..i].clone(), s[i + 1..s.len()].clone())
+}
+
+@derive(std.Json, Eq, Show) pub struct Change { pub Path: str, pub Kind: u8 }
+
+/// What the container has changed on top of its image: 0 changed, 1 added, 2 deleted.
+pub fn changes(c: Container) -> Vec<Change> needs { Kernel, std.sys.Host } fails { Oops } {
+    let out: Vec<Change> = []
+    find_changes("${home_of(c.spec.id)}/upper", "", c.spec.layers, mut out)?
+    out
+}
+
+fn find_changes(top: str, rel: str, layers: Vec<str>, mut out: Vec<Change>) needs { Kernel, std.sys.Host } fails { Oops } {
+    for name in list_dir("$top$rel")? {
+        let path = "$rel/$name"
+        let .Some(m) = lstat("$top$path") else { continue }
+        if is_ours(path[1..path.len()].clone(), m) { continue }
+        let old = false
+        for l in layers { if lstat("${root()}/layers/$l/fs$path").is_some() { old = true } }
+        out.push(Change { Path: path.clone(), Kind: if m.is_whiteout() { 2 } else if old { 0 } else { 1 } })
+        if m.is_dir() { find_changes(top, path, layers, mut out)? }
+    }
+}
+
+/// Makes an image of a container as it is now, and returns its ID.
+pub fn commit(c: Container, name: str, note: str) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    let tmp = temp_dir()?
+    defer remove_tree(tmp)
+    // Held still meanwhile, so that no file is caught half written.
+    let hold = c.state.status == "running" && !c.state.paused
+    if hold { set_frozen(c.spec.id, true)? }
+    let packed = try pack_layer("${home_of(c.spec.id)}/upper", "$tmp/layer.tar")
+    if hold { set_frozen(c.spec.id, false)? }
+    packed?
+    let layer = add_layer("$tmp/layer.tar")?
+    let config = image_by_id(c.spec.image_id)?.config
+    config.rootfs.diff_ids.push("sha256:$layer")
+    config.created = .Some(stamp(std.time.wall_ns()))
+    let past = config.history.clone() ?? []
+    past.push(History { created: config.created.clone(), created_by: .Some(if note.is_empty() { "commit of ${c.spec.name}" } else { note.clone() }) })
+    config.history = .Some(past)
+    let id = add_image(std.json.encode(config))?
+    if !name.is_empty() { set_tag(name, id)? }
+    id
+}
+
+test "which side is a container's" {
+    assert side_of("web:/etc/x") == ("web", "/etc/x") && side_of("/a:b") == ("", "/a:b") && side_of("./x") == ("", "./x") && side_of("x") == ("", "x")
+}
