@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: What works and what does not
+    url: https://github.com/Isfhan/bloody-container/blob/main/docs/docker-commands.md
+    about: Every Docker command, one by one

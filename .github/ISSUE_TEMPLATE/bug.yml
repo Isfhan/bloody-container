@@ -1,0 +1,43 @@
+name: Something is broken
+description: The engine, the bctl command or the desktop app did not do what it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problem? Please do not write it here: use **Security → Report a vulnerability** instead.
+  - type: textarea
+    id: did
+    attributes:
+      label: What did you do?
+      description: The exact command or clicks, and the image if it is a public one.
+      placeholder: sudo bctl run -d -p 8080:80 nginx
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what did you expect?
+      description: Paste messages as they are.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `bctl version`, or the commit you built.
+    validations:
+      required: true
+  - type: textarea
+    id: machine
+    attributes:
+      label: Your machine
+      description: The output of `sudo bctl info`. It includes your computer's name, which you can take out.
+      render: json
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where does it run?
+      options: [Linux, Windows with WSL, Something else]
+    validations:
+      required: true
