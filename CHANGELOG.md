@@ -27,8 +27,12 @@ What changed for people who use Bloody Container. Nothing has been released yet,
 
 ### Desktop app
 
-- First version, for Windows: containers, one container with its logs, numbers and details, images, and a form to run them
+- First version: containers, one container with its logs, numbers and details, images, and a form to run them
 - A terminal in each container, download progress with a way to cancel, volumes, cleaning up, and settings
+- Also opens on Linux, and on a Mac with macOS 15 or newer; nobody has run containers on a real Mac with it yet
+- `bctl` works in a normal Windows or Mac terminal
+- Install scripts for Windows, Linux and macOS
+- "Clean up" also clears what a cancelled download left behind
 
 ### Project
 
