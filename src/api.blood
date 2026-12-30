@@ -245,7 +245,7 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
     let last = p[n - 1].clone()
     let top: str = if n > 1 { p[1].clone() } else { "" }
     if top == "_ping" { reply(c, 200, if c.method == "HEAD" { "" } else { "OK" }); return }
-    if top == "version" { reply(c, 200, r#"{"Platform":{"Name":"Bloody Container (written in Blood)"},"Version":"0.1.0","ApiVersion":"1.44","MinAPIVersion":"1.24","Os":"linux","Arch":"amd64","GitCommit":"","GoVersion":"none","KernelVersion":"","BuildTime":""}"#); return }
+    if top == "version" { reply(c, 200, r#"{"Platform":{"Name":"Bloody Container (written in Blood)"},"Version":"0.1.0","ApiVersion":"1.44","MinAPIVersion":"1.24","Os":"linux","Arch":"@ARCH@","GitCommit":"","GoVersion":"none","KernelVersion":"","BuildTime":""}"#.replace("@ARCH@", arch_name())); return }
     if top == "info" { reply(c, 200, std.json.encode(engine_info()?)); return }
     if c.path == "/events" {
         let want = filters(c, ["type", "event", "container", "image", "volume", "network", "label"])?
@@ -593,7 +593,7 @@ fn api_exec(mut c: Call, eid: str, move x: Exec) needs { Kernel, std.sys.Host, s
     let pid = do_fork()?
     if pid == 0 {
         for d in [(in_r, 0i32), (out_w, 1i32), (err_w, 2i32)] { let _ = try Kernel.dup2(d.0, d.1) }
-        let _ = try Kernel.close_range(436, 3, 0xffff_ffff, 0)
+        let _ = try Kernel.close_range(CLOSE_RANGE, 3, 0xffff_ffff, 0)
         let code: i32 = exec_in(x.container, x.argv, x.user, x.cwd, x.env, .None, Seat {}) catch { e => { std.sys.Stdio.eprintln(e.msg); e.code.to_i32() } }
         Kernel.exit_now(code)
     }
@@ -1003,7 +1003,7 @@ fn engine_info() -> EngineInfo needs { Kernel, std.sys.Host } fails { Oops } {
     EngineInfo {
         ID: "bloody", Name: read_file("/proc/sys/kernel/hostname")?.trim().clone(), ServerVersion: "0.1.0", Containers: all.len(), ContainersRunning: up - paused, ContainersPaused: paused,
         ContainersStopped: all.len() - up, Images: image_ids()?.len(), Driver: "overlayfs", LoggingDriver: "json-file", CgroupDriver: "cgroupfs",
-        CgroupVersion: if is_v2() { "2" } else { "1" }, OperatingSystem: "Linux", OSType: "linux", Architecture: "x86_64", NCPU: cpus, MemTotal: mem,
+        CgroupVersion: if is_v2() { "2" } else { "1" }, OperatingSystem: "Linux", OSType: "linux", Architecture: machine_name(), NCPU: cpus, MemTotal: mem,
         DockerRootDir: root(), SecurityOptions: ["name=seccomp,profile=builtin"],
     }
 }

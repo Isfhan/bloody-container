@@ -156,7 +156,7 @@ fn is_name_byte(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'
 struct Stage { name: str, config: ImageConfig, run: RunConfig, vars: Vec<str>, shell: Vec<str> }
 
 fn new_stage(name: str, base: Option<Image>, vars: Vec<str>) -> Stage {
-    let c = if base is .Some(i) { i.config.clone() } else { ImageConfig { rootfs: RootFs {} } }
+    let c = if base is .Some(i) { i.config.clone() } else { ImageConfig { architecture: arch_name(), rootfs: RootFs {} } }
     let run = c.config.clone() ?? RunConfig {}
     Stage { name: name.clone(), config: c, run, vars: vars.clone(), shell: ["/bin/sh", "-c"] }
 }
@@ -241,6 +241,7 @@ pub fn build_by(dir: str, file: str, plan: Plan) -> str needs { Kernel, std.sys.
             let value = env_value(args, key)
             if value.is_none() { value = env_value(global, key) }
             if value.is_none() && word.contains("=") { value = .Some(word[key.len() + 1..word.len()].clone()) }
+            if value.is_none() { value = platform_arg(key) }
             let pair = "$key=${value ?? ""}"
             if cur.is_none() { set_env(mut global, pair) }
             else { let s = std.mem.take(mut cur) ?? fail Oops { msg: "no stage" }; set_env(mut s.vars, pair); cur = .Some(s) }
@@ -258,6 +259,16 @@ pub fn build_by(dir: str, file: str, plan: Plan) -> str needs { Kernel, std.sys.
         last.run.labels = .Some(all)
     }
     last.finish()?
+}
+
+/// The ARGs BuildKit fills in by itself.
+fn platform_arg(key: str) -> Option<str> {
+    match key {
+        "TARGETPLATFORM" | "BUILDPLATFORM" => .Some("linux/${arch_name()}"),
+        "TARGETOS" | "BUILDOS" => .Some("linux"),
+        "TARGETARCH" | "BUILDARCH" => .Some(arch_name()),
+        _ => .None,
+    }
 }
 
 fn is_target(s: Stage, number: u64, target: str) -> bool { !target.is_empty() && (std.text.ascii_lower_str(s.name) == std.text.ascii_lower_str(target) || "$number" == target) }

@@ -39,7 +39,7 @@ fn load_creds() -> Map<str, Creds> needs { Kernel, std.sys.Host } fails { Oops }
 fn save_creds(all: Map<str, Creds>) needs { Kernel, std.sys.Host } fails { Oops } {
     let tmp = "${creds_path()}.${random_hex(8)?}"
     // 0600 from its first moment. 128 is O_EXCL.
-    let fd = Kernel.open(z(tmp), O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW | 128, 384u32) catch { e => fail sys_oops("create $tmp", e) }
+    let fd = Kernel.open(z(tmp), O_WRONLY | O_CREAT | O_CLOEXEC | std.os.o_nofollow() | 128, 384u32) catch { e => fail sys_oops("create $tmp", e) }
     let wrote = try write_all(fd, std.bytes.of_str(std.json.encode(all)))
     shut(fd)
     if wrote is .Err(e) { let _ = try Kernel.unlink(z(tmp)); fail Oops { msg: e.msg.clone() } }

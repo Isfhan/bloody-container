@@ -80,6 +80,14 @@ has "logout" "$($V logout $R)" "Logged out of $R"; is "nothing is left of it" "$
 has "no pull without the login" "$($V pull $R/team/app:1 2>&1)" "bctl login"
 has "no push without the login" "$($V push $R/team/app:2 2>&1)" "bctl login"
 has "a zstd layer, without a login" "$($V pull $R/pub/zst:1 >/dev/null 2>&1; run $R/pub/zst:1)" "from zstd"
+case $(uname -m) in x86_64) A=amd64; MINE="for linux amd64";; aarch64) A=arm64; MINE="for linux arm64 v8";; esac
+is "the image for this CPU is taken" "$($V pull $R/pub/many:1 >/dev/null 2>&1; run $R/pub/many:1)" "$MINE"
+has "no image for this CPU" "$($V pull $R/pub/alien:1 2>&1)" "has no linux/$A image"
+mkdir "$W/cpu"; printf 'FROM t\nARG TARGETARCH\nARG TARGETPLATFORM\nARG BUILDOS\nRUN echo $TARGETARCH $TARGETPLATFORM $BUILDOS > /cpu\n' > "$W/cpu/Dockerfile"
+$V build -t cpu "$W/cpu" >/dev/null 2>&1; is "a build knows its CPU" "$(run cpu cat /cpu)" "$A linux/$A linux"
+is "a build can be told another" "$($V build -t cpu2 --build-arg TARGETARCH=other "$W/cpu" >/dev/null 2>&1; run cpu2 cat /cpu)" "other linux/$A linux"
+is "a built image names its CPU" "$($V inspect cpu 2>/dev/null | grep -o '"Architecture": "[a-z0-9]*"')" "\"Architecture\": \"$A\""
+is "info names the CPU" "$($V info | grep -o '"Architecture": "[a-z0-9_]*"')" "\"Architecture\": \"$(uname -m)\""
 
 # Where the login must not go
 login $R >/dev/null; for r in redir wicked liar away; do $V tag t $R/$r/x:1; $V push $R/$r/x:1 >/dev/null 2>&1; done

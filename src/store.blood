@@ -295,7 +295,7 @@ fn unpack_here(fd: i32, dir: str, layer: bool) -> str needs { Kernel } fails { O
                             }
                             .Regular => {
                                 clear_place(path)
-                                out = Kernel.open(z(path), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 384u32) catch { e => fail sys_oops("create $path", e) }
+                                out = Kernel.open(z(path), O_WRONLY | O_CREAT | O_TRUNC | std.os.o_nofollow(), 384u32) catch { e => fail sys_oops("create $path", e) }
                                 set_owner(path, h)?
                                 now_path = path.clone()
                                 now_mtime = h.mtime

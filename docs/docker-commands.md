@@ -29,7 +29,7 @@ an option we lack is an error, never ignored. All of them need root.
 
 | Docker | Here | Notes |
 |---|---|---|
-| `pull` | works | linux/amd64 only |
+| `pull` | works | Linux images, for the CPU it runs on (amd64 or arm64) |
 | `images`, `image ls` | works | `-q`; no `--filter` or `--format` |
 | `rmi`, `image rm` | works | not `-f`; an image a container uses is not deleted |
 | `tag`, `history` | works | |
@@ -97,6 +97,7 @@ Any other option is an error. Often missed: `--env-file`, `--init`, `--device`, 
 
 `FROM` (with stages and `AS`), `ARG`, `RUN`, `COPY`, `ADD`, `ENV`, `LABEL`, `WORKDIR`, `USER`, `CMD`, `ENTRYPOINT`, `SHELL`, `STOPSIGNAL`,
 `EXPOSE`, `HEALTHCHECK` and `VOLUME` work, and so do heredocs and `.dockerignore`.
+`TARGETARCH`, `TARGETOS`, `TARGETPLATFORM` and their `BUILD` twins are filled in.
 
 - `COPY` takes `--from`, `--chown`, `--chmod` and `--link`.
 - `ADD` also unpacks local archives; it does not fetch URLs.

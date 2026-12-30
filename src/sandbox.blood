@@ -43,16 +43,26 @@ pub fn set_caps(mask: u64) needs { Kernel } fails { Oops } {
     let hi = (mask >> 32).to_u32()
     let header: [u32; 2] = [0x2008_0522, 0]
     let data: [u32; 6] = [lo, lo, 0, hi, hi, 0]
-    let _ = Kernel.capset(126, header, data) catch { e => fail sys_oops("set capabilities", e) }
+    let _ = Kernel.capset(calls().capset.to_i64(), header, data) catch { e => fail sys_oops("set capabilities", e) }
 }
 
-/// Inclusive ranges of the x86-64 system calls Docker's default profile allows with the default
-/// capabilities, whatever their arguments (300 calls). Generated from moby/profiles default.json.
-const ALLOWED: [u32; 62] = [
+/// Inclusive ranges of the system calls Docker's default profile allows with the default
+/// capabilities, whatever their arguments: 300 calls on x86-64, 259 on arm64, which never had the
+/// oldest ones. Both are printed by tools/seccomp.py from moby/profiles default.json.
+const ALLOWED_AMD64: [u32; 62] = [
     0, 40, 42, 55, 57, 102, 104, 133, 137, 138, 140, 152, 154, 154, 157, 162, 186, 211, 213, 226, 228, 235,
     240, 245, 247, 247, 251, 255, 257, 271, 273, 278, 280, 297, 299, 299, 301, 303, 305, 307, 309, 311,
     314, 319, 322, 322, 324, 334, 424, 424, 434, 434, 436, 437, 439, 439, 441, 441, 444, 449, 451, 458,
 ]
+const ALLOWED_ARM64: [u32; 66] = [
+    0, 17, 19, 38, 43, 57, 59, 59, 61, 88, 90, 91, 93, 96, 98, 103, 107, 111, 113, 115, 117, 141, 143, 160,
+    163, 169, 171, 197, 199, 216, 221, 223, 226, 234, 240, 240, 242, 243, 260, 261, 263, 264, 266, 267,
+    269, 271, 274, 279, 281, 281, 283, 293, 424, 424, 434, 434, 436, 437, 439, 439, 441, 441, 444, 449,
+    451, 458,
+]
+
+/// How the kernel names the CPU whose call numbers a process uses (`AUDIT_ARCH_*`).
+fn audit_arch(cpu: std.os.CpuArch) -> u32 { match cpu { .Aarch64 => 0xc000_00b7, .X86_64 => 0xc000_003e } }
 
 const RET_ALLOW: u32 = 0x7fff_0000
 const RET_EPERM: u32 = 0x0005_0001
@@ -63,41 +73,55 @@ fn op(mut p: std.bytes.Bytes, code: u16, jt: u8, jf: u8, k: u32) {
     p.push_u16_le(code); p.push_byte(jt); p.push_byte(jf); p.push_u32_le(k)
 }
 
+/// The kinds of socket Docker's profile lets a container open, as inclusive ranges. Left out are AF_ALG (38) and AF_VSOCK (40), with
+/// others that are old or rarely looked at.
+const FAMILIES: [u32; 18] = [0, 2, 7, 10, 13, 18, 21, 22, 24, 24, 26, 33, 35, 36, 39, 39, 41, 45]
+
+/// Three instructions a range: allow what lies in it, else go on.
+fn allow_ranges(mut p: std.bytes.Bytes, ranges: Vec<u32>) {
+    let i: u64 = 0
+    while i < ranges.len() {
+        op(mut p, 0x35, 0, 2, ranges[i])
+        op(mut p, 0x25, 1, 0, ranges[i + 1])
+        op(mut p, 0x06, 0, 0, RET_ALLOW)
+        i += 2
+    }
+}
+
 /// The filter as classic BPF: eight bytes an instruction.
-pub fn seccomp_program() -> std.bytes.Bytes {
+pub fn seccomp_program(cpu: std.os.CpuArch) -> std.bytes.Bytes {
+    let nr = calls_of(cpu)
+    let allowed: Vec<u32> = match cpu { .Aarch64 => std.slice.to_vec(ALLOWED_ARM64), .X86_64 => std.slice.to_vec(ALLOWED_AMD64) }
     let ld: u16 = 0x20
     let jeq: u16 = 0x15
     let jge: u16 = 0x35
-    let jgt: u16 = 0x25
     let jset: u16 = 0x45
     let ret: u16 = 0x06
     let p = std.bytes.Bytes.new()
     // Another architecture's numbers would mean other calls, so refuse it outright.
     op(mut p, ld, 0, 0, 4)
-    op(mut p, jeq, 1, 0, 0xc000_003e)
+    op(mut p, jeq, 1, 0, audit_arch(cpu))
     op(mut p, ret, 0, 0, RET_KILL)
     op(mut p, ld, 0, 0, 0)
-    // x32 calls carry bit 30.
+    // x32 calls carry bit 30; on arm64 nothing does.
     op(mut p, jge, 0, 1, 0x4000_0000)
     op(mut p, ret, 0, 0, RET_EPERM)
     // clone3's flags sit in memory that a filter cannot read; ENOSYS makes libc use clone.
     op(mut p, jeq, 0, 1, 435)
     op(mut p, ret, 0, 0, RET_ENOSYS)
     // clone, unless it asks for a new namespace.
-    op(mut p, jeq, 0, 4, 56)
+    op(mut p, jeq, 0, 4, nr.clone)
     op(mut p, ld, 0, 0, 16)
     op(mut p, jset, 0, 1, 0x7e02_0000)
     op(mut p, ret, 0, 0, RET_EPERM)
     op(mut p, ret, 0, 0, RET_ALLOW)
-    // socket, except AF_ALG (38), AF_VSOCK (40) and families Docker leaves out.
-    op(mut p, jeq, 0, 5, 41)
+    // socket, for the families in Docker's profile.
+    op(mut p, jeq, 0, 29, nr.socket)
     op(mut p, ld, 0, 0, 16)
-    op(mut p, jeq, 2, 0, 38)
-    op(mut p, jeq, 1, 0, 40)
-    op(mut p, ret, 0, 0, RET_ALLOW)
+    allow_ranges(mut p, std.slice.to_vec(FAMILIES))
     op(mut p, ret, 0, 0, RET_EPERM)
     // personality, for the five values that cannot weaken anything.
-    op(mut p, jeq, 0, 8, 135)
+    op(mut p, jeq, 0, 8, nr.personality)
     op(mut p, ld, 0, 0, 16)
     op(mut p, jeq, 5, 0, 0)
     op(mut p, jeq, 4, 0, 8)
@@ -106,20 +130,14 @@ pub fn seccomp_program() -> std.bytes.Bytes {
     op(mut p, jeq, 1, 0, 0xffff_ffff)
     op(mut p, ret, 0, 0, RET_EPERM)
     op(mut p, ret, 0, 0, RET_ALLOW)
-    let i: u64 = 0
-    while i < ALLOWED.len() {
-        op(mut p, jge, 0, 2, ALLOWED[i])
-        op(mut p, jgt, 1, 0, ALLOWED[i + 1])
-        op(mut p, ret, 0, 0, RET_ALLOW)
-        i += 2
-    }
+    allow_ranges(mut p, allowed)
     op(mut p, ret, 0, 0, RET_EPERM)
     p
 }
 
 /// Installs the filter for this process and everything it starts. Needs `CAP_SYS_ADMIN`.
 pub fn install_seccomp() needs { Kernel } fails { Oops } {
-    let code = seccomp_program()
+    let code = seccomp_program(std.os.host_cpu())
     let mem = Kernel.malloc(std.ffi.CSize.from_u64(code.len()))
     let _ = Kernel.memcpy(mem, code.view_of(), std.ffi.CSize.from_u64(code.len()))
     let prog = std.bytes.Bytes.new()
@@ -156,9 +174,9 @@ test "default capabilities are Docker's" {
     assert (cap_mask(false, [], ["cap_net_raw"])? >> 13) & 1 == 0
 }
 
-/// Runs the filter the way the kernel would.
-fn verdict(nr: u32, arg0: u32) -> u32 {
-    let b = seccomp_program()
+/// Runs `cpu`'s filter the way the kernel would, on a call from a program made for `from`.
+fn verdict(cpu: std.os.CpuArch, from: std.os.CpuArch, nr: u32, arg0: u32) -> u32 {
+    let b = seccomp_program(cpu)
     let v = b.view_of()
     let pc: u64 = 0
     let acc: u32 = 0
@@ -168,7 +186,7 @@ fn verdict(nr: u32, arg0: u32) -> u32 {
         let k = v[at + 4].to_u32() | (v[at + 5].to_u32() << 8) | (v[at + 6].to_u32() << 16) | (v[at + 7].to_u32() << 24)
         if code == 0x06 { return k }
         if code == 0x20 {
-            acc = match k { 0 => nr, 4 => 0xc000_003e, 16 => arg0, _ => 0 }
+            acc = match k { 0 => nr, 4 => audit_arch(from), 16 => arg0, _ => 0 }
             pc += 1
         } else {
             let hit = match code { 0x15 => acc == k, 0x35 => acc >= k, 0x25 => acc > k, _ => (acc & k) != 0 }
@@ -179,12 +197,43 @@ fn verdict(nr: u32, arg0: u32) -> u32 {
 }
 
 test "the filter allows ordinary calls and refuses dangerous ones" {
-    for nr in [0u32, 1, 59, 60, 257, 334, 435 - 1, 458] { assert verdict(nr, 0) == RET_ALLOW }
+    let cpu = std.os.CpuArch.X86_64
+    for nr in [0u32, 1, 59, 60, 257, 334, 435 - 1, 458] { assert verdict(cpu, cpu, nr, 0) == RET_ALLOW }
     // mount, pivot_root, reboot, init_module, kexec_load, bpf, unshare, keyctl
-    for nr in [165u32, 155, 169, 175, 246, 321, 272, 250] { assert verdict(nr, 0) == RET_EPERM }
-    assert verdict(435, 0) == RET_ENOSYS
-    assert verdict(56, 17) == RET_ALLOW
-    assert verdict(56, 0x1000_0000) == RET_EPERM
-    assert verdict(41, 2) == RET_ALLOW && verdict(41, 38) == RET_EPERM && verdict(41, 40) == RET_EPERM
-    assert verdict(135, 0) == RET_ALLOW && verdict(135, 0x0040_0000) == RET_EPERM
+    for nr in [165u32, 155, 169, 175, 246, 321, 272, 250] { assert verdict(cpu, cpu, nr, 0) == RET_EPERM }
+    assert verdict(cpu, cpu, 435, 0) == RET_ENOSYS
+    assert verdict(cpu, cpu, 56, 17) == RET_ALLOW
+    assert verdict(cpu, cpu, 56, 0x1000_0000) == RET_EPERM
+    assert verdict(cpu, cpu, 41, 2) == RET_ALLOW && verdict(cpu, cpu, 41, 38) == RET_EPERM && verdict(cpu, cpu, 41, 40) == RET_EPERM
+    assert verdict(cpu, cpu, 135, 0) == RET_ALLOW && verdict(cpu, cpu, 135, 0x0040_0000) == RET_EPERM
+}
+
+test "the arm64 filter does the same by arm64's numbers" {
+    let cpu = std.os.CpuArch.Aarch64
+    // openat, read, write, newfstatat, exit, execve, mmap, wait4, prlimit64, execveat, faccessat2, chroot
+    for nr in [56u32, 63, 64, 79, 93, 221, 222, 260, 261, 281, 439, 51] { assert verdict(cpu, cpu, nr, 0) == RET_ALLOW }
+    // umount2, mount, pivot_root, quotactl, acct, unshare, kexec_load, init_module, delete_module, syslog,
+    // reboot, settimeofday, add_key, request_key, keyctl, swapon, swapoff, perf_event_open, open_by_handle_at,
+    // setns, finit_module, bpf, userfaultfd, kexec_file_load, open_tree, io_uring_setup, pidfd_getfd
+    for nr in [39u32, 40, 41, 60, 89, 97, 104, 105, 106, 116, 142, 170, 217, 218, 219, 224, 225, 241, 265, 268, 273, 280, 282, 294, 428, 425, 438] {
+        assert verdict(cpu, cpu, nr, 0) == RET_EPERM
+    }
+    assert verdict(cpu, cpu, 435, 0) == RET_ENOSYS
+    assert verdict(cpu, cpu, 220, 17) == RET_ALLOW
+    for flag in [NEW_NS, NEW_CGROUP, NEW_UTS, NEW_IPC, 0x1000_0000u64, NEW_PID, NEW_NET] { assert verdict(cpu, cpu, 220, flag.to_u32() | 17) == RET_EPERM }
+    assert verdict(cpu, cpu, 198, 2) == RET_ALLOW && verdict(cpu, cpu, 198, 38) == RET_EPERM && verdict(cpu, cpu, 198, 40) == RET_EPERM
+    assert verdict(cpu, cpu, 92, 0) == RET_ALLOW && verdict(cpu, cpu, 92, 0x0040_0000) == RET_EPERM
+}
+
+test "sockets of the families in Docker's profile, and no others" {
+    let yes = [0u32, 1, 2, 7, 8, 9, 10, 13, 14, 15, 16, 17, 18, 21, 22, 24, 26, 27, 28, 29, 30, 31, 32, 33, 35, 36, 39, 41, 42, 43, 44, 45]
+    for family in 0u32..64 {
+        let want = RET_EPERM
+        for y in yes { if y == family { want = RET_ALLOW } }
+        assert verdict(.X86_64, .X86_64, 41, family) == want && verdict(.Aarch64, .Aarch64, 198, family) == want
+    }
+}
+
+test "a program for the other CPU is stopped" {
+    assert verdict(.Aarch64, .X86_64, 0, 0) == RET_KILL && verdict(.X86_64, .Aarch64, 0, 0) == RET_KILL
 }

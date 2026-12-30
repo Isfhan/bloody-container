@@ -1,0 +1,35 @@
+/// What differs between the CPUs Bloody Container runs on: x86-64 and arm64.
+namespace bloody
+
+/// The CPU this program runs on, by the names Docker and `uname` give it.
+pub fn arch_name() -> str { arch_name_of(std.os.host_cpu()) }
+pub fn machine_name() -> str { if std.os.host_cpu() is .Aarch64 { "aarch64" } else { "x86_64" } }
+fn arch_name_of(cpu: std.os.CpuArch) -> str { match cpu { .Aarch64 => "arm64", .X86_64 => "amd64" } }
+
+/// Whether an image made for this platform runs on `cpu`. Every 64-bit Arm runs `v8`, and only `v8`
+/// is sure to run; an image for `v9` alone may use instructions this CPU has not got.
+pub fn runs_on(cpu: std.os.CpuArch, os: str, architecture: str, variant: str) -> bool {
+    if os != "linux" || architecture != arch_name_of(cpu) { return false }
+    match cpu { .Aarch64 => variant.is_empty() || variant == "v8", .X86_64 => true }
+}
+
+/// The numbers of the system calls made through `syscall`, or judged one by one in the filter.
+@derive(Copy)
+pub struct Calls { pub clone: u32, pub pivot_root: u32, pub capset: u32, pub socket: u32, pub personality: u32 }
+
+pub fn calls_of(cpu: std.os.CpuArch) -> Calls {
+    match cpu {
+        .Aarch64 => Calls { clone: 220, pivot_root: 41, capset: 91, socket: 198, personality: 92 },
+        .X86_64 => Calls { clone: 56, pivot_root: 155, capset: 126, socket: 41, personality: 135 },
+    }
+}
+pub fn calls() -> Calls { calls_of(std.os.host_cpu()) }
+
+/// Calls added since Linux 5.0 have one number everywhere.
+pub const CLOSE_RANGE: i64 = 436
+
+test "images are picked for the CPU" {
+    assert runs_on(.X86_64, "linux", "amd64", "") && runs_on(.Aarch64, "linux", "arm64", "v8") && runs_on(.Aarch64, "linux", "arm64", "")
+    assert !runs_on(.Aarch64, "linux", "amd64", "") && !runs_on(.X86_64, "linux", "arm64", "v8")
+    assert !runs_on(.Aarch64, "linux", "arm64", "v9") && !runs_on(.Aarch64, "linux", "arm", "v7") && !runs_on(.X86_64, "windows", "amd64", "")
+}

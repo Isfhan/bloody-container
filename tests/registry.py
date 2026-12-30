@@ -131,7 +131,27 @@ def seed():
     tags["pub/zst", "1"] = (kind, json.dumps(m).encode())
 
 
+def seed_index(name, platforms):
+    """pub/NAME:1, an index with one image for each (os, architecture, variant); each says what it is for."""
+    tar = open(FOLDER + "/layer.tar", "rb").read()
+    layer = {"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": put(tar), "size": len(tar)}
+    kind = "application/vnd.oci.image.manifest.v1+json"
+    index = []
+    for system, arch, variant in platforms:
+        words = " ".join(["for", system, arch, variant]).strip()
+        config = json.dumps({"architecture": arch, "os": system, "config": {"Cmd": ["/bin/busybox", "echo", words]}, "rootfs": {"type": "layers", "diff_ids": [layer["digest"]]}}).encode()
+        m = json.dumps({"schemaVersion": 2, "mediaType": kind, "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": put(config), "size": len(config)}, "layers": [layer]}).encode()
+        platform = {"os": system, "architecture": arch, **({"variant": variant} if variant else {})}
+        d = put(m)
+        tags["pub/" + name, d] = (kind, m)
+        index.append({"mediaType": kind, "digest": d, "size": len(m), "platform": platform})
+    kind = "application/vnd.oci.image.index.v1+json"
+    tags["pub/" + name, "1"] = (kind, json.dumps({"schemaVersion": 2, "mediaType": kind, "manifests": index}).encode())
+
+
 seed()
+seed_index("many", [("linux", "s390x", ""), ("windows", "amd64", ""), ("windows", "arm64", ""), ("linux", "arm", "v7"), ("linux", "arm64", "v9"), ("linux", "amd64", ""), ("linux", "arm64", "v8")])
+seed_index("alien", [("linux", "s390x", ""), ("linux", "arm", "v7")])
 for p in (PORT + 1, PORT + 2):
     threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", p), Registry).serve_forever, daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Registry).serve_forever()

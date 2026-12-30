@@ -58,7 +58,7 @@ pub extern service Kernel {
     fn chmod(@ptr path: [u8], mode: u32) -> i32 fails { std.os.Errno } = "chmod"
     fn umask(mode: u32) -> u32 = "umask"
     fn utimensat(dir: i32, @ptr path: [u8], @ptr times: [i64], flags: i32) -> i32 fails { std.os.Errno } = "utimensat"
-    /// x86-64 `struct stat` as 18 words; see `Meta`.
+    /// `struct stat` as 18 words, which is all of it on x86-64 and more than all on arm64; see `meta_of`.
     fn lstat(@ptr path: [u8], @ptr mut st: [u64]) -> i32 fails { std.os.Errno } = "lstat"
     fn setxattr(@ptr path: [u8], @ptr name: [u8], value: [u8], flags: i32) -> i32 fails { std.os.Errno } = "setxattr"
     fn lgetxattr(@ptr path: [u8], @ptr name: [u8], mut into: [u8]) -> i64 fails { std.os.Errno } = "lgetxattr"
@@ -99,7 +99,6 @@ pub const O_RDWR: i32 = 2
 pub const O_CREAT: i32 = 64
 pub const O_TRUNC: i32 = 512
 pub const O_APPEND: i32 = 1024
-pub const O_NOFOLLOW: i32 = 131072
 pub const O_CLOEXEC: i32 = 524288
 
 pub const NEW_NS: u64 = 0x0002_0000
@@ -275,10 +274,28 @@ pub fn lstat(path: str) -> Option<Meta> needs { Kernel } {
     let st: Vec<u64> = Vec.filled(18, 0)
     let r = try Kernel.lstat(z(path), mut st.items.slice_mut(0, 18))
     if r.is_err() { return .None }
-    .Some(Meta {
-        mode: (st[3] & 0xffff_ffff).to_u32(), uid: (st[3] >> 32).to_u32(), gid: (st[4] & 0xffff_ffff).to_u32(),
-        ino: st[1], nlink: st[2], rdev: st[5], size: st[6], mtime: st[11].to_i64(), mtime_ns: st[12].to_u32(),
-    })
+    .Some(meta_of(st, std.os.host_cpu()))
+}
+
+/// Reads the kernel's `struct stat`, whose fields sit elsewhere on each CPU.
+fn meta_of(st: Vec<u64>, cpu: std.os.CpuArch) -> Meta {
+    let at = std.sys.linux_stat_layout(cpu)
+    let low: u64 = 0xffff_ffff
+    Meta {
+        mode: (st[at.mode_at] & low).to_u32(), uid: ((st[at.uid_at] >> at.uid_shift) & low).to_u32(), gid: ((st[at.gid_at] >> at.gid_shift) & low).to_u32(),
+        ino: st[at.ino_at], nlink: (st[at.nlink_at] >> at.nlink_shift) & at.nlink_mask, rdev: st[at.rdev_at], size: st[at.size_at],
+        mtime: st[at.mtime_at].to_i64(), mtime_ns: st[at.mtime_at + 1].to_u32(),
+    }
+}
+
+test "struct stat reads the same on both CPUs" {
+    // A setuid file of user 1000, group 50, with 3 names, 4096 bytes and device 259:1.
+    let x86: Vec<u64> = [7, 99, 3, 0x0000_03e8_0000_89ed, 50, 0x1_0301, 4096, 4096, 8, 1, 2, 1700000000, 5, 6, 7, 0, 0, 0]
+    let arm: Vec<u64> = [7, 99, 0x0000_0003_0000_89ed, 0x0000_0032_0000_03e8, 0x1_0301, 0, 4096, 4096, 8, 1, 2, 1700000000, 5, 6, 7, 0, 0, 0]
+    for m in [meta_of(x86, .X86_64), meta_of(arm, .Aarch64)] {
+        assert m.mode == 0x89ed && m.is_file() && m.uid == 1000 && m.gid == 50 && m.nlink == 3 && m.ino == 99
+        assert m.rdev == 0x1_0301 && m.size == 4096 && m.mtime == 1700000000 && m.mtime_ns == 5
+    }
 }
 
 pub fn read_link(path: str) -> str needs { Kernel } fails { Oops } {

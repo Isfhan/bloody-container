@@ -87,7 +87,7 @@ pub fn begin_health(s: Spec) -> i32 needs { Kernel, std.sys.Host, std.sys.ProcSy
     // Nothing of the shim's may stay open here: not its lease, nor the container's stdin.
     let null = Kernel.open(z("/dev/null"), O_RDWR, 0u32) ?? -1
     for fd in 0..3i32 { let _ = try Kernel.dup2(null, fd) }
-    let _ = try Kernel.close_range(436, 3, 0xffff_ffff, 0)
+    let _ = try Kernel.close_range(CLOSE_RANGE, 3, 0xffff_ffff, 0)
     // The shim of a container in the foreground holds signals back; a test is to get them.
     let none: Vec<u64> = Vec.filled(16, 0)
     let _ = try Kernel.sigprocmask(2, none.view_of(), 0)
@@ -128,7 +128,7 @@ fn run_test(id: str, argv: Vec<str>, ms: u64) -> (i32, str) needs { Kernel, std.
     if pid == 0 {
         let _ = try Kernel.dup2(w, 1)
         let _ = try Kernel.dup2(w, 2)
-        let _ = try Kernel.close_range(436, 3, 0xffff_ffff, 0)
+        let _ = try Kernel.close_range(CLOSE_RANGE, 3, 0xffff_ffff, 0)
         let code: i32 = exec_in(id, argv, "", "", [], .None, Seat {}) catch { e => { std.sys.Stdio.eprintln(e.msg); e.code.to_i32() } }
         Kernel.exit_now(code)
     }

@@ -31,7 +31,7 @@ fn parse_ref(name: str) -> Ref fails { Oops } {
 }
 
 @derive(std.Json)
-struct Platform { architecture: str = "", os: str = "" }
+struct Platform { architecture: str = "", os: str = "", variant: str = "" }
 @derive(std.Json)
 struct Piece { digest: str, size: u64 = 0, platform: Option<Platform> = .None }
 /// An image manifest, or an index that points at one for each platform.
@@ -220,8 +220,8 @@ pub fn pull_as(name: str, tell: Teller, creds: Option<Creds>) -> str needs { Ker
     let m = from_json<Manifest>(read_file("$tmp/manifest")?, "manifest")?
     if m.manifests is .Some(list) {
         let pick: Option<str> = .None
-        for p in list { if p.platform is .Some(f) { if f.os == "linux" && f.architecture == "amd64" && pick.is_none() { pick = .Some(p.digest.clone()) } } }
-        let d = pick ?? fail Oops { msg: "$name has no linux/amd64 image" }
+        for p in list { if p.platform is .Some(f) { if pick.is_none() && runs_on(std.os.host_cpu(), f.os, f.architecture, f.variant) { pick = .Some(p.digest.clone()) } } }
+        let d = pick ?? fail Oops { msg: "$name has no linux/${arch_name()} image" }
         get_checked(mut s, "$base/manifests/$d", ACCEPT, d, "$tmp/manifest", 1 << 23)?
         m = from_json<Manifest>(read_file("$tmp/manifest")?, "manifest")?
     }

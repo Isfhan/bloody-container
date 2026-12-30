@@ -43,7 +43,7 @@ There is no ready-made download yet: you build it from source, which is one comm
 
 ### On Linux
 
-You need x86-64 Linux with glibc 2.34 or newer (such as Ubuntu 22.04 or later), root, `iptables`, Clang 16 or
+You need Linux on x86-64 or arm64 with glibc 2.34 or newer (such as Ubuntu 22.04 or later), root, `iptables`, Clang 16 or
 newer, and Blood 0.0.28. On Ubuntu 24.04:
 
 ```sh
@@ -51,9 +51,10 @@ sudo apt update && sudo apt install -y git curl clang iptables
 
 # Blood 0.0.28, checked against its published checksums
 base=https://github.com/anomalyco/blood/releases/download/v0.0.28
-curl -fLO $base/blood-0.0.28-linux-x86_64.tar.gz && curl -fLO $base/SHA256SUMS.txt
-grep "  blood-0.0.28-linux-x86_64.tar.gz$" SHA256SUMS.txt | sha256sum -c
-mkdir -p ~/blood && tar xzf blood-0.0.28-linux-x86_64.tar.gz -C ~/blood
+blood=blood-0.0.28-linux-$(uname -m | sed s/aarch64/arm64/).tar.gz
+curl -fLO $base/$blood && curl -fLO $base/SHA256SUMS.txt
+grep "  $blood\$" SHA256SUMS.txt | sha256sum -c
+mkdir -p ~/blood && tar xzf $blood -C ~/blood
 export PATH="$HOME/blood:$PATH"
 
 git clone https://github.com/Isfhan/bloody-container && cd bloody-container
@@ -174,7 +175,7 @@ machine, and it is on [the roadmap](ROADMAP.md).
 ### Missing
 
 - **Safety:** rootless mode, user namespaces, AppArmor and SELinux
-- **Machines:** arm64, and the desktop app on Linux and macOS
+- **Machines:** the desktop app on Linux and macOS
 - **Images:** registry proxies; file capabilities and other extended attributes in layers; device nodes in layers are left out
 - **Running:** IPv6, a DNS server for container names (they are in `/etc/hosts`), Swarm
 - **App:** a tray icon, installers
@@ -208,6 +209,7 @@ The engine is in `src/`, the app in `desktop/`. [How it works](docs/how-it-works
 |---|---|---|
 | `kernel.blood` | libc and system-call bindings | Go's `x/sys/unix` |
 | `run.blood` | namespaces, root file system, exec, the shim, restarts | runc, containerd-shim |
+| `cpu.blood` | what differs between x86-64 and arm64 | |
 | `sandbox.blood` | capabilities, seccomp filter, hidden kernel files | runc, moby/profiles |
 | `cgroup.blood` | memory, CPU and process limits, pausing, v1 and v2 | containerd/cgroups |
 | `console.blood` | terminals and signals | containerd/console |

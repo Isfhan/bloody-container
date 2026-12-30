@@ -16,6 +16,8 @@ What changed for people who use Bloody Container. Nothing has been released yet,
 - `bctl logs --tail`
 - Networks with names of your own, and containers finding each other by name
 - `bctl compose`
+- Runs on arm64 Linux as well as x86-64
+- The system-call filter allows only the socket families in Docker's profile; it blocked too few
 - Health checks, from a Dockerfile, `bctl run` or a compose file
 - `bctl login`, `logout` and `push`
 - `.dockerignore`, heredocs, `RUN --mount`, `HEALTHCHECK`, `--target` and `--label` in builds

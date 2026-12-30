@@ -393,7 +393,7 @@ fn with_names(text: str, names: str) -> str {
 
 /// Overwrites a file that a program may be reading: it never finds it empty.
 fn rewrite(path: str, text: str) needs { Kernel } fails { Oops } {
-    let fd = Kernel.open(z(path), O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0u32) catch { e => fail sys_oops("open $path", e) }
+    let fd = Kernel.open(z(path), O_WRONLY | O_CLOEXEC | std.os.o_nofollow(), 0u32) catch { e => fail sys_oops("open $path", e) }
     defer shut(fd)
     write_all(fd, std.bytes.of_str(text))?
     let _ = Kernel.ftruncate(fd, text.len().to_i64()) catch { e => fail sys_oops("shorten $path", e) }

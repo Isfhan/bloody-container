@@ -83,7 +83,7 @@ fn enter_root(s: Spec) needs { Kernel, std.sys.Host } fails { Oops } {
 
     if lstat("$top/.old").is_some() { fail Oops { msg: "the image has a /.old, which Bloody Container needs" } }
     mkdirs("$top/.old", 448)?
-    let _ = Kernel.pivot_root(155, z(top), z("$top/.old")) catch { e => fail sys_oops("pivot_root", e) }
+    let _ = Kernel.pivot_root(calls().pivot_root.to_i64(), z(top), z("$top/.old")) catch { e => fail sys_oops("pivot_root", e) }
     let _ = Kernel.chdir(z("/")) catch { e => fail sys_oops("chdir /", e) }
 
     // From here on every path is the container's own; the host's files are under /.old.
@@ -181,7 +181,7 @@ fn become_program(s: Spec, user: str, cwd: str, argv: Vec<str>, move env: Vec<st
     if env_value(env, "HOME").is_none() { env.push("HOME=${w.home}") }
     let _ = Kernel.chdir(z(cwd)) catch { e => fail sys_oops("chdir $cwd", e) }
     // Whatever descriptors this process inherited must not reach the program (CVE-2024-21626).
-    let _ = Kernel.close_range(436, 3, 0xffff_ffff, 4) catch { e => fail sys_oops("close_range", e) }
+    let _ = Kernel.close_range(CLOSE_RANGE, 3, 0xffff_ffff, 4) catch { e => fail sys_oops("close_range", e) }
     if s.no_new_privs { let _ = Kernel.prctl(38, 1, 0, 0, 0) catch { e => fail sys_oops("no_new_privs", e) } }
     bound_caps(s.caps)
     if !s.privileged { install_seccomp()? }
@@ -266,7 +266,7 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
     // Holds `ip` for as long as the container runs.
     let lease: i32 = -1
     state.started = std.time.wall_ns()
-    let pid: i32 = (Kernel.clone(56, flags, 0, 0, 0, 0) catch { e => fail sys_oops("make namespaces", e) }).to_i32()
+    let pid: i32 = (Kernel.clone(calls().clone.to_i64(), flags, 0, 0, 0, 0) catch { e => fail sys_oops("make namespaces", e) }).to_i32()
     if pid == 0 {
         let r: Result<(), Oops> = try {
             if console is .Some(t) { t.take_over()? }
@@ -408,8 +408,8 @@ pub fn start_detached(id: str) needs { Kernel, std.sys.Host, std.sys.ProcSys } f
         // Keep nothing of the caller's open, such as a client's socket.
         let keep: i32 = 9
         let _ = try Kernel.dup2(w, keep)
-        let _ = try Kernel.close_range(436, 3, 8, 0)
-        let _ = try Kernel.close_range(436, 10, 0xffff_ffff, 0)
+        let _ = try Kernel.close_range(CLOSE_RANGE, 3, 8, 0)
+        let _ = try Kernel.close_range(CLOSE_RANGE, 10, 0xffff_ffff, 0)
         if (try shim(id, false, keep)) is .Err(e) { let _ = try write_all(keep, std.bytes.of_str(e.msg)); Kernel.exit_now(0) }
         let _ = try keep_going(id)
         Kernel.exit_now(0)

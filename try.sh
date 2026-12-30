@@ -9,7 +9,7 @@ step() { echo; echo "== $*"; }
 result() { if [ "$1" = 0 ]; then echo "   OK"; else echo "   FAILED ($1)"; fi; }
 step "This machine"; uname -srm; grep PRETTY /etc/os-release; echo "cgroup: $(stat -fc %T /sys/fs/cgroup)"
 for c in iptables curl python3 busybox; do command -v $c >/dev/null || echo "missing: $c"; done
-grep -q avx2 /proc/cpuinfo || echo "this CPU has no AVX2, which the ready-made program needs"
+[ "$(uname -m)" != x86_64 ] || grep -q avx2 /proc/cpuinfo || echo "this CPU has no AVX2, which the ready-made program needs"
 step "Pull alpine from Docker Hub and run it"; "$B" run --rm alpine cat /etc/alpine-release; result $?
 step "Limit memory to 64 MB"; "$B" run --rm -m 64m alpine true; result $?
 step "Web server"; "$B" rm -f bloody-try >/dev/null 2>&1; "$B" run -d --name bloody-try -p 8088:80 nginx; sleep 2

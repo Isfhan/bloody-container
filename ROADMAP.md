@@ -4,9 +4,8 @@ Plans, not promises. The [README](README.md#what-works) says what works today.
 
 ## Now
 
-1. The engine on arm64, which Macs with Apple chips and many servers need
-2. The desktop app on Linux and macOS, and `bctl` in a normal Windows or macOS terminal
-3. Ready-made downloads, built by GitHub Actions
+1. The desktop app on Linux and macOS, and `bctl` in a normal Windows or macOS terminal
+2. Ready-made downloads, built by GitHub Actions
 
 ## Next
 

@@ -480,7 +480,7 @@ fn Reader.service(r: Reader, name: str, n: Node) -> Service needs { Kernel, std.
                 if s.pull == "if_not_present" { s.pull = "missing" }
                 if s.pull != "missing" && s.pull != "always" && s.pull != "never" && s.pull != "build" { fail not_yet("$w ${s.pull}") }
             }
-            "platform" => { let p = text_of(v, w)?; if p != "linux/amd64" && p != "linux" { fail not_yet("$w $p") } }
+            "platform" => { let p = text_of(v, w)?; if p != "linux" && p != "linux/${arch_name()}" && !(p == "linux/arm64/v8" && arch_name() == "arm64") { fail not_yet("$w $p") } }
             "deploy" => for g in fields_of(v, w)? {
                 match g.key {
                     "replicas" => if text_of(g.value, w)? != "1" { fail not_yet("$w: more than one replica") },
