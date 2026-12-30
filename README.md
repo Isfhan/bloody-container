@@ -74,6 +74,8 @@ sudo tests/e2e.sh ./bloody       # end-to-end tests
 | `net.blood` | bridge, veth and routes over netlink, NAT, ports | libnetwork |
 | `container.blood` | container records, logs, stop, remove | moby `daemon/` |
 | `build.blood` | Dockerfiles | BuildKit |
+| `events.blood` | what happened, as a journal clients can follow | moby `daemon/events` |
+| `stats.blood` | live CPU, memory and process counts; `dial-stdio` | moby `daemon/stats` |
 | `api.blood` | the Docker API on a Unix socket | moby `daemon/server` |
 | `main.blood` | the command line | docker/cli |
 

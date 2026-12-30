@@ -234,6 +234,7 @@ pub fn create_from(r: Request, img: Image) -> str needs { Kernel, std.sys.Host }
         write_file("$home/state.json", std.json.encode(State {}))?
         write_file("$home/spec.json", std.json.encode(spec))?
     }?
+    container_event("create", spec, .None)
     id
 }
 
@@ -263,6 +264,7 @@ pub fn remove_container(name: str, force: bool) -> str needs { Kernel, std.sys.H
     }
     drop_cgroup(c.spec.id)
     std.sys.Fs.remove_tree(home_of(c.spec.id)) catch { e => if exists(home_of(c.spec.id)) { fail io_oops(e) } }
+    container_event("destroy", c.spec, .None)
     c.spec.id.clone()
 }
 

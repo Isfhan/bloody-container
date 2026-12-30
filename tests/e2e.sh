@@ -114,17 +114,50 @@ rmdir /tmp/victim
 $V load "$W/h/big.tar" >/dev/null 2>&1; is "a zipped layer over 64 MiB" "$(run --net none big ls -l /big | awk '{print $5}')" 83886080
 $V load "$W/h/devices.tar" >/dev/null 2>&1; is "device nodes in an image are left out" "$(run --net none devices sh -c 'cat /after; ls / | busybox grep -cE "mem|pipe|nnn"' 2>&1 | tr '\n' ' ')" "after0 "
 
+# The API without any client but curl
+$V daemon -H "$W/s" 2>/dev/null & D=$!; until_ok curl -sf --unix-socket "$W/s" http://x/_ping
+is "socket is root's alone" "$(stat -c %a "$W/s")" 600
+has "one engine to a socket" "$($V daemon -H "$W/s" 2>&1)" "already serves"
+api() { curl -s --noproxy '*' --unix-socket "$W/s" "$@"; }
+two() { printf "GET /_ping HTTP/1.1\r\n$1\r\nGET /version HTTP/1.1\r\nConnection: close\r\n\r\n" | timeout 10 $V dial-stdio -H "$W/s" | grep -o 'HTTP/1.1 200' | wc -l; }
+is "two requests on one connection" "$(two)" 2
+is "a client can end the connection" "$(two 'Connection: close\r\n')" 1
+# The body must be taken in whole, or the next request would start in the middle of it.
+B='{"Image":"t","Cmd":["sleep","9"]}'
+is "a request after one with a body" "$(printf "POST /containers/create?name=kept HTTP/1.1\r\nContent-Length: ${#B}\r\n\r\n${B}GET /_ping HTTP/1.1\r\nConnection: close\r\n\r\n" | timeout 10 $V dial-stdio -H "$W/s" | grep -oE 'HTTP/1.1 20[01]' | wc -l)" 2
+is "a request after an error" "$(printf 'GET /containers/none/json HTTP/1.1\r\n\r\nGET /_ping HTTP/1.1\r\nConnection: close\r\n\r\n' | timeout 10 $V dial-stdio -H "$W/s" | grep -oE 'HTTP/1.1 [0-9]+' | tr '\n' ' ')" "HTTP/1.1 404 HTTP/1.1 200 "
+has "dial-stdio without an engine" "$($V dial-stdio -H "$W/none" 2>&1 </dev/null)" "no engine answers"
+$V rm kept >/dev/null
+curl -sN --noproxy '*' --unix-socket "$W/s" http://x/events > "$W/ev" & E=$!; curl -sN --noproxy '*' --unix-socket "$W/s" http://x/bloody/stats > "$W/st" & T=$!; until_ok test -s "$W/st"
+N=$(pgrep -fc "daemon -H $W/s")
+$V run -d --name seen -m 64m t sh -c 'while :; do :; done' >/dev/null; until_ok grep -q '"pids":1' "$W/st"; until_ok eval '[ "$(grep -c "\"cpu_ns\"" "$W/st")" -ge 3 ]'
+is "stats name the container's limit" "$(grep -o '"limit":[0-9]*' "$W/st" | tail -1)" '"limit":67108864'
+is "a busy container uses CPU" "$(python3 - "$W/st" <<'P'
+import json,sys
+r=[(j["time_ns"],j["containers"][0]["cpu_ns"]) for j in map(json.loads,open(sys.argv[1]).read().split("\n")[:-1]) if j["containers"]]
+p=100*(r[-1][1]-r[0][1])/(r[-1][0]-r[0][0]); print("busy" if 30<p<130 else p)
+P
+)" busy
+has "stats of one container, as Docker has them" "$(api 'http://x/containers/seen/stats?stream=0')" '"precpu_stats":{"cpu_usage":{"total_usage":'
+$V rm -f seen >/dev/null; until_ok grep -q destroy "$W/ev"
+is "events in order" "$(grep -o '"Action":"[a-z]*"' "$W/ev" | cut -d'"' -f4 | tr '\n' ' ')" "create start die destroy "
+has "events name the container" "$(tail -1 "$W/ev")" '"name":"seen"'
+is "past events" "$(api "http://x/events?since=1&until=$(($(date +%s)+1))" | grep -c '"name":"seen"')" 4
+kill $E $T; until_ok eval '[ "$(pgrep -fc "daemon -H $W/s")" -le $((N-2)) ]'
+is "streams end when their client goes" "$(pgrep -fc "daemon -H $W/s")" $((N-2))
+
 # The docker command, if there is one
 # In WSL, a `docker` under /mnt is Docker Desktop's Windows program, which cannot reach a socket in here.
 if [[ $(command -v docker) == /mnt/* ]]; then echo "SKIPPED the docker command: only the Windows one is here (install docker-ce-cli)"
 elif command -v docker >/dev/null; then
-  $V daemon -H "$W/s" 2>/dev/null & D=$!; sleep 0.5; K="docker -H unix://$W/s"
+  K="docker -H unix://$W/s"
   is "docker run" "$($K run --rm t sh -c 'echo a; exit 0')" a
   $K run --rm t sh -c 'exit 9'; is "docker run exit code" $? 9
   $K run --rm t nosuch >/dev/null 2>&1; is "docker run, missing command" $? 127
   $K run -d --name k t sleep 30 >/dev/null; is "docker exec" "$($K exec k echo in)" in
   has "docker ps" "$($K ps)" " k"; $K rm -f k >/dev/null
-  is "socket is root's alone" "$(stat -c %a "$W/s")" 600
+  has "docker stats" "$($K run -d --name k t sleep 30 >/dev/null; $K stats --no-stream k)" " k "; $K rm -f k >/dev/null
+  $K run --rm t true; has "docker events" "$($K events --since 1m --until 0s)" "container die"
 fi
 for c in $($V ps -a | tail -n +2 | awk '{print $1}'); do $V rm -f $c >/dev/null; done
 is "no container directories left" "$(ls "$BLOODY_ROOT/containers" | wc -l)" 0

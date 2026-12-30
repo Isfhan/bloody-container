@@ -16,6 +16,7 @@ Bloody Container, a container engine written in Blood
   bloody exec [-u USER] [-w DIR] [-e K=V] NAME CMD...
   bloody wait NAME...
   bloody daemon [-H SOCKET]                 serve the Docker API
+  bloody dial-stdio [-H SOCKET]             join stdin and stdout to that API
 
 Options for run and create:
   -d  --rm  -i  -t  --name N  -e K=V  -v /HOST:/IN[:ro]  -p HOST:IN[/udp]  -w DIR  -u USER
@@ -175,6 +176,11 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
             while a.option() is .Some(o) { match o { "-H" | "--host" => { at = a.value(o)? }, _ => fail unknown(o) } }
             serve(if at.starts_with("unix://") { at[7..at.len()].clone() } else { at })?
         }
+        "dial-stdio" => {
+            let at = "/run/bloody.sock"
+            while a.option() is .Some(o) { match o { "-H" | "--host" => { at = a.value(o)? }, _ => fail unknown(o) } }
+            dial_stdio(if at.starts_with("unix://") { at[7..at.len()].clone() } else { at })?
+        }
         _ => fail Oops { msg: "unknown command: ${argv[0]} (try bloody help)" },
     }
     0
@@ -275,8 +281,15 @@ fn pad(s: str, width: u64) -> str {
 
 pub fn ago(ns: i64) -> str needs { std.sys.Host } {
     let s = std.num.max((std.time.wall_ns() - ns) / 1_000_000_000, 0)
-    if s < 60 { "$s seconds" } else if s < 3600 { "${s / 60} minutes" } else if s < 86400 { "${s / 3600} hours" } else { "${s / 86400} days" }
+    span_text(s.to_u64())
 }
+
+fn span_text(s: u64) -> str {
+    let (n, unit) = if s < 60 { (s, "second") } else if s < 3600 { (s / 60, "minute") } else if s < 86400 { (s / 3600, "hour") } else { (s / 86400, "day") }
+    "$n $unit${if n == 1 { "" } else { "s" }}"
+}
+
+test "spans of time" { assert span_text(1) == "1 second" && span_text(0) == "0 seconds" && span_text(7300) == "2 hours" && span_text(86400) == "1 day" }
 
 pub fn status_text(c: Container) -> str needs { std.sys.Host } {
     match c.state.status {

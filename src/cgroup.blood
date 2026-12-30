@@ -2,7 +2,7 @@
 namespace bloody
 
 const CG: str = "/sys/fs/cgroup"
-const V1: [str; 4] = ["memory", "cpu", "pids", "freezer"]
+const V1: [str; 5] = ["memory", "cpu", "cpuacct", "pids", "freezer"]
 
 @derive(std.Json, Eq, Show)
 pub struct Limits {
@@ -71,11 +71,40 @@ pub fn was_oom_killed(id: str) -> bool needs { Kernel, std.sys.Host } {
     false
 }
 
-pub fn memory_used(id: str) -> u64 needs { Kernel, std.sys.Host } {
-    let path: str = if is_v2() { "$CG/bloody/$id/memory.current" } else { "$CG/memory/bloody/$id/memory.usage_in_bytes" }
-    let text = read_file(path) ?? "0"
-    std.num.parse_u64(text.trim()) ?? 0
+fn number_in(path: str) -> u64 needs { std.sys.Host } { std.num.parse_u64((read_file(path) ?? "0").trim()) ?? 0 }
+
+/// The number after `key` in a file of "key number" lines.
+fn field_in(path: str, key: str) -> u64 needs { std.sys.Host } { field_of(read_file(path) ?? "", key) }
+fn field_of(text: str, key: str) -> u64 {
+    for l in text.lines() { if l.starts_with("$key ") { return std.num.parse_u64(l[key.len() + 1..l.len()].trim()) ?? 0 } }
+    0
 }
+
+/// What a container uses right now.
+@derive(Copy)
+pub struct Usage {
+    /// All CPU time so far, in nanoseconds.
+    pub cpu_ns: u64
+    /// Bytes, with the file cache.
+    pub memory: u64
+    /// The part of `memory` that is file cache the kernel can drop at once.
+    pub cache: u64
+    pub pids: u64
+}
+
+pub fn usage_of(id: str) -> Usage needs { Kernel, std.sys.Host } {
+    if is_v2() {
+        let d = "$CG/bloody/$id"
+        return Usage { cpu_ns: field_in("$d/cpu.stat", "usage_usec") * 1000, memory: number_in("$d/memory.current"), cache: field_in("$d/memory.stat", "inactive_file"), pids: number_in("$d/pids.current") }
+    }
+    Usage {
+        cpu_ns: number_in("$CG/cpuacct/bloody/$id/cpuacct.usage"), memory: number_in("$CG/memory/bloody/$id/memory.usage_in_bytes"),
+        cache: field_in("$CG/memory/bloody/$id/memory.stat", "total_inactive_file"), pids: number_in("$CG/pids/bloody/$id/pids.current"),
+    }
+}
+
+/// Memory in use without the droppable cache, as `docker stats` counts it.
+pub fn memory_used(id: str) -> u64 needs { Kernel, std.sys.Host } { let u = usage_of(id); if u.cache < u.memory { u.memory - u.cache } else { u.memory } }
 
 pub fn drop_cgroup(id: str) needs { Kernel } { for d in cg_dirs(id) { let _ = try Kernel.rmdir(z(d)) } }
 
@@ -96,6 +125,10 @@ pub fn parse_cpus(s: str) -> u64 fails { Oops } {
     let f = std.num.parse_f64(s) ?? 0.0
     if !(f >= 0.01 && f <= 4096.0) { fail Oops { msg: "bad CPU count: $s" } }
     (f * 1000.0 + 0.5).to_u64()
+}
+
+test "one field of a stat file" {
+    assert field_of("usage_usec 12\nuser_usec 7\n", "user_usec") == 7 && field_of("usage 1\n", "usage_usec") == 0
 }
 
 test "sizes and CPUs" {

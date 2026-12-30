@@ -10,11 +10,15 @@ const TIOCGPTN: u64 = 0x8004_5430
 const TIOCSPTLCK: u64 = 0x4004_5431
 
 /// Which of `fds` have something to read (or have closed). Waits until one does; -1 is skipped.
-pub fn poll_in(fds: Vec<i32>) -> Vec<bool> needs { Kernel } {
+pub fn poll_in(fds: Vec<i32>) -> Vec<bool> needs { Kernel } { poll_for(fds, 1, -1) }
+
+/// Waits up to `ms` milliseconds (-1: for ever) for one of `fds` to have one of `events`, an
+/// error or a hang-up.
+pub fn poll_for(fds: Vec<i32>, events: u64, ms: i32) -> Vec<bool> needs { Kernel } {
     let set: Vec<u64> = []
-    for fd in fds { set.push((fd.to_i64() & 0xffff_ffff).to_u64() | (1u64 << 32)) }
+    for fd in fds { set.push((fd.to_i64() & 0xffff_ffff).to_u64() | (events << 32)) }
     let n = set.len()
-    let r = try Kernel.poll(mut set.items.slice_mut(0, n), n, -1)
+    let r = try Kernel.poll(mut set.items.slice_mut(0, n), n, ms)
     let out: Vec<bool> = []
     for i in 0..n { out.push(r.is_ok() && fds[i] >= 0 && (set[i] >> 48) != 0) }
     out

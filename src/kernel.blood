@@ -71,6 +71,8 @@ pub extern service Kernel {
     fn ioctl(fd: i32, request: u64, @ptr mut arg: [u8]) -> i32 fails { std.os.Errno } = "ioctl"
     fn sigprocmask(how: i32, @ptr set: [u64], old: u64) -> i32 fails { std.os.Errno } = "sigprocmask"
     fn signalfd(fd: i32, @ptr set: [u64], flags: i32) -> i32 fails { std.os.Errno } = "signalfd"
+    fn inotify_init1(flags: i32) -> i32 fails { std.os.Errno } = "inotify_init1"
+    fn inotify_add_watch(fd: i32, @ptr path: [u8], mask: u32) -> i32 fails { std.os.Errno } = "inotify_add_watch"
     fn malloc(n: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "malloc"
     fn memcpy(to: std.ffi.MutPtr<u8>, @ptr from: [u8], n: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "memcpy"
     fn isatty(fd: i32) -> i32 = "isatty"

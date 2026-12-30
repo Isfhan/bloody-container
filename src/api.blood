@@ -5,13 +5,23 @@ namespace bloody
 
 const API_VERSION: str = "1.44"
 
-struct Call { method: str, path: str, query: Map<str, str>, headers: Map<str, str>, rest: Vec<u8>, fd: i32 }
+struct Call {
+    method: str, path: str, query: Map<str, str>, headers: Map<str, str>, rest: Vec<u8>, fd: i32
+    /// Whether the connection can carry another request after this one.
+    keep: bool
+    /// Whether an answer of unknown length has begun, so that no other can follow.
+    begun: bool = false
+}
+
+/// A larger request body is read as a stream, and the connection ends with it.
+const BODY_KEPT: u64 = 1 << 22
 
 /// Failure with an HTTP status.
 struct Http { status: u32, msg: str }
 fn no(status: u32, msg: str) -> Http { Http { status, msg: msg.clone() } }
 
 pub fn serve(path: str) needs { Kernel, std.sys.Host, std.os.Libc, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Oops } {
+    if (try std.os.unix_connect(path)) is .Ok(other) { std.os.close(move other) catch { _ => () }; fail Oops { msg: "an engine already serves $path" } }
     // 0600: only root may connect.
     let _ = try Kernel.unlink(z(path))
     let sock = std.os.unix_listen_with_mode(path, 128, 384) catch { e => fail sys_oops("listen on $path", e) }
@@ -33,26 +43,43 @@ pub fn serve(path: str) needs { Kernel, std.sys.Host, std.os.Libc, std.sys.ProcS
 }
 
 fn answer(fd: i32) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } {
-    let r: Result<(), Http> = try {
-        let c = read_call(fd)?
-        route(c)?
+    // What came after the last request on this connection.
+    let held: Vec<u8> = []
+    while true {
+        let c = Call { method: "", path: "", query: Map.new(), headers: Map.new(), rest: [], fd, keep: false }
+        let r: Result<(), Http> = try {
+            let .Some(next) = read_call(fd, mut held)? else { return }
+            c = next
+            route(mut c)?
+        }
+        if r is .Err(e) {
+            if c.begun { let _ = try write_all(fd, std.bytes.of_str("${std.json.encode(Broken { error: e.msg.clone(), errorDetail: Trouble { message: e.msg.clone() } })}\r\n")) }
+            else { reply(c, e.status, std.json.encode(Trouble { message: e.msg.clone() })) }
+        }
+        if !c.keep { return }
     }
-    if r is .Err(e) { reply(fd, e.status, std.json.encode(Trouble { message: e.msg.clone() })) }
 }
 
 @derive(std.Json)
 struct Trouble { message: str }
+/// How Docker reports a failure in the middle of an answer.
+@derive(std.Json)
+struct Broken { error: str, errorDetail: Trouble }
 
-fn reply(fd: i32, status: u32, body: str) needs { Kernel } {
-    let _ = try write_all(fd, std.bytes.of_str("HTTP/1.1 $status ${reason(status)}\r\nApi-Version: $API_VERSION\r\nOstype: linux\r\nServer: Bloody-Container/0.1.0 (linux)\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"))
+fn reply(c: Call, status: u32, body: str) needs { Kernel } {
+    let _ = try write_all(c.fd, std.bytes.of_str("HTTP/1.1 $status ${reason(status)}\r\nApi-Version: $API_VERSION\r\nOstype: linux\r\nServer: Bloody-Container/0.1.0 (linux)\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: ${if c.keep { "keep-alive" } else { "close" }}\r\n\r\n$body"))
 }
 
 /// Starts an answer whose length is not known; closing the connection ends it.
-fn open_reply(fd: i32, kind: str) needs { Kernel } {
-    let _ = try write_all(fd, std.bytes.of_str("HTTP/1.1 200 OK\r\nApi-Version: $API_VERSION\r\nContent-Type: $kind\r\nConnection: close\r\n\r\n"))
+fn open_reply(mut c: Call, kind: str) needs { Kernel } {
+    c.keep = false
+    c.begun = true
+    let _ = try write_all(c.fd, std.bytes.of_str("HTTP/1.1 200 OK\r\nApi-Version: $API_VERSION\r\nContent-Type: $kind\r\nConnection: close\r\n\r\n"))
 }
 
-fn hijack(c: Call) needs { Kernel } {
+fn hijack(mut c: Call) needs { Kernel } {
+    c.keep = false
+    c.begun = true
     let head: str = if c.headers.contains("upgrade") { "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n" } else { "HTTP/1.1 200 OK\r\n" }
     let _ = try write_all(c.fd, std.bytes.of_str("${head}Content-Type: application/vnd.docker.raw-stream\r\n\r\n"))
 }
@@ -76,16 +103,26 @@ fn unescape(s: str) -> str {
     out.to_str() ?? ""
 }
 
-fn read_call(fd: i32) -> Call needs { Kernel } fails { Http } {
-    let got: Vec<u8> = []
+/// The end of the header that starts `v`, just past its blank line; looks from `from` on.
+fn header_end(v: Vec<u8>, from: u64) -> Option<u64> {
+    for i in from..v.len() { if i + 3 < v.len() && v[i] == '\r' && v[i + 1] == '\n' && v[i + 2] == '\r' && v[i + 3] == '\n' { return .Some(i + 4) } }
+    .None
+}
+
+/// The next request, or `None` once the client has finished. `held` is what has been read of it
+/// already, and gets back what belongs to the one after.
+fn read_call(fd: i32, mut held: Vec<u8>) -> Option<Call> needs { Kernel } fails { Http } {
+    let got = held.clone()
+    held.clear()
     let buf: Vec<u8> = Vec.filled(8192, 0)
-    let end: u64 = 0
+    let end: u64 = header_end(got, 0) ?? 0
     while end == 0 {
         let n = read_some(fd, mut buf.items.slice_mut(0, 8192)) ?? 0
+        if n == 0 && got.len() == 0 { return .None }
         if n == 0 || got.len() > 65536 { fail no(400, "incomplete request") }
         let from = if got.len() > 3 { got.len() - 3 } else { 0 }
         for i in 0..n { got.push(buf[i]) }
-        for i in from..got.len() { if i + 3 < got.len() && end == 0 && got[i] == '\r' && got[i + 1] == '\n' && got[i + 2] == '\r' && got[i + 3] == '\n' { end = i + 4 } }
+        end = header_end(got, from) ?? 0
     }
     let head = std.text.from_utf8_slice(got.view_of()[0..end]) catch { _ => fail no(400, "bad request") }
     let lines = head.split("\r\n")
@@ -105,7 +142,21 @@ fn read_call(fd: i32) -> Call needs { Kernel } fails { Http } {
     let path = target[0..q].clone()
     // /v1.44/containers/json and /containers/json are the same.
     if path.starts_with("/v1.") { let s = path.find_from("/", 1) ?? path.len(); path = path[s..path.len()].clone() }
-    Call { method: first[0].clone(), path, query, headers, rest: got.slice(end, got.len()), fd }
+    let size = std.num.parse_u64(headers.lookup("content-length") ?? "0") ?? fail no(400, "bad Content-Length")
+    let wants = std.text.ascii_lower_str(headers.lookup("connection") ?? "")
+    let keep = first[2] == "HTTP/1.1" && wants != "close" && !headers.contains("upgrade") && !headers.contains("transfer-encoding") && size <= BODY_KEPT
+    let rest = got.slice(end, got.len())
+    if keep {
+        // Take in the whole body, so that the next request starts where this one ends.
+        while rest.len() < size {
+            let n = read_some(fd, mut buf.items.slice_mut(0, 8192)) ?? 0
+            if n == 0 { fail no(400, "the request was cut short") }
+            for i in 0..n { rest.push(buf[i]) }
+        }
+        for i in size..rest.len() { held.push(rest[i]) }
+        rest.truncate(size)
+    }
+    .Some(Call { method: first[0].clone(), path, query, headers, rest, fd, keep })
 }
 
 /// Writes the request body, plain or chunked, to a file; at most `max` bytes.
@@ -176,49 +227,58 @@ fn json_body<T: std.Json>(c: Call) -> T needs { Kernel, std.sys.Host } fails { H
 
 fn flag(c: Call, name: str) -> bool { let v = c.query.lookup(name) ?? ""; v == "1" || v == "true" || v == "True" }
 
-fn route(c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Http } {
-    try { route_inner(c)? } catch {
+fn route(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Http } {
+    try { route_inner(mut c)? } catch {
         Http { status, msg } => fail Http { status, msg },
         Oops { msg, .. } => fail no(if msg.starts_with("no such") { 404 } else if msg.contains("taken by") || msg.contains("is running;") { 409 } else { 500 }, if msg.starts_with("no such") { "No such ${msg[8..msg.len()].clone()}" } else { msg }),
     }
 }
 
-fn route_inner(c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Http, Oops } {
+fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Http, Oops } {
     let p = c.path.split("/")
     let n = p.len()
     let last = p[n - 1].clone()
     let top: str = if n > 1 { p[1].clone() } else { "" }
-    if top == "_ping" { reply(c.fd, 200, if c.method == "HEAD" { "" } else { "OK" }); return }
-    if top == "version" { reply(c.fd, 200, r#"{"Platform":{"Name":"Bloody Container (written in Blood)"},"Version":"0.1.0","ApiVersion":"1.44","MinAPIVersion":"1.24","Os":"linux","Arch":"amd64","GitCommit":"","GoVersion":"none","KernelVersion":"","BuildTime":""}"#); return }
-    if top == "info" { reply(c.fd, 200, std.json.encode(engine_info()?)); return }
+    if top == "_ping" { reply(c, 200, if c.method == "HEAD" { "" } else { "OK" }); return }
+    if top == "version" { reply(c, 200, r#"{"Platform":{"Name":"Bloody Container (written in Blood)"},"Version":"0.1.0","ApiVersion":"1.44","MinAPIVersion":"1.24","Os":"linux","Arch":"amd64","GitCommit":"","GoVersion":"none","KernelVersion":"","BuildTime":""}"#); return }
+    if top == "info" { reply(c, 200, std.json.encode(engine_info()?)); return }
+    if c.path == "/events" {
+        if (c.query.lookup("filters") ?? "{}") != "{}" { fail no(501, "Bloody Container cannot filter events yet") }
+        let (since, until) = (event_time(c, "since")?, event_time(c, "until")?)
+        open_reply(mut c, "application/json")
+        follow_events(c.fd, since, until)?
+        return
+    }
+    // Not in Docker: every running container in one stream, so that watching all of them takes one connection.
+    if c.path == "/bloody/stats" { open_reply(mut c, "application/json"); send_all_stats(c.fd)?; return }
     if top == "containers" {
-        if c.path == "/containers/json" { reply(c.fd, 200, std.json.encode(container_list(flag(c, "all"))?)); return }
+        if c.path == "/containers/json" { reply(c, 200, std.json.encode(container_list(flag(c, "all"))?)); return }
         if c.path == "/containers/create" { api_create(c)?; return }
         if n < 3 { fail no(404, "no such page") }
-        if c.method == "DELETE" { let _ = remove_container(p[2], flag(c, "force"))?; reply(c.fd, 204, ""); return }
+        if c.method == "DELETE" { let _ = remove_container(p[2], flag(c, "force"))?; reply(c, 204, ""); return }
         let k = find_container(p[2])?
         let id = k.spec.id.clone()
         match last {
-            "json" => reply(c.fd, 200, container_json(k)),
-            "start" => { if k.state.status == "running" { reply(c.fd, 304, "") } else { start_detached(id)?; reply(c.fd, 204, "") } }
+            "json" => reply(c, 200, container_json(k)),
+            "start" => { if k.state.status == "running" { reply(c, 304, "") } else { start_detached(id)?; reply(c, 204, "") } }
             "stop" | "restart" => {
                 let _ = stop_container(id, std.num.parse_u64(c.query.lookup("t") ?? "10") ?? 10)?
                 if last == "restart" { start_detached(id)? }
-                reply(c.fd, 204, "")
+                reply(c, 204, "")
             }
-            "kill" => { signal_container(k, parse_signal(c.query.lookup("signal") ?? "KILL")?)?; reply(c.fd, 204, "") }
+            "kill" => { signal_container(k, parse_signal(c.query.lookup("signal") ?? "KILL")?)?; reply(c, 204, "") }
             "wait" => {
                 // The client starts the container only once it sees these headers.
-                open_reply(c.fd, "application/json")
+                open_reply(mut c, "application/json")
                 let code = wait_exit(id, 0)? ?? 0
                 let _ = try write_all(c.fd, std.bytes.of_str("{\"StatusCode\":$code}"))
             }
             "logs" => {
-                open_reply(c.fd, "application/vnd.docker.multiplexed-stream")
+                open_reply(mut c, "application/vnd.docker.multiplexed-stream")
                 read_logs(id, flag(c, "follow"), false, { l => if flag(c, l.stream) { let _ = try write_all(c.fd, frame(l.stream, std.bytes.of_str(l.log))) } })?
             }
             "attach" => {
-                hijack(c)
+                hijack(mut c)
                 read_logs(id, true, true, { l => if flag(c, l.stream) { let _ = try write_all(c.fd, frame(l.stream, std.bytes.of_str(l.log))) } })?
             }
             "exec" => {
@@ -229,26 +289,27 @@ fn route_inner(c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.Host
                 let eid = random_hex(32)?
                 mkdirs("${root()}/exec", 448)?
                 write_file("${root()}/exec/$eid", std.json.encode(x))?
-                reply(c.fd, 201, "{\"Id\":\"$eid\"}")
+                reply(c, 201, "{\"Id\":\"$eid\"}")
             }
-            "resize" => reply(c.fd, 200, ""),
+            "stats" => api_stats(mut c, k)?,
+            "resize" => reply(c, 200, ""),
             _ => fail no(501, "Bloody Container does not have $last yet"),
         }
         return
     }
     if top == "exec" && n == 4 && is_digest(p[2]) {
         let x = from_json<Exec>(read_file("${root()}/exec/${p[2]}")?, "exec")?
-        if last == "json" { reply(c.fd, 200, "{\"ID\":\"${p[2]}\",\"Running\":${!x.done},\"ExitCode\":${x.code},\"ContainerID\":\"${x.container}\"}"); return }
-        if last == "start" { api_exec(c, p[2], move x)?; return }
+        if last == "json" { reply(c, 200, "{\"ID\":\"${p[2]}\",\"Running\":${!x.done},\"ExitCode\":${x.code},\"ContainerID\":\"${x.container}\"}"); return }
+        if last == "start" { api_exec(mut c, p[2], move x)?; return }
     }
     if top == "images" {
-        if c.path == "/images/json" { reply(c.fd, 200, std.json.encode(image_list()?)); return }
+        if c.path == "/images/json" { reply(c, 200, std.json.encode(image_list()?)); return }
         if c.path == "/images/load" {
             let tmp = temp_dir()?
             defer remove_tree(tmp)
             body_to(c, "$tmp/in.tar", 1 << 36)?
             let names = load_archive("$tmp/in.tar")?
-            open_reply(c.fd, "application/json")
+            open_reply(mut c, "application/json")
             for name in names { let _ = try write_all(c.fd, std.bytes.of_str("${std.json.encode(Progress { stream: "Loaded image: $name\n" })}\r\n")) }
             return
         }
@@ -257,7 +318,7 @@ fn route_inner(c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.Host
             let tag = c.query.lookup("tag") ?? ""
             let name: str = if tag.is_empty() { from } else if tag.starts_with("sha256:") { "$from@$tag" } else { "$from:$tag" }
             let id = pull(if name.starts_with("docker.io/library/") { name[18..name.len()].clone() } else { name })?
-            open_reply(c.fd, "application/json")
+            open_reply(mut c, "application/json")
             let _ = try write_all(c.fd, std.bytes.of_str("{\"status\":\"Image ID: sha256:$id\"}\r\n"))
             return
         }
@@ -266,7 +327,7 @@ fn route_inner(c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.Host
             defer remove_tree(tmp)
             let names: Vec<str> = if n > 3 { [std.text.join(p.slice(2, n - 1), "/")] } else { [c.query.lookup("names") ?? ""] }
             save_archive(names, "$tmp/out.tar")?
-            open_reply(c.fd, "application/x-tar")
+            open_reply(mut c, "application/x-tar")
             send_file("$tmp/out.tar", c.fd)?
             return
         }
@@ -275,10 +336,10 @@ fn route_inner(c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.Host
             for l in remove_image(unescape(std.text.join(p.slice(2, n), "/")))? {
                 if l.starts_with("Untagged: ") { out.push(Removed { untagged: .Some(l[10..l.len()].clone()) }) } else { out.push(Removed { deleted: .Some(l[9..l.len()].clone()) }) }
             }
-            reply(c.fd, 200, std.json.encode(out))
+            reply(c, 200, std.json.encode(out))
             return
         }
-        if n > 3 && last == "json" { reply(c.fd, 200, image_json(need_image(unescape(std.text.join(p.slice(2, n - 1), "/")))?)?); return }
+        if n > 3 && last == "json" { reply(c, 200, image_json(need_image(unescape(std.text.join(p.slice(2, n - 1), "/")))?)?); return }
     }
     fail no(501, "Bloody Container does not have ${c.method} ${c.path} yet")
 }
@@ -305,7 +366,7 @@ fn frame(stream: str, bytes: [u8]) -> Vec<u8> {
 @derive(std.Json)
 struct Exec { container: str, argv: Vec<str>, user: str, cwd: str, env: Vec<str>, done: bool = false, code: i32 = 0 }
 
-fn api_exec(c: Call, eid: str, move x: Exec) needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
+fn api_exec(mut c: Call, eid: str, move x: Exec) needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
     let (out_r, out_w) = make_pipe()?
     let (err_r, err_w) = make_pipe()?
     let pid = do_fork()?
@@ -318,7 +379,7 @@ fn api_exec(c: Call, eid: str, move x: Exec) needs { Kernel, std.sys.Host, std.s
     }
     shut(out_w)
     shut(err_w)
-    hijack(c)
+    hijack(mut c)
     let fds: Vec<i32> = [out_r, err_r]
     let buf: Vec<u8> = Vec.filled(32768, 0)
     while fds[0] >= 0 || fds[1] >= 0 {
@@ -411,7 +472,7 @@ fn api_create(c: Call) needs { Kernel, std.sys.Host } fails { Http, Oops } {
         }
     }
     let id = create(r)?
-    reply(c.fd, 201, "{\"Id\":\"$id\",\"Warnings\":[]}")
+    reply(c, 201, "{\"Id\":\"$id\",\"Warnings\":[]}")
 }
 
 // Answers. Field names are Docker's.
@@ -515,10 +576,8 @@ fn engine_info() -> EngineInfo needs { Kernel, std.sys.Host } fails { Oops } {
     let up: u64 = 0
     let all = all_containers()?
     for c in all { if c.state.status == "running" { up += 1 } }
-    let cpus: u64 = 0
-    for l in (read_file("/proc/cpuinfo") ?? "").lines() { if l.starts_with("processor") { cpus += 1 } }
-    let mem: u64 = 0
-    for l in (read_file("/proc/meminfo") ?? "").lines() { if l.starts_with("MemTotal:") { mem = (std.num.parse_u64(l[9..l.len() - 2].trim()) ?? 0) * 1024 } }
+    let cpus = cpu_count()
+    let mem = machine_memory()
     EngineInfo {
         ID: "bloody", Name: read_file("/proc/sys/kernel/hostname")?.trim().clone(), ServerVersion: "0.1.0", Containers: all.len(), ContainersRunning: up, ContainersPaused: 0,
         ContainersStopped: all.len() - up, Images: image_ids()?.len(), Driver: "overlayfs", LoggingDriver: "json-file", CgroupDriver: "cgroupfs",

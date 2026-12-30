@@ -289,6 +289,7 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
     let why: str = if set_up is .Err(e) { e.msg.clone() } else { std.text.from_utf8_lossy(read_rest(bad_r, 4096)?) }
     shut(bad_r)
     if why.is_empty() {
+        container_event("start", s, .None)
         if ready >= 0 { let _ = try write_all(ready, b"+"); shut(ready) }
         if echo {
             if console is .Some(t) { t.relay(signals, pid) }
@@ -307,11 +308,13 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
     shut(log)
     let end: i32 = if why.is_empty() { code } else { 127 }
     save_state(id, State { status: "exited", exit_code: end, oom_killed: oom, started, finished: std.time.wall_ns() })?
+    if why.is_empty() { container_event("die", s, .Some(end)) }
     if s.auto_remove {
         // Whoever waits for this container from another process reads its exit code from the
         // state just saved, so leave them time to.
         if !echo { std.time.sleep(std.time.millis(500)) }
         remove_tree(home_of(id))
+        container_event("destroy", s, .None)
     }
     if !why.is_empty() { fail Oops { msg: why, code: 127 } }
     code

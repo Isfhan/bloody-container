@@ -1,0 +1,84 @@
+/// What happened, as a journal on disk: every process that changes something adds a line, and
+/// whoever follows the journal is woken by the kernel, so nobody has to ask again and again.
+namespace bloody
+
+const JOURNAL_MAX: u64 = 1 << 20
+
+@derive(std.Json) struct Actor { ID: str, Attributes: Map<str, str> }
+/// Field names are Docker's.
+@derive(std.Json) struct Event { status: str, id: str, from: str, Type: str, Action: str, Actor: Actor, scope: str, time: i64, timeNano: i64 }
+
+fn journal() -> str needs { std.sys.Host } { "${root()}/events.json" }
+
+/// Adds one line. A failure here must not undo what has already happened, so it is not reported.
+fn emit(kind: str, action: str, id: str, attributes: Map<str, str>) needs { Kernel, std.sys.Host } {
+    let ns = std.time.wall_ns()
+    let e = Event {
+        status: action.clone(), id: id.clone(), from: attributes.lookup("image") ?? "", Type: kind.clone(), Action: action.clone(),
+        Actor: Actor { ID: id.clone(), Attributes: attributes.clone() }, scope: "local", time: ns / 1_000_000_000, timeNano: ns,
+    }
+    // Followers notice when the journal starts afresh.
+    let fresh: i32 = if lstat(journal()) is .Some(m) { if m.size > JOURNAL_MAX { O_TRUNC } else { 0 } } else { 0 }
+    let fd = Kernel.open(z(journal()), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | fresh, 384u32) catch { _ => return }
+    // One write, so lines from two processes cannot mix.
+    let _ = try write_all(fd, std.bytes.of_str("${std.json.encode(e)}\n"))
+    shut(fd)
+}
+
+pub fn container_event(action: str, s: Spec, code: Option<i32>) needs { Kernel, std.sys.Host } {
+    let a = s.labels.clone()
+    a.insert("image", s.image.clone())
+    a.insert("name", s.name.clone())
+    if code is .Some(n) { a.insert("exitCode", "$n") }
+    emit("container", action, s.id, a)
+}
+
+pub fn image_event(action: str, id: str, name: str) needs { Kernel, std.sys.Host } {
+    let a: Map<str, str> = Map.new()
+    a.insert("name", name.clone())
+    emit("image", action, id, a)
+}
+
+/// Sends events to `to`, one JSON object a line, until the client goes away. `since` and `until`
+/// are in nanoseconds; without `since` it starts with what happens next, and with `until` it
+/// ends there.
+pub fn follow_events(to: i32, since: Option<i64>, until: Option<i64>) needs { Kernel, std.sys.Host } fails { Oops } {
+    mkdirs(root(), 448)?
+    let fd = Kernel.open(z(journal()), O_CREAT | O_CLOEXEC, 384u32) catch { e => fail sys_oops("open the journal", e) }
+    defer shut(fd)
+    let wake = Kernel.inotify_init1(O_CLOEXEC) catch { e => fail sys_oops("watch the journal", e) }
+    defer shut(wake)
+    // 2 is IN_MODIFY.
+    let _ = Kernel.inotify_add_watch(wake, z(journal()), 2u32) catch { e => fail sys_oops("watch the journal", e) }
+    let at: i64 = Kernel.lseek(fd, 0, if since.is_some() { 0 } else { 2 }) ?? 0
+    let held = std.bytes.Bytes.new()
+    let buf: Vec<u8> = Vec.filled(65536, 0)
+    while true {
+        let size = Kernel.lseek(fd, 0, 2) ?? 0
+        if size < at { at = 0; held.clear() }
+        let _ = try Kernel.lseek(fd, at, 0)
+        while true {
+            let n = read_some(fd, mut buf.items.slice_mut(0, buf.len()))?
+            if n == 0 { break }
+            at += n.to_i64()
+            for i in 0..n {
+                if buf[i] != '\n' { held.push_byte(buf[i]); continue }
+                let e = try std.json.decode_bytes<Event>(held.view_of())
+                held.clear()
+                let .Ok(e) = e else { continue }
+                if since is .Some(from) { if e.timeNano < from { continue } }
+                if until is .Some(end) { if e.timeNano > end { return } }
+                if (try write_all(to, std.bytes.of_str("${std.json.encode(e)}\n"))).is_err() { return }
+            }
+        }
+        let wait: i32 = -1
+        if until is .Some(end) {
+            let left = (end - std.time.wall_ns()) / 1_000_000
+            if left <= 0 { return }
+            wait = std.num.min(left, 60_000).to_i32() + 1
+        }
+        let ready = poll_for([wake, to], 1, wait)
+        if ready[1] { return }
+        if ready[0] { let _ = try read_some(wake, mut buf.items.slice_mut(0, buf.len())) }
+    }
+}

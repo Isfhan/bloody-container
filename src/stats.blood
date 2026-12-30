@@ -1,0 +1,131 @@
+/// Live numbers for the API: CPU, memory and process counts, once a second.
+namespace bloody
+
+@derive(std.Json) struct CpuUse { total_usage: u64 }
+@derive(std.Json) struct CpuStats { cpu_usage: CpuUse, system_cpu_usage: u64, online_cpus: u64 }
+@derive(std.Json) struct MemoryStats { usage: u64, limit: u64, stats: Map<str, u64> }
+@derive(std.Json) struct PidsStats { current: u64 }
+/// Field names are Docker's.
+@derive(std.Json) struct Stats { read: str, preread: str, id: str, name: str, cpu_stats: CpuStats, precpu_stats: CpuStats, memory_stats: MemoryStats, pids_stats: PidsStats }
+
+@derive(std.Json) struct Load { id: str, started_ns: i64, cpu_ns: u64, memory: u64, limit: u64, pids: u64 }
+@derive(std.Json) struct AllStats { time_ns: i64, cpus: u64, containers: Vec<Load> }
+
+/// CPU time of the whole machine in nanoseconds, from the first line of /proc/stat, which counts
+/// hundredths of a second: user, nice, system, idle, iowait, irq, softirq, steal.
+fn machine_cpu(stat: str) -> u64 {
+    let sum: u64 = 0
+    for l in stat.lines() {
+        if !l.starts_with("cpu ") { continue }
+        let i: u64 = 0
+        for w in l[4..l.len()].clone().split(" ") { if w.is_empty() { continue }; if i < 8 { sum += std.num.parse_u64(w) ?? 0 }; i += 1 }
+    }
+    sum * 10_000_000
+}
+
+pub fn cpu_count() -> u64 needs { std.sys.Host } {
+    let n: u64 = 0
+    for l in (read_file("/proc/cpuinfo") ?? "").lines() { if l.starts_with("processor") { n += 1 } }
+    n
+}
+
+pub fn machine_memory() -> u64 needs { std.sys.Host } {
+    for l in (read_file("/proc/meminfo") ?? "").lines() { if l.starts_with("MemTotal:") { return (std.num.parse_u64(l[9..l.len() - 2].trim()) ?? 0) * 1024 } }
+    0
+}
+
+fn cpu_stats(id: str, cpus: u64) -> CpuStats needs { Kernel, std.sys.Host } {
+    CpuStats { cpu_usage: CpuUse { total_usage: usage_of(id).cpu_ns }, system_cpu_usage: machine_cpu(read_file("/proc/stat") ?? ""), online_cpus: cpus }
+}
+
+/// Sleeps a second; false if the client went away meanwhile.
+fn still_there(fd: i32) -> bool needs { Kernel } { !poll_for([fd], 1, 1000)[0] }
+
+fn api_stats(mut c: Call, k: Container) needs { Kernel, std.sys.Host } fails { Http, Oops } {
+    let id = k.spec.id.clone()
+    let stream = (c.query.lookup("stream") ?? "1") != "0" && (c.query.lookup("stream") ?? "") != "false"
+    let cpus = cpu_count()
+    let limit = if k.spec.limits.memory > 0 { k.spec.limits.memory } else { machine_memory() }
+    let last = CpuStats { cpu_usage: CpuUse { total_usage: 0 }, system_cpu_usage: 0, online_cpus: 0 }
+    let last_read = stamp(0)
+    if !stream && !flag(c, "one-shot") {
+        // A single answer still needs two readings to tell how busy the CPU is.
+        last = cpu_stats(id, cpus)
+        last_read = stamp(std.time.wall_ns())
+        std.time.sleep(std.time.millis(1000))
+    }
+    open_reply(mut c, "application/json")
+    while true {
+        let now = cpu_stats(id, cpus)
+        let u = usage_of(id)
+        let read = stamp(std.time.wall_ns())
+        let parts: Map<str, u64> = Map.new()
+        parts.insert(if is_v2() { "inactive_file" } else { "total_inactive_file" }, u.cache)
+        let s = Stats {
+            read: read.clone(), preread: last_read.clone(), id: id.clone(), name: "/${k.spec.name}", cpu_stats: now.clone(), precpu_stats: last.clone(),
+            memory_stats: MemoryStats { usage: u.memory, limit, stats: parts }, pids_stats: PidsStats { current: u.pids },
+        }
+        write_all(c.fd, std.bytes.of_str("${std.json.encode(s)}\n"))?
+        if !stream || !still_there(c.fd) { return }
+        // Docker's stream ends with the container.
+        if (try read_container(id)) is .Ok(v) { if v.state.status != "running" { return } } else { return }
+        last = now
+        last_read = read
+    }
+}
+
+/// One line a second with the numbers of every running container, until the client goes away.
+fn send_all_stats(to: i32) needs { Kernel, std.sys.Host } fails { Oops } {
+    let cpus = cpu_count()
+    let whole = machine_memory()
+    while true {
+        let out: Vec<Load> = []
+        for c in all_containers()? {
+            if c.state.status != "running" { continue }
+            let u = usage_of(c.spec.id)
+            out.push(Load { id: c.spec.id.clone(), started_ns: c.state.started, cpu_ns: u.cpu_ns, memory: if u.cache < u.memory { u.memory - u.cache } else { u.memory }, limit: if c.spec.limits.memory > 0 { c.spec.limits.memory } else { whole }, pids: u.pids })
+        }
+        write_all(to, std.bytes.of_str("${std.json.encode(AllStats { time_ns: std.time.wall_ns(), cpus, containers: out })}\n"))?
+        if !still_there(to) { return }
+    }
+}
+
+/// `since` or `until` from a query, in nanoseconds: Docker sends seconds, perhaps with a fraction.
+fn event_time(c: Call, name: str) -> Option<i64> fails { Http } {
+    let v = c.query.lookup(name) ?? ""
+    if v.is_empty() { return .None }
+    let dot = v.find(".") ?? v.len()
+    let whole = std.num.parse_u64(v[0..dot].clone()) ?? fail no(400, "bad $name: $v")
+    let part: str = if dot < v.len() { v[dot + 1..v.len()].clone() } else { "" }
+    while part.len() < 9 { part.push("0") }
+    let ns = std.num.parse_u64(part[0..9].clone()) ?? fail no(400, "bad $name: $v")
+    if whole > 9_000_000_000 { fail no(400, "bad $name: $v") }
+    .Some((whole * 1_000_000_000 + ns).to_i64())
+}
+
+/// Joins this process's stdin and stdout to the engine's socket, for a client that cannot reach
+/// the socket itself, such as a Windows program behind `wsl.exe`.
+pub fn dial_stdio(path: str) needs { Kernel, std.os.Libc } fails { Oops } {
+    let s = std.os.unix_connect(path) catch { e => fail sys_oops("no engine answers on $path", e) }
+    let sock = std.os.into_raw(move s)
+    let input: i32 = 0
+    let buf: Vec<u8> = Vec.filled(65536, 0)
+    while true {
+        // Nothing is asked of stdout but whether its reader is gone.
+        if poll_for([1], 0, 0)[0] { return }
+        let ready = poll_for([input, sock], 1, if input < 0 { 1000 } else { -1 })
+        if ready[0] {
+            let n = read_some(0, mut buf.items.slice_mut(0, buf.len())) ?? 0
+            if n == 0 { input = -1; let _ = try std.os.Libc.shutdown(sock, 1) } else { write_all(sock, buf.view_of()[0..n])? }
+        }
+        if ready[1] {
+            let n = read_some(sock, mut buf.items.slice_mut(0, buf.len())) ?? 0
+            if n == 0 { return }
+            write_all(1, buf.view_of()[0..n])?
+        }
+    }
+}
+
+test "the machine's CPU time" {
+    assert machine_cpu("cpu  1 2 3 4 5 6 7 8 9 9\ncpu0 1 1 1 1 1 1 1 1 0 0\n") == 360_000_000
+}
