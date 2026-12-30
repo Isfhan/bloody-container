@@ -1,6 +1,6 @@
-/// Talking to the engine. It listens on a Unix socket inside WSL, so each connection is a
-/// `wsl.exe` running `bctl dial-stdio`, kept open and used again: starting one takes about a
-/// sixth of a second. Nothing here goes through a shell, and nothing listens on a TCP port.
+/// Talking to the engine. It listens on a Unix socket in Linux, so each connection is a program
+/// running `bctl dial-stdio` there, kept open and used again: through `wsl.exe`, starting one
+/// takes about a sixth of a second. Nothing here goes through a shell, and nothing listens on a TCP port.
 namespace desk
 
 /// Why the engine did not do something, in its own words where it gave any.
@@ -11,27 +11,22 @@ pub struct Trouble { pub msg: str, pub status: u32 = 0 }
 /// `raw` when an answer comes as the bytes of a terminal, without Docker's frames.
 pub struct Line { child: std.sys.IoChild, held: std.bytes.Bytes, pub over: bool, pub raw: bool = false }
 
-/// Where the engine is: the full path of `wsl.exe`, so that no other program of that name can
-/// stand in for it, and the WSL distribution.
-/// The last two are for trying another engine beside the installed one.
-pub struct Place { pub wsl: str, pub distro: str, pub bctl: str = "/usr/local/bin/bctl", pub socket: str = "" }
-
 /// The program and arguments that run `bctl` with `words` there. Each argument is passed
 /// on as it is.
 fn bloody_command(at: Place, words: Vec<str>) -> std.sys.Command {
-    let c = std.sys.command(at.wsl)
-    for a in ["-d", at.distro.clone(), "-u", "root", "--exec", at.bctl.clone()] { std.sys.arg(mut c, a) }
+    let c = std.sys.command(at.program)
+    for a in at.words { std.sys.arg(mut c, a) }
     for w in words { std.sys.arg(mut c, w) }
     if !at.socket.is_empty() { std.sys.arg(mut c, "-H"); std.sys.arg(mut c, at.socket) }
     c
 }
 
 pub fn dial(at: Place) -> Line needs { std.sys.Process } fails { Trouble } {
-    let child = std.sys.spawn_io(bloody_command(at, ["dial-stdio"]), std.sys.SpawnOptions.piped()) catch { e => fail Trouble { msg: "Cannot start wsl.exe: $e" } }
+    let child = std.sys.spawn_io(bloody_command(at, ["dial-stdio"]), std.sys.SpawnOptions.piped()) catch { e => fail Trouble { msg: "Cannot start ${at.program}: $e" } }
     Line { child, held: std.bytes.Bytes.new(), over: false }
 }
 
-/// Ends the connection and its `wsl.exe`.
+/// Ends the connection and its program.
 pub fn Line.hang_up(move l: Line) needs { std.sys.Process } { let Line { child, held, over, raw } = move l; let _ = (held, over, raw); child.abort() }
 
 /// Reads more into `held`; fails when the other side has gone, with what it said on the way out.
@@ -57,7 +52,7 @@ pub fn Line.wait_more(mut l: Line, ms: u64) -> bool fails { Trouble } {
     true
 }
 
-/// What `wsl.exe` or `bctl` printed. The first writes UTF-16, so the zero bytes go.
+/// What `wsl.exe`, `limactl` or `bctl` printed. The first writes UTF-16, so the zero bytes go.
 fn spoken(bytes: [u8]) -> str {
     let kept: Vec<u8> = []
     for b in bytes { if b != 0 && b != '\r' { kept.push(b) } }
@@ -89,6 +84,12 @@ pub fn Line.next(mut l: Line) -> str fails { Trouble } {
 struct Head { status: u32, size: u64 }
 
 fn Line.head(mut l: Line) -> Head fails { Trouble } {
+    while l.held.len() < 5 { l.fill()? }
+    if std.text.from_utf8_lossy(l.held.view_of()[0..5]) != "HTTP/" {
+        // `wsl.exe` complains here, where the engine would answer, and then ends.
+        while l.held.len() < 4096 && (try l.wait_more(500)) == .Ok(true) {}
+        fail Trouble { msg: spoken(l.held.view_of()) }
+    }
     let first = l.next()?.split(" ")
     let h = Head { status: if first.len() > 1 { (std.num.parse_u64(first[1]) ?? 0).to_u32() } else { 0 }, size: 0 }
     if h.status == 0 || !first[0].starts_with("HTTP/1.") { fail Trouble { msg: "The engine's answer makes no sense." } }

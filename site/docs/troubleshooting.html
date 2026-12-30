@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>If something goes wrong, Bloody Container</title>
+<link rel="icon" href="../img/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../docs.css">
+</head>
+<body class="docs">
+<a class="skip" href="#main">Skip to the text</a>
+<header>
+  <a class="home" href="../"><img src="../img/logo.svg" width="44" height="44" alt="">Bloody Container</a>
+  <nav aria-label="Site"><a href="https://github.com/Isfhan/bloody-container">Source code</a></nav>
+</header>
+<div class="cols">
+  <details class="toc" open><summary>Documentation</summary>
+    <nav aria-label="Documentation"><ul>
+      <li><a href="./">Get started</a></li>
+      <li><a href="commands.html">Commands</a></li>
+      <li><a href="troubleshooting.html" aria-current="page">If something goes wrong</a><ul><li><a href="#commands">Commands</a></li><li><a href="#containers">Containers</a></li><li><a href="#the-desktop-app">The desktop app</a></li></ul></li>
+      <li><a href="desktop.html">The desktop app</a></li>
+      <li><a href="how-it-works.html">How it works</a></li>
+      <li><a href="what-works.html">What works, and what is missing</a></li>
+      <li><a href="roadmap.html">Roadmap</a></li>
+      <li><a href="changelog.html">Changelog</a></li>
+      <li><a href="contributing.html">Help out</a></li>
+      <li><a href="security.html">Security</a></li>
+    </ul></nav>
+  </details>
+  <main id="main">
+<h1 id="if-something-goes-wrong">If something goes wrong</h1>
+<p>Find the message you see. Nothing here? <a href="contributing.html#report-a-problem">Tell us</a>.</p>
+<h2 id="commands">Commands</h2>
+<h3 id="must-run-as-root-rootless-containers-are-not-supported-yet"><code>must run as root; rootless containers are not supported yet</code></h3>
+<p>Put <code>sudo</code> in front of the command.</p>
+<h3 id="publish-port-8080-address-in-use"><code>publish port 8080: address in use</code></h3>
+<p>Another program already uses that port, maybe Docker. Pick another first number, such as <code>-p 8081:80</code>, and open <a href="http://localhost:8081">http://localhost:8081</a>.</p>
+<h3 id="bad-port-mapping-80-want-hostcontainer"><code>bad port mapping: 80 (want HOST:CONTAINER)</code></h3>
+<p><code>-p</code> needs two numbers: the port on your computer, then the port in the container. For example <code>-p 8080:80</code>.</p>
+<h3 id="bad-volume-name-data"><code>bad volume name: ./data</code></h3>
+<p><code>-v</code> needs the full path of a folder. Write <code>-v "$PWD/data:/data"</code> for a folder called <code>data</code> where you are now.</p>
+<h3 id="unknown-option---tmpfs-or-another-one">
+<code>unknown option: --tmpfs</code>, or another one</h3>
+<p>We do not have that option yet. <a href="commands.html#options-for-run">The list of commands</a> says which ones work.</p>
+<h3 id="container-web-is-running-stop-it-first-or-use--f"><code>container web is running; stop it first or use -f</code></h3>
+<p>Run <code>sudo bctl stop web</code> first.</p>
+<h3 id="the-name-web-is-taken-by-container-"><code>the name web is taken by container ...</code></h3>
+<p>There is already one with that name, maybe stopped. See it with <code>sudo bctl ps -a</code>, then remove it with <code>sudo bctl rm web</code> or pick another name.</p>
+<h3 id="container-web-uses-image-nginx-remove-it-first"><code>container web uses image nginx; remove it first</code></h3>
+<p>An image cannot go while a container uses it. Remove the container first, with <code>sudo bctl rm web</code>.</p>
+<h3 id="iptables-refused-"><code>iptables refused: ...</code></h3>
+<p>The engine uses the program <code>iptables</code> to connect containers to the network. On Ubuntu, install it with <code>sudo apt install iptables</code>.</p>
+<h3 id="an-engine-already-serves-runbloodysock"><code>an engine already serves /run/bloody.sock</code></h3>
+<p>You typed <code>bctl daemon</code>, but it is running already. There is nothing to do.</p>
+<h2 id="containers">Containers</h2>
+<h3 id="the-container-stops-at-once">The container stops at once</h3>
+<p>A container ends when its program ends. <code>sudo bctl logs NAME</code> shows what it said, and <code>sudo bctl ps -a</code> shows the number it ended with.
+0 means that all went well.</p>
+<h3 id="my-data-is-gone">My data is gone</h3>
+<p>What a container writes is deleted with it, unless it is in a <a href="./#your-first-five-minutes">volume</a>.</p>
+<h3 id="one-container-cannot-find-another-by-name">One container cannot find another by name</h3>
+<p>Put both on a network you made. The default network does not do names:</p>
+<div><pre>sudo bctl network create shop
+sudo bctl run -d --name db --network shop redis
+sudo bctl run --rm --network shop redis redis-cli -h db ping</pre></div>
+<p>A few programs still will not find the name. Names are in the file <code>/etc/hosts</code> in each container, and those programs skip that file and ask a DNS server.</p>
+<h3 id="after-a-restart-of-the-computer-my-containers-are-not-running">After a restart of the computer, my containers are not running</h3>
+<p>Those with <code>--restart always</code> or <code>--restart unless-stopped</code> start again when <code>sudo bctl daemon</code> starts, or when you open the desktop app. Nothing
+starts the engine for you when the computer starts.</p>
+<h2 id="the-desktop-app">The desktop app</h2>
+<h3 id="it-cannot-find-the-engine">It cannot find the engine</h3>
+<p>On Windows, the app looks in a WSL system called <code>bloody-ubuntu</code>. The installer makes one with that name, but if you made your own, it has another name. See the names with <code>wsl --list</code>, then start the app like this, in PowerShell:</p>
+<div><pre><span class="pl-smi">$<span class="pl-c1">env:</span>BLOODY_DISTRO</span> <span class="pl-k">=</span> <span class="pl-s"><span class="pl-pds">"</span>Ubuntu-24.04<span class="pl-pds">"</span></span>
+<span class="pl-k">&amp;</span> <span class="pl-s"><span class="pl-pds">"</span>.\Bloody Container.exe<span class="pl-pds">"</span></span></pre></div>
+<p>On Linux, start it with <code>sudo -E bloody-container</code>. Without <code>sudo</code> it may not talk to the engine.</p>
+<p>It also expects the command at <code>/usr/local/bin/bctl</code>, which is where <a href="./#on-linux">the install steps</a> put it.</p>
+<h3 id="my-mac-refuses-to-open-the-app">My Mac refuses to open the app</h3>
+<p>Apple has not signed it. Allow it in System Settings, Privacy &amp; Security, with <strong>Open Anyway</strong>.</p>
+<h3 id="on-a-mac-a-page-such-as-httplocalhost8080-does-not-open">On a Mac, a page such as <a href="http://localhost:8080">http://localhost:8080</a> does not open</h3>
+<p>This is a known problem that we have not solved. See <a href="desktop.html#on-a-mac-containers-are-untested">the note about the Mac</a>.</p>
+
+<p class="edit"><a href="https://github.com/Isfhan/bloody-container/blob/main/docs/troubleshooting.md">See this text on GitHub</a></p>
+  </main>
+</div>
+<script>if (innerWidth < 900) document.querySelector('.toc').open = false</script>
+</body>
+</html>

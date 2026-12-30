@@ -39,6 +39,8 @@ $V stop -t 0 u >/dev/null; $V cp u:/tmp/g $W/g2; is "cp from a stopped one" "$(c
 $V commit u kept >/dev/null; is commit "$(run kept cat /tmp/g)" data; $V tag kept kept:two; has tag "$($V images)" "kept:two"; has history "$($V history kept)" "commit of u"
 has "df" "$($V system df)" "Volumes"; has "api df" "$(api http://x/system/df)" '"UsageData":{"Size":'
 $V rm u >/dev/null; has "prune asks first" "$($V volume prune </dev/null 2>&1; $V volume ls -q)" $'without asking)\nv1'; has "prune volumes" "$($V volume prune -f)" v1
+L=$(printf 'a%.0s' $(seq 64)); K=$(ls $BLOODY_ROOT/layers | sort | tr '\n' ' '); mkdir $BLOODY_ROOT/layers/$L; echo left > $BLOODY_ROOT/layers/$L/layer.tar
+$V image prune -f >/dev/null; is "layers of no image are cleared, the others stay" "$(ls $BLOODY_ROOT/layers | sort | tr '\n' ' ')" "$K"
 is "signals start at their default" "$(trap '' INT PIPE; run t grep -E 'Sig(Ign|Blk)' /proc/self/status | tr -d '\t\n')" SigBlk:0000000000000000SigIgn:0000000000000000
 is "gone" "$($V volume ls -q)" ""
 is "unknown filter refused" "$(api -o /dev/null -w '%{http_code}' -X POST 'http://x/containers/prune?filters=%7B%22until%22%3A%5B%221h%22%5D%7D')" 501

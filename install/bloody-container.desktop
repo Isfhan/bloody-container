@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Bloody Container
+Comment=See and run containers
+Exec=/usr/local/bin/bloody-container
+Icon=bloody-container
+Categories=Development;System;
+StartupWMClass=bloody-container

@@ -20,7 +20,7 @@ Package {
         Grant { via: ["ui.terminal", "http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
     ffi: Ffi {
-        symbols: ["GetCurrentThreadId", "PostThreadMessageW", "ShellExecuteW", "RegGetValueW", "FindWindowExW", "GetWindowThreadProcessId", "IsIconic"]
+        symbols: ["GetCurrentThreadId", "PostThreadMessageW", "ShellExecuteW", "RegGetValueW", "FindWindowExW", "GetWindowThreadProcessId", "IsIconic", "pipe", "read", "write"]
         windows: Link { libs: ["user32", "shell32", "advapi32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
     windows: Windows { icon: "bloody-container.ico", product: "Bloody Container", description: "Bloody Container" }

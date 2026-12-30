@@ -19,6 +19,7 @@
     <nav aria-label="Documentation"><ul>
       <li><a href="./" aria-current="page">Get started</a><ul><li><a href="#install">Install</a></li><li><a href="#your-first-five-minutes">Your first five minutes</a></li><li><a href="#coming-from-docker">Coming from Docker</a></li></ul></li>
       <li><a href="commands.html">Commands</a></li>
+      <li><a href="troubleshooting.html">If something goes wrong</a></li>
       <li><a href="desktop.html">The desktop app</a></li>
       <li><a href="how-it-works.html">How it works</a></li>
       <li><a href="what-works.html">What works, and what is missing</a></li>
@@ -32,55 +33,107 @@
 <h1 id="get-started">Get started</h1>
 <p>Install Bloody Container, run your first container, and find the commands you know.</p>
 <h2 id="install">Install</h2>
-<p>There is no ready-made download yet: you build it from source, which is one command once the tools are there.</p>
-<h3 id="on-linux">On Linux</h3>
-<p>You need Linux on x86-64 or arm64 with glibc 2.34 or newer (such as Ubuntu 22.04 or later), root, <code>iptables</code>, Clang 16 or
-newer, and Blood 0.0.28. On Ubuntu 24.04:</p>
-<div><pre>sudo apt update <span class="pl-k">&amp;&amp;</span> sudo apt install -y git curl clang iptables
-
-<span class="pl-c"><span class="pl-c">#</span> Blood 0.0.28, checked against its published checksums</span>
-base=https://github.com/anomalyco/blood/releases/download/v0.0.28
+<p>There are two ways: download it, or build it yourself. <strong>There is no release yet, so for now you need to <a href="#on-linux">build it</a>.</strong></p>
+<h3 id="download">Download</h3>
+<p>Once there is a release, take the file for your computer from <a href="https://github.com/Isfhan/bloody-container/releases">Releases</a> and unpack it.
+Open a terminal in the unpacked folder and type the command. On Windows and macOS, it asks before each thing it does.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Your computer</th>
+<th>File</th>
+<th>Command</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Windows</td>
+<td><code>bloody-container-windows-x86_64.zip</code></td>
+<td><code>powershell -ExecutionPolicy Bypass -File install.ps1</code></td>
+</tr>
+<tr>
+<td>Linux, normal PC</td>
+<td><code>bloody-container-linux-x86_64.tar.gz</code></td>
+<td><code>sudo sh install.sh</code></td>
+</tr>
+<tr>
+<td>Linux, ARM</td>
+<td><code>bloody-container-linux-arm64.tar.gz</code></td>
+<td><code>sudo sh install.sh</code></td>
+</tr>
+<tr>
+<td>Mac with an Apple chip (M1 or newer)</td>
+<td><code>bloody-container-macos-arm64.tar.gz</code></td>
+<td><code>sh install.sh</code></td>
+</tr>
+<tr>
+<td>Mac with an Intel chip</td>
+<td><code>bloody-container-macos-x86_64.tar.gz</code></td>
+<td><code>sh install.sh</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Each has the app and the <code>bctl</code> command. The file <code>SHA256SUMS</code> beside them lets you check that a download is the real one.</p>
+<blockquote>
+<p><strong>On a Mac this is very new.</strong> You need macOS 15 or newer. The app opens, but nobody has run containers on a real Mac with it yet, and in our one test of the
+same setup on Linux, a published port did not answer. <a href="desktop.html#on-a-mac-containers-are-untested">More about the Mac</a>.</p>
+</blockquote>
+<h3 id="build-it-yourself">Build it yourself</h3>
+<h4 id="on-linux">On Linux</h4>
+<p>You need Ubuntu 22.04 or newer, or another Linux with glibc 2.34 or newer, on a normal PC (x86-64) or an ARM machine (arm64). You also need
+administrator rights (<code>sudo</code>).</p>
+<p>These commands are for Ubuntu 24.04. Elsewhere, make sure you get Clang 16 or newer.</p>
+<p><strong>1. Get the tools</strong></p>
+<div><pre>sudo apt update <span class="pl-k">&amp;&amp;</span> sudo apt install -y git curl clang iptables</pre></div>
+<p><strong>2. Get Blood 0.0.28</strong>, the language it is written in. The <code>grep</code> line checks that the download is the real one, and should end in <code>OK</code>.</p>
+<div><pre>base=https://github.com/anomalyco/blood/releases/download/v0.0.28
 blood=blood-0.0.28-linux-<span class="pl-s"><span class="pl-pds">$(</span>uname -m <span class="pl-k">|</span> sed s/aarch64/arm64/<span class="pl-pds">)</span></span>.tar.gz
 curl -fLO <span class="pl-smi">$base</span>/<span class="pl-smi">$blood</span> <span class="pl-k">&amp;&amp;</span> curl -fLO <span class="pl-smi">$base</span>/SHA256SUMS.txt
 grep <span class="pl-s"><span class="pl-pds">"</span>  <span class="pl-smi">$blood</span><span class="pl-cce">\$</span><span class="pl-pds">"</span></span> SHA256SUMS.txt <span class="pl-k">|</span> sha256sum -c
 mkdir -p <span class="pl-k">~</span>/blood <span class="pl-k">&amp;&amp;</span> tar xzf <span class="pl-smi">$blood</span> -C <span class="pl-k">~</span>/blood
-<span class="pl-k">export</span> PATH=<span class="pl-s"><span class="pl-pds">"</span><span class="pl-smi">$HOME</span>/blood:<span class="pl-smi">$PATH</span><span class="pl-pds">"</span></span>
-
-git clone https://github.com/Isfhan/bloody-container <span class="pl-k">&amp;&amp;</span> <span class="pl-c1">cd</span> bloody-container
+<span class="pl-k">export</span> PATH=<span class="pl-s"><span class="pl-pds">"</span><span class="pl-smi">$HOME</span>/blood:<span class="pl-smi">$PATH</span><span class="pl-pds">"</span></span></pre></div>
+<p><strong>3. Build Bloody Container</strong></p>
+<div><pre>git clone https://github.com/Isfhan/bloody-container <span class="pl-k">&amp;&amp;</span> <span class="pl-c1">cd</span> bloody-container
 blood build -o bctl
 sudo install bctl /usr/local/bin/bctl</pre></div>
-<p>To remove it, delete <code>/usr/local/bin/bctl</code> and <code>/var/lib/bloody</code>, where it keeps images, containers and volumes.
-Stop and remove your containers first. Set <code>BLOODY_ROOT</code> to keep them somewhere else.</p>
-<h3 id="on-windows">On Windows</h3>
-<p>Containers need a Linux kernel, so on Windows the engine lives inside WSL 2. In PowerShell:</p>
+<p><strong>4. Try it.</strong> This should print <code>hello</code>:</p>
+<div><pre>sudo bctl run --rm alpine <span class="pl-c1">echo</span> hello</pre></div>
+<p><strong>To remove it,</strong> first stop and remove your containers. Then delete <code>/usr/local/bin/bctl</code> and <code>/var/lib/bloody</code>. The second one
+holds all your images, containers and volumes.</p>
+<h4 id="on-windows">On Windows</h4>
+<p>Containers need Linux. Windows can run one for you: it is called WSL 2. In PowerShell:</p>
 <div><pre>wsl <span class="pl-k">--</span>install <span class="pl-k">-</span>d Ubuntu<span class="pl-k">-</span><span class="pl-c1">24.04</span></pre></div>
-<p>Open the new <strong>Ubuntu 24.04</strong> app and follow the Linux steps in it. It can run beside Docker Desktop: files and
-images are separate. WSL distributions share one Linux network, where Bloody Container adds its own bridge and
-firewall rules.</p>
-<p>The desktop app is built separately, on Windows: see <a href="desktop.html">the desktop app</a>.</p>
+<p>Then open the new <strong>Ubuntu 24.04</strong> app and follow the Linux steps above in it.</p>
+<p>You can keep Docker Desktop. Its files and images stay separate, but all Linux systems in WSL share one network, and Bloody Container adds its
+own rules to that.</p>
+<p>The desktop app is built on Windows itself: see <a href="https://github.com/Isfhan/bloody-container/blob/main/desktop/README.md#build-it">how to build the app</a>.</p>
+<p><strong>Stuck?</strong> Look at <a href="troubleshooting.html">if something goes wrong</a>.</p>
 <h2 id="your-first-five-minutes">Your first five minutes</h2>
-<div><pre>sudo bctl run --rm alpine <span class="pl-c1">echo</span> hello              <span class="pl-c"><span class="pl-c">#</span> fetch a small image, run one command, tidy up</span>
-sudo bctl run -d --name web -p 8080:80 nginx      <span class="pl-c"><span class="pl-c">#</span> a web server in the background</span>
-sudo bctl ps                                      <span class="pl-c"><span class="pl-c">#</span> there it is</span></pre></div>
-<p>Open <a href="http://localhost:8080">http://localhost:8080</a>. Then look around inside, and clean up:</p>
-<div><pre>sudo bctl logs web                                <span class="pl-c"><span class="pl-c">#</span> what it printed</span>
-sudo bctl <span class="pl-c1">exec</span> -it web sh                         <span class="pl-c"><span class="pl-c">#</span> a shell in the container; type exit to leave</span>
-sudo bctl stop web <span class="pl-k">&amp;&amp;</span> sudo bctl rm web</pre></div>
-<p>Data that should outlive a container goes in a volume, and <code>--restart</code> keeps a service going:</p>
+<p><strong>Start a web server</strong> in the background, and see that it runs:</p>
+<div><pre>sudo bctl run -d --name web -p 8080:80 nginx
+sudo bctl ps</pre></div>
+<p>Now open <a href="http://localhost:8080">http://localhost:8080</a> in your browser. <code>-p 8080:80</code> is what made that work: port 8080 on your computer leads to port 80 in the container.</p>
+<p><strong>Look inside.</strong> The second command opens a command line in the container. Type <code>exit</code> to leave.</p>
+<div><pre>sudo bctl logs web
+sudo bctl <span class="pl-c1">exec</span> -it web sh</pre></div>
+<p><strong>Stop it and remove it:</strong></p>
+<div><pre>sudo bctl stop web
+sudo bctl rm web</pre></div>
+<p><strong>Keep your data.</strong> What a container writes is deleted with it. A <em>volume</em> is a folder that stays. This database keeps its data in one
+called <code>pgdata</code>, and starts again by itself if it crashes:</p>
 <div><pre>sudo bctl run -d --name db --restart unless-stopped \
-    -e POSTGRES_PASSWORD=change-me -v pgdata:/var/lib/postgresql/data postgres:17
-sudo bctl volume ls</pre></div>
-<p>Your own image, from a folder with a Dockerfile, and a whole project from its compose file:</p>
+    -e POSTGRES_PASSWORD=change-me -v pgdata:/var/lib/postgresql/data postgres:17</pre></div>
+<p><strong>Make your own image</strong> in a folder with a <code>Dockerfile</code>, or start a whole project from its compose file:</p>
 <div><pre>sudo bctl build -t mine <span class="pl-c1">.</span>
 sudo bctl compose up -d</pre></div>
-<p><code>bctl help</code> lists everything.</p>
+<p><code>bctl help</code> lists every command.</p>
 <h2 id="coming-from-docker">Coming from Docker</h2>
-<p>Mostly, type <code>bctl</code> where you typed <code>docker</code>.</p>
+<p>Almost always, you only change the first word.</p>
 <div class="scroll" tabindex="0" role="region" aria-label="Table"><table>
 <thead>
 <tr>
 <th>You want to</th>
-<th>Docker</th>
+<th>With Docker</th>
 <th>Here</th>
 </tr>
 </thead>
@@ -93,23 +146,22 @@ sudo bctl compose up -d</pre></div>
 <tr>
 <td>See what runs</td>
 <td><code>docker ps -a</code></td>
-<td>the same</td>
+<td><code>bctl ps -a</code></td>
 </tr>
 <tr>
-<td>Get a shell</td>
+<td>Open a command line inside</td>
 <td><code>docker exec -it web sh</code></td>
-<td>the same</td>
+<td><code>bctl exec -it web sh</code></td>
 </tr>
 <tr>
 <td>Follow a log</td>
 <td><code>docker logs -f --tail 100 web</code></td>
-<td>the same</td>
+<td><code>bctl logs -f --tail 100 web</code></td>
 </tr>
 <tr>
-<td>Build</td>
+<td>Build an image</td>
 <td><code>docker build -t mine .</code></td>
-<td>the same, for <a href="commands.html#dockerfiles">most Dockerfiles</a>
-</td>
+<td><code>bctl build -t mine .</code></td>
 </tr>
 <tr>
 <td>Start a project</td>
@@ -117,45 +169,32 @@ sudo bctl compose up -d</pre></div>
 <td><code>bctl compose up -d</code></td>
 </tr>
 <tr>
-<td>Join containers</td>
+<td>Let containers talk</td>
 <td><code>docker network create shop</code></td>
-<td>the same</td>
-</tr>
-<tr>
-<td>Send an image to a registry</td>
-<td>
-<code>docker login</code>, <code>docker push</code>
-</td>
-<td>the same</td>
+<td><code>bctl network create shop</code></td>
 </tr>
 <tr>
 <td>Keep data</td>
 <td><code>docker volume create data</code></td>
-<td>the same</td>
+<td><code>bctl volume create data</code></td>
 </tr>
 <tr>
-<td>Copy files</td>
+<td>Copy a file out</td>
 <td><code>docker cp web:/etc/hosts .</code></td>
-<td>the same</td>
+<td><code>bctl cp web:/etc/hosts .</code></td>
 </tr>
 <tr>
-<td>Move an image over from Docker</td>
-<td><code>docker save -o nginx.tar nginx</code></td>
-<td><code>bctl load nginx.tar</code></td>
-</tr>
-<tr>
-<td>Clean up</td>
+<td>Free up space</td>
 <td><code>docker system prune</code></td>
 <td><code>bctl system prune</code></td>
 </tr>
 </tbody>
 </table></div>
-<p><a href="commands.html">Every Docker command, one by one</a> says what works, what differs and what is missing.</p>
-<p>You can also keep the <code>docker</code> command and point it at this engine:</p>
-<div><pre>sudo bctl daemon <span class="pl-k">&amp;</span>
-sudo docker -H unix:///run/bloody.sock ps</pre></div>
-<p><code>docker build</code> has not been tried that way: use <code>bctl build</code>. The Windows <code>docker</code> command cannot reach a socket
-inside WSL, so use one installed in the same Linux.</p>
+<p><strong>To bring an image over from Docker,</strong> save it there and load it here:</p>
+<div><pre>docker save -o nginx.tar nginx
+sudo bctl load nginx.tar</pre></div>
+<p>Not everything Docker has is here. If an option is missing, you get an error; it is never quietly ignored.
+<a href="commands.html">Every Docker command, one by one</a> says what works.</p>
 
 <p class="edit"><a href="https://github.com/Isfhan/bloody-container/blob/main/README.md">See this text on GitHub</a></p>
   </main>

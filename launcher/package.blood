@@ -1,0 +1,11 @@
+/// `bctl` for Windows and macOS: passes its arguments to the real one inside Linux.
+Package {
+    name: "launch"
+    version: "0.1.0"
+    entry: "launch.main"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["SetConsoleCtrlHandler", "GetStdHandle", "GetFileType"]
+        windows: Link { libs: ["kernel32"] }
+    }
+}

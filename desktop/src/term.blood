@@ -96,15 +96,17 @@ fn term_key(k: ui.KeyIn) -> Option<vt.Key> {
 
 fn State.hit(mut s: State, kind: ui.InputKind, x: f32, y: f32, m: ui.Mods) {
     if !s.term_on { return }
-    // `ui` calls the Ctrl key `cmd` on Windows.
-    let mods = vt.KeyMods { shift: m.shift, alt: m.opt, ctrl: m.cmd, super_key: m.ctrl }
+    // `ui` calls the Ctrl key `cmd`, except on macOS, which has a Command key as well.
+    let mac = std.os.target() is .MacOs
+    let mods = vt.KeyMods { shift: m.shift, alt: m.opt, ctrl: if mac { m.ctrl } else { m.cmd }, super_key: if mac { m.cmd } else { m.ctrl } }
+    // Ctrl+C belongs to the program, so copying and pasting take Shift as well, as in Windows Terminal.
+    let ours = m.cmd && (mac || m.shift)
     let (col, row) = s.cells.hit_cell(x, y, s.pane.term.size())
     match kind {
         .Text { text } => s.term_do(.Commit { text: text.clone(), composed: false })
         .Composing { text, caret } => s.term_do(.Preedit { text: text.clone(), cursor: caret })
-        .Key { key, repeat } => if key == .Space && !m.cmd && !m.opt { s.term_do(.Commit { text: " ", composed: false, repeat }) } else if term_key(key) is .Some(k) {
-            // Ctrl+C belongs to the program, so copying and pasting take Shift as well, as in Windows Terminal.
-            if m.cmd && m.shift && k == .Char('c') { s.term_do(.Copy) } else if m.cmd && m.shift && k == .Char('v') { s.term_do(.Paste("")) } else {
+        .Key { key, repeat } => if key == .Space && !m.cmd && !m.ctrl && !m.opt { s.term_do(.Commit { text: " ", composed: false, repeat }) } else if term_key(key) is .Some(k) {
+            if ours && k == .Char('c') { s.term_do(.Copy) } else if ours && k == .Char('v') { s.term_do(.Paste("")) } else {
                 s.term_do(.Key(vt.KeyEvent { key: k, mods, action: if repeat { .Repeat } else { .Press } }))
             }
         }
@@ -131,12 +133,12 @@ fn term_view(s: State, k: Look, b: Box, mut v: ui.View<Msg>) {
     v.stack("term", ui.Box { h: .Fill, w: .Fill, style: st }) { mut v => ui.terminal.view_pane(s.pane, mut v) }
     v.on_input { move e =>
         // Everything else belongs to the shell, so there must be a way out for the keyboard.
-        if e.kind is .Key { key, .. } { if key == .Tab && e.mods.cmd { return .Send(.LeaveTerm) } }
+        if e.kind is .Key { key, .. } { if key == .Tab && (if std.os.target() is .MacOs { e.mods.ctrl } else { e.mods.cmd }) { return .Send(.LeaveTerm) } }
         if e.kind is .Leave || e.kind is .Mods { return .Pass }
         .Send(.Hit { kind: e.kind.clone(), x: e.x, y: e.y, mods: e.mods })
     }
     v.row("foot", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 12.0 }) { mut v =>
-        line(mut v, "keys", "Ctrl+Shift+C copies, Ctrl+Shift+V pastes, Ctrl+Tab leaves the terminal", .Fill, 12.0, ui.FACE_REGULAR, k.faint)
+        line(mut v, "keys", if std.os.target() is .MacOs { "Cmd+C copies, Cmd+V pastes, Ctrl+Tab leaves the terminal" } else { "Ctrl+Shift+C copies, Ctrl+Shift+V pastes, Ctrl+Tab leaves the terminal" }, .Fill, 12.0, ui.FACE_REGULAR, k.faint)
         line(mut v, "how", if s.term_live { "Closes when you leave this page" } else if s.term_end.is_empty() { "Opening a shell" } else { s.term_end.clone() }, .Hug, 12.0, ui.FACE_REGULAR, k.faint)
     }
 }
@@ -147,7 +149,7 @@ pub fn Typist.release(move t: Typist) { let Typist { post, todo } = move t; todo
 
 /// Holds the connection to the shell of whichever container is being looked at. Hanging up is
 /// what ends that shell.
-pub fn hold_terminal(t: Typist) needs { Win, std.sys.Process, std.sys.Clock } {
+pub fn hold_terminal(t: Typist) needs { Win, Unix, std.sys.Process, std.sys.Clock } {
     let next: Option<TermDo> = .None
     while true {
         let d = if next.take() is .Some(d) { move d } else { t.todo.recv() catch { _ => return } }
@@ -167,7 +169,7 @@ pub fn hold_terminal(t: Typist) needs { Win, std.sys.Process, std.sys.Clock } {
 fn shell_words() -> Vec<str> { ["/bin/sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash; exec sh"] }
 
 /// Runs until the shell ends, or returns what to do instead when the user goes elsewhere.
-fn shell_in(t: Typist, n: u64, id: str, rows: u64, cols: u64) -> Option<TermDo> needs { Win, std.sys.Process, std.sys.Clock } fails { Trouble } {
+fn shell_in(t: Typist, n: u64, id: str, rows: u64, cols: u64) -> Option<TermDo> needs { Win, Unix, std.sys.Process, std.sys.Clock } fails { Trouble } {
     let l = dial(t.post.at)?
     defer l.hang_up()
     // The other connection carries what the first cannot once it is the terminal: a new size.
@@ -223,7 +225,7 @@ test "the terminal opens on its tab, sends keys, and closes with the page" {
     s.hit(.Key { key: .Space, repeat: false }, 0.0, 0.0, ui.Mods {})
     s.hit(typed("é"), 0.0, 0.0, ui.Mods {})
     s.hit(.Key { key: .Enter, repeat: false }, 0.0, 0.0, ui.Mods {})
-    s.hit(.Key { key: .Char { ch: 'c' }, repeat: false }, 0.0, 0.0, ui.Mods { cmd: true })
+    s.hit(.Key { key: .Char { ch: 'c' }, repeat: false }, 0.0, 0.0, CTRL())
     s.hit(.Key { key: .Up, repeat: false }, 0.0, 0.0, ui.Mods {})
     s.hit(.Key { key: .Escape, repeat: false }, 0.0, 0.0, ui.Mods {})
     assert sent(mut s) == "l é\r\u{3}\u{1b}[A\u{1b}"
@@ -232,6 +234,9 @@ test "the terminal opens on its tab, sends keys, and closes with the page" {
     update(mut s, .Leave, mut c)
     assert !s.term_on && s.term_out.len() == 1 && s.term_out[0] is .Close
 }
+
+/// The Ctrl key, as `ui` names it here.
+fn CTRL() -> ui.Mods { if std.os.target() is .MacOs { ui.Mods { ctrl: true } } else { ui.Mods { cmd: true } } }
 
 test "what a container prints cannot reach the clipboard" {
     let s = State { link: .Up }
@@ -266,6 +271,6 @@ test "typing in the window reaches the shell, Esc too, and Ctrl+Tab gets out" {
     w.input_with(mut s, .Commit { text: "ls" }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
     w.input_with(mut s, .Key { key: .Escape }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
     assert sent(mut s) == "ls\u{1b}" && s.at == "a1"
-    w.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { cmd: true } }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    w.input_with(mut s, .Key { key: .Tab, mods: CTRL() }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
     assert w.focused() != TERM()
 }

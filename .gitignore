@@ -3,3 +3,5 @@ bloody
 .blood/
 try-log.txt
 *.exe
+bloody-container
+*.app/

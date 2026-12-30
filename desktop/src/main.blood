@@ -4,8 +4,8 @@ namespace desk
 @derive(Copy, Eq) pub enum Win1 { Main }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, Win, std.sys.Threads.Live } {
-        let at = Place { wsl: "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\wsl.exe", distro: std.sys.Env.var("BLOODY_DISTRO") ?? "bloody-ubuntu", bctl: std.sys.Env.var("BLOODY_BCTL") ?? "/usr/local/bin/bctl", socket: std.sys.Env.var("BLOODY_SOCKET") ?? "" }
+    provide { ui.WindowHost, std.sys.Host, Win, Unix, std.sys.Threads.Live } {
+        let at = place_on(std.os.target(), { n => std.sys.Env.var(n) ?? "" }, { p => std.sys.Fs.exists(p) ?? false })
         let news = std.sync.Channel.unbounded<News>()
         // Stopping can take ten seconds, so it has a thread of its own.
         let quick = std.sync.Channel.unbounded<Job>()
@@ -18,22 +18,23 @@ pub fn main() -> u8 {
         let logs = std.sync.Channel.unbounded<str>()
         let hidden = std.sync.Channel.unbounded<bool>()
         let typed = std.sync.Channel.unbounded<TermDo>()
-        let window = Win.thread_id()
-        let t1 = std.sys.Thread.spawn(Post { out: news.sink(), window, at: at.clone() }) { move p => { watch_events(p); p.release() } }
-        let t2 = std.sys.Thread.spawn(Meter { post: Post { out: news.sink(), window, at: at.clone() }, hidden: hidden.with_receiver({ r => r.share() }) }) { move m => { watch_loads(m); m.release() } }
-        let t3 = std.sys.Thread.spawn(Desk { post: Post { out: news.sink(), window, at: at.clone() }, jobs: quick.with_receiver({ r => r.share() }), early: true }) { move d => { work(d); d.release() } }
-        let t4 = std.sys.Thread.spawn(Desk { post: Post { out: news.sink(), window, at: at.clone() }, jobs: slow.with_receiver({ r => r.share() }), early: true }) { move d => { work(d); d.release() } }
-        let t5 = std.sys.Thread.spawn(Puller { post: Post { out: news.sink(), window, at: at.clone() }, jobs: pulls.with_receiver({ r => r.share() }), stops: stops.with_receiver({ r => r.share() }) }) { move p => { pull_images(p); p.release() } }
-        let t6 = std.sys.Thread.spawn(Reader { post: Post { out: news.sink(), window, at: at.clone() }, wanted: logs.with_receiver({ r => r.share() }) }) { move d => { watch_log(d); d.release() } }
-        let t7 = std.sys.Thread.spawn(Desk { post: Post { out: news.sink(), window, at: at.clone() }, jobs: rooms.with_receiver({ r => r.share() }), early: false }) { move d => { work(d); d.release() } }
-        let t8 = std.sys.Thread.spawn(Typist { post: Post { out: news.sink(), window, at: at.clone() }, todo: typed.with_receiver({ r => r.share() }) }) { move t => { hold_terminal(t); t.release() } }
+        let bell = new_bell()
+        let t1 = std.sys.Thread.spawn(Post { out: news.sink(), bell, at: at.clone() }) { move p => { watch_events(p); p.release() } }
+        let t2 = std.sys.Thread.spawn(Meter { post: Post { out: news.sink(), bell, at: at.clone() }, hidden: hidden.with_receiver({ r => r.share() }) }) { move m => { watch_loads(m); m.release() } }
+        let t3 = std.sys.Thread.spawn(Desk { post: Post { out: news.sink(), bell, at: at.clone() }, jobs: quick.with_receiver({ r => r.share() }), early: true }) { move d => { work(d); d.release() } }
+        let t4 = std.sys.Thread.spawn(Desk { post: Post { out: news.sink(), bell, at: at.clone() }, jobs: slow.with_receiver({ r => r.share() }), early: true }) { move d => { work(d); d.release() } }
+        let t5 = std.sys.Thread.spawn(Puller { post: Post { out: news.sink(), bell, at: at.clone() }, jobs: pulls.with_receiver({ r => r.share() }), stops: stops.with_receiver({ r => r.share() }) }) { move p => { pull_images(p); p.release() } }
+        let t6 = std.sys.Thread.spawn(Reader { post: Post { out: news.sink(), bell, at: at.clone() }, wanted: logs.with_receiver({ r => r.share() }) }) { move d => { watch_log(d); d.release() } }
+        let t7 = std.sys.Thread.spawn(Desk { post: Post { out: news.sink(), bell, at: at.clone() }, jobs: rooms.with_receiver({ r => r.share() }), early: false }) { move d => { work(d); d.release() } }
+        let t8 = std.sys.Thread.spawn(Typist { post: Post { out: news.sink(), bell, at: at.clone() }, todo: typed.with_receiver({ r => r.share() }) }) { move t => { hold_terminal(t); t.release() } }
 
-        let s = State { light: windows_is_light(), place: "${if at.socket.is_empty() { "/run/bloody.sock" } else { at.socket.clone() }} in the WSL distribution ${at.distro}" }
+        let s = State { light: is_light(), place: at.text(), bell }
         let unseen = false
         let r = ui.app.Runner.open<Win1, Msg>()
         while r.next(mut s, shell, { _id, s, mut v => draw(s, mut v) }, update) {
             let heard = false
             s.now_ns = std.sys.Clock.now()
+            if s.rung { s.rung = false; bell.hush() }
             if is_minimised() != unseen { unseen = !unseen; let _ = hidden.try_send(unseen) }
             if r.window(.Main) is .Some(w) { if w.w != s.win_w || w.h != s.win_h { s.win_w = w.w; s.win_h = w.h; heard = true } }
             while news.try_recv() is .Ok(n) { s.hear(move n); heard = true }
@@ -61,7 +62,7 @@ pub fn main() -> u8 {
                 if sweeps { let _ = rooms.try_send(move job) } else if j.act == .Pull { let _ = pulls.try_send(move job) } else if j.act == .Stop || j.act == .Restart { let _ = slow.try_send(move job) } else { let _ = quick.try_send(move job) }
             }
             s.jobs.clear()
-            for p in s.open { open_port(p) }
+            for p in s.open { let why = open_port(p); if !why.is_empty() { s.error = why; r.invalidate(.Main) } }
             s.open.clear()
             if s.want_log is .Some(id) { let _ = logs.try_send(id.clone()); s.want_log = .None }
             if !s.copy.is_empty() { let text = s.copy.clone(); s.copy = ""; let _ = r.with_window(.Main) { mut w => let _ = w.clipboard_write(text) } }
@@ -106,6 +107,7 @@ fn shell(s: State, mut sh: ui.app.Shell<Win1, Msg>) {
     w.theme = if s.light { .Light } else { .Dark }
     sh.window_with(.Main, "Bloody Container", w)
     if s.term_on && s.tab == .Terminal { if s.pane.next_tick_deadline_ns(s.now_ns) is .Some(at) { sh.at("term", at, .Heard) } }
+    if s.bell.heard >= 0 { sh.fd(s.bell.heard, .Rung) }
     // While nothing is measured, nothing else would notice that the window is back.
     if s.link == .Up { sh.every("look", std.time.millis(1000), .Heard) }
 }

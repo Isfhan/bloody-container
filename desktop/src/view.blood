@@ -7,7 +7,8 @@ const CPU_W: f32 = 126.0
 const MEMORY_W: f32 = 66.0
 const TOOLS_W: f32 = 90.0
 const ROW_H: f32 = 42.0
-const SIDE_W: f32 = 200.0
+/// Wide enough for the fonts of Linux, which are broader.
+const SIDE_W: f32 = 220.0
 const EDGE: f32 = 24.0
 
 pub fn FIND_FIELD() -> ui.Id { ui.key("root").child("all").child("main").child("head").child("find") }
@@ -50,7 +51,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 fn side_bar(s: State, k: Look, mut v: ui.View<Msg>) {
     let bar = v.style(ui.Style { bg: .Some(k.panel) })
-    v.col("side", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fill, gap: 2.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 18.0, bottom: 14.0 }, style: bar }) { mut v =>
+    // On a Mac the window's buttons are in this corner.
+    v.col("side", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fill, gap: 2.0, pad: ui.Insets { left: 12.0, right: 12.0, top: if std.os.target() is .MacOs { 44.0 } else { 18.0 }, bottom: 14.0 }, style: bar }) { mut v =>
         v.row("brand", ui.Box { gap: 10.0, align: .Center, h: .Fixed { pt: 36.0 }, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             if s.mark is .Some(m) { v.image("mark", ui.Size { w: 24.0, h: 24.0 }, m) }
             line(mut v, "name", "Bloody Container", .Fill, 14.0, ui.FACE_SEMIBOLD, k.ink)
@@ -72,12 +74,19 @@ fn side_bar(s: State, k: Look, mut v: ui.View<Msg>) {
     }
 }
 
+/// `ui` has no icons of its own on Linux and shows a letter or sign instead. These are the ones
+/// that would come out as a mere dot there.
+fn drawn(symbol: str) -> str {
+    if !(std.os.target() is .Linux) { return symbol.clone() }
+    match symbol { "list.bullet" => "line.3.horizontal", "rectangle.stack" => "folder", "books.vertical" => "rectangle.split.2x1.fill", "sun.max" => "star", "circle.lefthalf.filled" => "star.fill", _ => symbol.clone() }
+}
+
 fn place(s: State, k: Look, mut v: ui.View<Msg>, key: str, name: str, symbol: str, page: Page, count: str) {
     let here = s.page == page
     let st = v.style(ui.Style { bg: .Some(if here { ui.Color.over_srgb(k.panel, k.ink, 0.09) } else { k.panel }), hover_bg: .Some(ui.Color.over_srgb(k.panel, k.ink, if here { 0.12 } else { 0.05 })), radius: 6.0 })
     v.row(key, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
         v.on_click(.Go { page })
-        v.icon("i", symbol, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 14.0, tint: .Color { color: if here { k.accent } else { k.faint } } })
+        v.icon("i", drawn(symbol), ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 14.0, tint: .Color { color: if here { k.accent } else { k.faint } } })
         line(mut v, "t", name, .Fill, 13.0, ui.FACE_MEDIUM, if here { k.ink } else { k.soft })
         line(mut v, "n", count, .Hug, 12.0, ui.FACE_REGULAR, k.faint)
     }

@@ -101,8 +101,9 @@ fn kind(s: State, k: Look, mut v: ui.View<Msg>, key: str, name: str, size: u64, 
         for way in ways {
             let (n, spare) = s.spare(way.0)
             v.row(way.2, ui.Box { align: .Center, gap: 12.0, h: .Fixed { pt: 32.0 } }) { mut v =>
-                line(mut v, "t", if n == 0 { "No ${way.1}s" } else { "${counted(n, way.1)}, ${if way.0 == .PruneImages || way.0 == .PruneUnnamed { "up to " } else { "" }}${human(spare)}" }, .Fill, 13.0, ui.FACE_REGULAR, if n == 0 { k.faint } else { k.ink })
-                if n > 0 && !s.busy.contains("sweep") { action(mut v, k, "go", way.2, .Quiet, .AskSweep { act: way.0 }) }
+                line(mut v, "t", if n == 0 && way.0 == .PruneUnnamed && size > 0 { "No unnamed images, but a cancelled download can leave layers behind" } else if n == 0 { "No ${way.1}s" } else { "${counted(n, way.1)}, ${if way.0 == .PruneImages || way.0 == .PruneUnnamed { "up to " } else { "" }}${human(spare)}" }, .Fill, 13.0, ui.FACE_REGULAR, if n == 0 { k.faint } else { k.ink })
+                let left = way.0 == .PruneUnnamed && n == 0 && size > 0 && s.fetches.len() == 0
+                if (n > 0 || left) && !s.busy.contains("sweep") { action(mut v, k, "go", if left { "Clear leftovers" } else { way.2 }, .Quiet, .AskSweep { act: way.0 }) }
             }
         }
     }
@@ -120,6 +121,7 @@ fn bar(mut v: ui.View<Msg>, k: Look, key: str, w: f32, share: f32, ink: ui.Color
 fn ask_sweep(s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(act) = s.sweep else { return }
     let (n, size) = s.spare(act)
+    if act == .PruneUnnamed && n == 0 { sure(mut v, k, "sweep", "Clear leftover layers?", "Layers that belong to no image, such as those of a cancelled download, are deleted. Your images stay.", "Clear leftovers", .Sweep { act }); return }
     let them: str = if n == 1 { "it" } else { "them" }
     let (what, text): (str, str) = match act {
         .PruneBoxes => ("stopped container", "The logs, and any files written outside a volume, will be lost. Running and paused containers stay."),
@@ -233,6 +235,19 @@ test "a clean-up counts what could go, asks, and says what it gave back" {
     s.hear(.Freed { bytes: 7 })
     s.hear(.Done { id: "sweep", name: "", act: .PruneBoxes, error: .None })
     assert s.note == "Done. 7 B given back." && !s.busy.contains("sweep") && s.jobs[1].act == .Room
+}
+
+test "layers left by a cancelled download can go although no image is unnamed" {
+    let s = State { link: .Up, page: .Cleanup }
+    s.hear(.Room { room: Room { LayersSize: 900, Images: [Picture { Id: "sha256:a", RepoTags: ["nginx:latest"], Size: 700 }] } })
+    let w = ui.Scene.open<Msg>(1024, 1180.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("all").child("main").child("kinds").child("images").child("Delete unnamed").child("go") }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.sweep == .Some(.PruneUnnamed) && s.jobs.len() == 0
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("sweep").child("center").child("middle").child("panel").child("choice").child("go") }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.jobs.len() == 1 && s.jobs[0].act == .PruneUnnamed
 }
 
 test "the health page draws with facts and without" {

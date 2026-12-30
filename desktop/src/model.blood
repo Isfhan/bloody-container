@@ -117,6 +117,8 @@ pub enum Msg {
     Open { port: u32 }
     Light
     Heard
+    /// Bytes are waiting in the bell's pipe.
+    Rung
     StopPull { id: str }
     MakeVolume
     AskRename { id: str }
@@ -132,6 +134,8 @@ pub enum Msg {
 }
 
 pub struct State {
+    pub bell: Bell = Bell { ring: 0 }
+    pub rung: bool = false
     pub link: Link = .Joining
     pub why: str = ""
     /// Whether the engine has listed its containers yet: an empty list and no list differ.
@@ -635,6 +639,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Open { port } => s.open.push(port)
         .Light => { s.light = !s.light; s.dress_term() }
         .Heard => ()
+        .Rung => s.rung = true
     }
 }
 

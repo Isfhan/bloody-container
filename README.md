@@ -46,15 +46,35 @@ If you know Docker, you know this already: type `bctl` where you would type `doc
 
 - **The engine** does the work: it gets images, starts containers and looks after them. It needs Linux.
 - **`bctl`** is the command you type.
-- **The desktop app** shows the same containers in a window, on Windows.
+- **The desktop app** shows the same containers in a window, on Windows, Linux and macOS.
 
 It has its own images and containers, so you can keep Docker on the same computer. It leaves Docker alone.
 
 ## Install
 
-There is no download yet. You build it yourself, by copying the commands below.
+There are two ways: download it, or build it yourself. **There is no release yet, so for now you need to [build it](#on-linux).**
 
-### On Linux
+### Download
+
+Once there is a release, take the file for your computer from [Releases](https://github.com/Isfhan/bloody-container/releases) and unpack it.
+Open a terminal in the unpacked folder and type the command. On Windows and macOS, it asks before each thing it does.
+
+| Your computer | File | Command |
+|---|---|---|
+| Windows | `bloody-container-windows-x86_64.zip` | `powershell -ExecutionPolicy Bypass -File install.ps1` |
+| Linux, normal PC | `bloody-container-linux-x86_64.tar.gz` | `sudo sh install.sh` |
+| Linux, ARM | `bloody-container-linux-arm64.tar.gz` | `sudo sh install.sh` |
+| Mac with an Apple chip (M1 or newer) | `bloody-container-macos-arm64.tar.gz` | `sh install.sh` |
+| Mac with an Intel chip | `bloody-container-macos-x86_64.tar.gz` | `sh install.sh` |
+
+Each has the app and the `bctl` command. The file `SHA256SUMS` beside them lets you check that a download is the real one.
+
+> **On a Mac this is very new.** You need macOS 15 or newer. The app opens, but nobody has run containers on a real Mac with it yet, and in our one test of the
+> same setup on Linux, a published port did not answer. [More about the Mac](docs/desktop.md#on-a-mac-containers-are-untested).
+
+### Build it yourself
+
+#### On Linux
 
 You need Ubuntu 22.04 or newer, or another Linux with glibc 2.34 or newer, on a normal PC (x86-64) or an ARM machine (arm64). You also need
 administrator rights (`sudo`).
@@ -95,7 +115,7 @@ sudo bctl run --rm alpine echo hello
 **To remove it,** first stop and remove your containers. Then delete `/usr/local/bin/bctl` and `/var/lib/bloody`. The second one
 holds all your images, containers and volumes.
 
-### On Windows
+#### On Windows
 
 Containers need Linux. Windows can run one for you: it is called WSL 2. In PowerShell:
 
@@ -108,7 +128,7 @@ Then open the new **Ubuntu 24.04** app and follow the Linux steps above in it.
 You can keep Docker Desktop. Its files and images stay separate, but all Linux systems in WSL share one network, and Bloody Container adds its
 own rules to that.
 
-The desktop app is built on Windows itself: see [the desktop app](docs/desktop.md).
+The desktop app is built on Windows itself: see [how to build the app](desktop/README.md#build-it).
 
 **Stuck?** Look at [if something goes wrong](docs/troubleshooting.md).
 
@@ -214,13 +234,14 @@ On 30 December 2026, on one laptop: Core i7-1165G7, WSL 2, kernel 5.15. Yours wi
 | **Compose** | `up`, `down`, `ps`, `logs`, `exec`, `build` and more, for [most compose files](docs/docker-commands.md#compose-files) |
 | **Storage and limits** | Volumes, shared folders, and limits on memory, processor and number of processes |
 | **Protection** | Containers get the same limited rights and system calls as in Docker by default |
-| **The app, on Windows** | Containers, terminals, logs, live numbers, images, volumes and cleaning up |
+| **The app** | Containers, terminals, logs, live numbers, images, volumes and cleaning up |
 
 ### Missing
 
 - **Running without administrator rights.** It always needs `sudo`.
 - **Extra protection** from user namespaces, AppArmor and SELinux.
-- **The desktop app on Linux and macOS**, an installer, and a tray icon.
+- **Containers on a Mac** have not been tried on a real one yet.
+- **A tray icon**, and networks and compose projects in the app.
 - **IPv6, Swarm**, and a DNS server for container names. Names are in each container's `/etc/hosts` file instead.
 - **Registry proxies**, and some rare file details in images: device files, file capabilities and other extended attributes.
 
