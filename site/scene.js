@@ -271,7 +271,7 @@ export function start(canvas, story, beats, tags) {
 
         const i = clamp(Math.floor(t), 0, eye.length - 2), k = ease(t - i), e = eye[i].map((a, j) => mix(a, eye[i + 1][j], k))
         const mid = Math.sin(k * Math.PI), turn = (e[0] + sx * 6) * Math.PI / 180, tilt = (e[1] + mid * 2 - sy * 3) * Math.PI / 180
-        const r = e[2] * (1 + .06 * mid) * Math.max(1, (phone ? 1.02 : 1.5) / (W / HT)) * (phone ? Math.max(1, W / HT / .56) * mix(1, mix(1.22, .98, clamp((HT / W - 1.9) / .26)), 1 - clamp(t)) * (t > 5 ? mix(1, 1.42, t - 5) : 1) : 1)
+        const r = e[2] * (1 + .06 * mid) * Math.max(W < 1240 && !phone ? 1.1 : 1, (phone ? 1.02 : W < 1240 ? 1.85 : 1.5) / (W / HT)) * (phone ? Math.max(1, W / HT / .56) * mix(1, mix(1.22, .98, clamp((HT / W - 1.9) / .26)), 1 - clamp(t)) * (t > 5 ? mix(1, 1.42, t - 5) : 1) : 1)
         aim.set(e[3], e[4], e[5])
         camera.position.set(aim.x + Math.sin(turn) * Math.cos(tilt) * r, aim.y + Math.sin(tilt) * r, aim.z + Math.cos(turn) * Math.cos(tilt) * r)
         if (jolt > .01) camera.position.y += Math.sin(clock * 46) * jolt * .05
