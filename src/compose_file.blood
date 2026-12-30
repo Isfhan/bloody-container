@@ -1,0 +1,679 @@
+/// Reading compose files: YAML into a plain tree, variables filled in, several files merged, and
+/// from that what each service asks for. A key that is not understood is an error, since leaving it
+/// out would run something else than the file says.
+namespace bloody
+
+pub enum Node { Null, Text(str), List(Vec<Node>), Dict(Vec<Field>) }
+pub struct Field { pub key: str, pub value: Node }
+
+fn Node.get(n: Node, key: str) -> Option<Node> {
+    if n is .Dict(f) { for x in f { if x.key == key { return .Some(x.value.clone()) } } }
+    .None
+}
+
+fn put_field(mut f: Vec<Field>, key: str, value: Node) {
+    for i in 0..f.len() { if f[i].key == key { f[i].value = value.clone(); return } }
+    f.push(Field { key: key.clone(), value: value.clone() })
+}
+
+/// Enough for any real file, and an end to one that is made to grow without limit through aliases.
+const NODES: u64 = 100_000
+
+pub fn read_yaml(text: str, what: str) -> Node fails { Oops } {
+    let doc = yaml.parse(text) catch { e => fail Oops { msg: "$what line ${e.line}: ${e.msg}" } }
+    let .Some(top) = doc.root_id() else { return .Null }
+    let left = NODES
+    grow(doc, top, what, mut left)?
+}
+
+fn grow(doc: yaml.Doc, at: yaml.NodeId, what: str, mut left: u64) -> Node fails { Oops } {
+    if left == 0 { fail Oops { msg: "$what is too large" } }
+    left -= 1
+    let id = doc.resolve(at) ?? fail Oops { msg: "$what uses an alias that is not there" }
+    match doc.kind(id) {
+        .Map => {
+            let own: Vec<Field> = []
+            let lent: Vec<Field> = []
+            let next = doc.first_child(id)
+            while next is .Some(k) {
+                let v = doc.next_child(id, k) ?? fail Oops { msg: "$what has a key without a value" }
+                let key = doc.as_str(doc.resolve(k) ?? k) ?? fail Oops { msg: "$what has a key that is not plain text" }
+                let value = grow(doc, v, what, mut left)?
+                if key == "<<" {
+                    // The first of several to have a key wins, and the map's own keys win over all.
+                    let from: Vec<Node> = if value is .List(l) { l.clone() } else { [value.clone()] }
+                    for n in from { if n is .Dict(f) { for x in f { let have = false; for y in lent { if y.key == x.key { have = true } }; if !have { lent.push(x.clone()) } } } else { fail Oops { msg: "$what: << wants a map" } } }
+                } else { put_field(mut own, key, value) }
+                next = doc.next_child(id, v)
+            }
+            for x in own { put_field(mut lent, x.key, x.value) }
+            .Dict(lent)
+        }
+        .Seq => {
+            let out: Vec<Node> = []
+            let next = doc.first_child(id)
+            while next is .Some(k) { out.push(grow(doc, k, what, mut left)?); next = doc.next_child(id, k) }
+            .List(out)
+        }
+        .Scalar => if doc.is_null(id) { .Null } else { .Text(doc.as_str(id) ?? fail Oops { msg: "$what has text that is not UTF-8" }) },
+        _ => fail Oops { msg: "$what is not a compose file" },
+    }
+}
+
+/// Where `$NAME` comes from: this process's environment, then the .env file.
+pub struct Scope { pub file: Map<str, str> }
+fn Scope.look(s: Scope, name: str) -> Option<str> needs { std.sys.Host } { if std.sys.Env.var(name) is .Some(v) { return .Some(v.clone()) }; s.file.lookup(name) }
+
+/// Fills in `$NAME`, `${NAME}`, and with a default or a complaint `${NAME:-x}`, `${NAME-x}`,
+/// `${NAME:?x}`, `${NAME?x}`, `${NAME:+x}` and `${NAME+x}`. `$$` is a dollar sign.
+fn fill(s: str, scope: Scope, what: str) -> str needs { std.sys.Host } fails { Oops } {
+    if !s.contains("$$") { return s.clone() }
+    let out = ""
+    let i: u64 = 0
+    let plain: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '$' { i += 1; continue }
+        out.push(s[plain..i])
+        i += 1
+        plain = i
+        if i >= s.len() { out.push("$$"); break }
+        if s.byte(i) == '$' { out.push("$$"); i += 1; plain = i; continue }
+        let brace = s.byte(i) == '{'
+        if brace { i += 1 }
+        let from = i
+        while i < s.len() && is_name_byte(s.byte(i)) { i += 1 }
+        let name = s[from..i].clone()
+        if name.is_empty() { fail Oops { msg: "$what: bad use of $$ in \"$s\" (write $$$$ for a dollar sign)" } }
+        let have = scope.look(name)
+        if !brace {
+            if have.is_none() { std.sys.Stdio.eprintln("bctl: the variable $name is not set; it counts as empty") }
+            out.push(have ?? "")
+            plain = i
+            continue
+        }
+        let colon = i < s.len() && s.byte(i) == ':'
+        if colon { i += 1 }
+        let op: u8 = if i < s.len() { s.byte(i) } else { 0 }
+        let word = ""
+        if op == '-' || op == '?' || op == '+' {
+            let depth: u64 = 1
+            i += 1
+            let begin = i
+            while i < s.len() {
+                if s.byte(i) == '{' && s.byte(i - 1) == '$' { depth += 1 }
+                if s.byte(i) == '}' { depth -= 1; if depth == 0 { break } }
+                i += 1
+            }
+            word = s[begin..i].clone()
+        } else if colon { fail Oops { msg: "$what: bad variable in \"$s\"" } }
+        if i >= s.len() || s.byte(i) != '}' { fail Oops { msg: "$what: bad variable in \"$s\"" } }
+        i += 1
+        plain = i
+        let set = have.is_some() && !(colon && (have.clone() ?? "").is_empty())
+        if op == '+' { if set { out.push(fill(word, scope, what)?) } }
+        else if set { out.push(have ?? "") }
+        else if op == '-' { out.push(fill(word, scope, what)?) }
+        else if op == '?' { fail Oops { msg: "$what: the variable $name is needed: $word" } }
+        else { std.sys.Stdio.eprintln("bctl: the variable $name is not set; it counts as empty") }
+    }
+    if plain < s.len() { out.push(s[plain..s.len()]) }
+    out
+}
+
+fn fill_all(n: Node, scope: Scope, what: str) -> Node needs { std.sys.Host } fails { Oops } {
+    match n {
+        .Text(s) => .Text(fill(s, scope, what)?),
+        .List(l) => { let out: Vec<Node> = []; for x in l { out.push(fill_all(x, scope, what)?) }; .List(out) }
+        .Dict(f) => { let out: Vec<Field> = []; for x in f { out.push(Field { key: x.key.clone(), value: fill_all(x.value, scope, what)? }) }; .Dict(out) }
+        .Null => .Null,
+    }
+}
+
+/// The lines of a .env file, each value as a shell would read it.
+pub fn read_env(text: str, scope: Scope, what: str) -> Vec<(str, Option<str>)> needs { std.sys.Host } fails { Oops } {
+    let out: Vec<(str, Option<str>)> = []
+    let known = Scope { file: scope.file.clone() }
+    for line in text.lines() {
+        let l = line.trim().clone()
+        if l.is_empty() || l.starts_with("#") { continue }
+        if l.starts_with("export ") { l = l[7..l.len()].trim().clone() }
+        let cut = l.find("=") ?? l.len()
+        let key = l[0..cut].trim().clone()
+        if key.is_empty() || key.contains(" ") { fail Oops { msg: "$what: bad line: $l" } }
+        if cut == l.len() { out.push((key, .None)); continue }
+        let v = l[cut + 1..l.len()].trim().clone()
+        if v.starts_with("'") {
+            let end = v.find_from("'", 1) ?? fail Oops { msg: "$what: $key has no closing quote" }
+            v = v[1..end].clone()
+        } else if v.starts_with("\"") {
+            let body = std.bytes.Bytes.new()
+            let i: u64 = 1
+            while i < v.len() && v.byte(i) != '"' {
+                if v.byte(i) == '\\' && i + 1 < v.len() { i += 1; let c = v.byte(i); body.push_byte(if c == 'n' { '\n' } else if c == 't' { '\t' } else { c }) } else { body.push_byte(v.byte(i)) }
+                i += 1
+            }
+            if i >= v.len() { fail Oops { msg: "$what: $key has no closing quote" } }
+            v = fill(body.to_str() ?? "", known, what)?
+        } else {
+            if v.starts_with("#") { v = "" }
+            if (try v.find(" #")) is .Ok(at) { v = v[0..at].trim().clone() }
+            v = fill(v, known, what)?
+        }
+        known.file.insert(key.clone(), v.clone())
+        out.push((key, .Some(v)))
+    }
+    out
+}
+
+/// `["A=1", "B"]` as `{A: 1, B: }`, so that two files that write it differently can be merged.
+fn as_dict(n: Node) -> Node {
+    if n is .List(l) {
+        let out: Vec<Field> = []
+        for x in l { if x is .Text(s) { let cut = s.find("=") ?? s.len(); put_field(mut out, s[0..cut].clone(), if cut < s.len() { .Text(s[cut + 1..s.len()].clone()) } else { .Null }) } else { return n.clone() } }
+        return .Dict(out)
+    }
+    n.clone()
+}
+
+/// `b` on top of `a`: maps are merged, lists joined, and the rest is replaced.
+fn merge(a: Node, b: Node, key: str) -> Node {
+    if key == "environment" || key == "labels" || key == "args" || key == "depends_on" || key == "networks" {
+        if a is .List(_) { return merge(as_dict(a), b, key) }
+        if b is .List(_) { return merge(a, as_dict(b), key) }
+    }
+    if a is .Dict(x) { if b is .Dict(y) {
+        let out = x.clone()
+        for f in y {
+            let old: Option<Node> = .None
+            for g in x { if g.key == f.key { old = .Some(g.value.clone()) } }
+            put_field(mut out, f.key, if old is .Some(o) { merge(o, f.value, f.key) } else { f.value.clone() })
+        }
+        return .Dict(out)
+    } }
+    if key != "command" && key != "entrypoint" && key != "test" {
+        if a is .List(x) { if b is .List(y) { let out = x.clone(); for n in y { out.push(n.clone()) }; return .List(out) } }
+    }
+    b.clone()
+}
+
+fn text_of(n: Node, what: str) -> str fails { Oops } { if n is .Text(s) { s.clone() } else { fail Oops { msg: "$what should be plain text" } } }
+
+fn texts_of(n: Node, what: str) -> Vec<str> fails { Oops } {
+    match n {
+        .Null => [],
+        .Text(s) => [s.clone()],
+        .List(l) => { let out: Vec<str> = []; for x in l { out.push(text_of(x, what)?) }; out }
+        .Dict(_) => fail Oops { msg: "$what should be a list" },
+    }
+}
+
+fn fields_of(n: Node, what: str) -> Vec<Field> fails { Oops } {
+    match n { .Null => [], .Dict(f) => f.clone(), _ => fail Oops { msg: "$what should be a map" } }
+}
+
+/// `{A: 1}` or `["A=1"]`; a name without a value has `None`.
+fn pairs_of(n: Node, what: str) -> Vec<(str, Option<str>)> fails { Oops } {
+    let out: Vec<(str, Option<str>)> = []
+    for f in fields_of(as_dict(n), what)? { out.push((f.key.clone(), if f.value is .Null { .None } else { .Some(text_of(f.value, "$what ${f.key}")?) })) }
+    out
+}
+
+fn yes_of(n: Node, what: str) -> bool fails { Oops } {
+    match std.text.ascii_lower_str(text_of(n, what)?) { "true" | "yes" | "on" => true, "false" | "no" | "off" => false, _ => fail Oops { msg: "$what should be true or false" } }
+}
+
+/// A command as a list, or as one line that is split as a shell would, without running one.
+fn command_of(n: Node, what: str) -> Vec<str> fails { Oops } { if n is .Text(s) { split_words(s.replace("\n", " ")) } else { texts_of(n, what)? } }
+
+fn number_of(n: Node, what: str) -> u64 fails { Oops } { std.num.parse_u64(text_of(n, what)?) ?? fail Oops { msg: "$what should be a number" } }
+
+/// "512m", "512mb" and "1GB" are all fine here.
+fn size_of_text(s: str, what: str) -> u64 fails { Oops } {
+    let low = std.text.ascii_lower_str(s)
+    if low.len() > 2 && (low.ends_with("kb") || low.ends_with("mb") || low.ends_with("gb")) { low = low[0..low.len() - 1].clone() }
+    parse_size(low) catch { e => fail Oops { msg: "$what: ${e.msg}" } }
+}
+
+pub struct BuildWish { pub context: str, pub file: str, pub args: Vec<str> = [] }
+pub struct Need { pub service: str, pub when: str = "service_started", pub required: bool = true }
+pub struct NetWish { pub key: str, pub name: str, pub external: bool = false, pub wish: NetworkWish = NetworkWish {} }
+pub struct VolumeWish { pub key: str, pub name: str, pub external: bool = false, pub labels: Map<str, str> = Map.new() }
+
+pub struct Service {
+    pub name: str
+    /// All of what to run but its image, if that is to be built, and the engine's own labels.
+    pub ask: Request
+    pub build: Option<BuildWish> = .None
+    pub needs_first: Vec<Need> = []
+    /// "missing", "always", "never" or "build".
+    pub pull: str = "missing"
+    pub profiles: Vec<str> = []
+    pub grace_secs: u64 = 10
+    /// Changes when anything in the file about it does.
+    pub mark: str = ""
+}
+
+pub struct Project { pub name: str, pub dir: str, pub files: Vec<str>, pub services: Vec<Service>, pub nets: Vec<NetWish>, pub volumes: Vec<VolumeWish>, pub tree: Node }
+
+fn not_yet(what: str) -> Oops { Oops { msg: "$what is not supported yet" } }
+
+/// "/abs", "./rel" and "~/x" as full paths.
+fn full_path(p: str, dir: str) -> str needs { std.sys.Host } {
+    if p.starts_with("~") { return std.path.normalize("${std.sys.Env.var("HOME") ?? "/root"}${p[1..p.len()]}") }
+    std.path.normalize(if p.starts_with("/") { p.clone() } else { "$dir/$p" })
+}
+
+/// A project's name as Docker makes it: lower case letters, digits, "-" and "_".
+pub fn project_name(s: str) -> str {
+    let out = ""
+    let low = std.text.ascii_lower_str(s)
+    for i in 0..low.len() {
+        let c = low.byte(i)
+        let word = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        if word || (!out.is_empty() && (c == '-' || c == '_')) { out.push(low[i..i + 1]) }
+    }
+    out
+}
+
+/// "8080:80", "127.0.0.1:8080:80/udp" and ranges such as "3000-3002:3000-3002".
+fn ports_of_text(s: str, what: str) -> Vec<Port> fails { Oops } {
+    let slash = s.find("/") ?? s.len()
+    let kind: str = if slash < s.len() { s[slash..s.len()].clone() } else { "" }
+    let p = s[0..slash].clone().split(":")
+    if p.len() < 2 { fail Oops { msg: "$what: port $s has no port on this machine; write HOST:$s (random ports are not supported yet)" } }
+    let (h, c) = (range_in(p[p.len() - 2]), range_in(p[p.len() - 1]))
+    let lead: str = if p.len() == 3 { "${p[0]}:" } else { "" }
+    let out: Vec<Port> = []
+    if h is .Some(a) { if c is .Some(b) {
+        if a.1 - a.0 != b.1 - b.0 { fail Oops { msg: "$what: the two ranges in port $s are not of one length" } }
+        for i in 0..a.1 - a.0 + 1 { out.push(parse_port("$lead${a.0 + i}:${b.0 + i}$kind")?) }
+        return out
+    } }
+    out.push(parse_port(s)?)
+    out
+}
+
+fn range_in(s: str) -> Option<(u64, u64)> {
+    let cut = s.find("-") ?? s.len()
+    let a = std.num.parse_u64(s[0..cut].clone()) ?? return .None
+    let b = if cut < s.len() { std.num.parse_u64(s[cut + 1..s.len()].clone()) ?? return .None } else { a }
+    if b < a || b > 65535 { .None } else { .Some((a, b)) }
+}
+
+struct Reader { project: str, dir: str, scope: Scope, nets: Vec<NetWish>, volumes: Vec<VolumeWish> }
+
+fn Reader.volume(r: Reader, key: str, what: str) -> str fails { Oops } {
+    for v in r.volumes { if v.key == key { return v.name.clone() } }
+    fail Oops { msg: "$what uses the volume $key, which the file does not have under volumes" }
+}
+
+/// One entry under a service's `volumes`.
+fn Reader.mount(r: Reader, n: Node, what: str, mut loose: Vec<str>) -> Bind needs { Kernel, std.sys.Host } fails { Oops } {
+    if n is .Text(s) {
+        let p = s.split(":")
+        if p.len() == 1 { loose.push(p[0].clone()); return Bind { from: "", to: std.path.normalize(p[0]) } }
+        if p.len() > 3 { fail Oops { msg: "$what: bad volume: $s" } }
+        let ro = false
+        if p.len() == 3 { for o in p[2].split(",") { match o { "ro" => { ro = true }, "rw" | "z" | "Z" | "cached" | "delegated" | "consistent" => {}, _ => fail not_yet("$what: the volume option $o") } } }
+        let own = p[0].starts_with(".") || p[0].starts_with("/") || p[0].starts_with("~")
+        let b = parse_bind("${if own { full_path(p[0], r.dir) } else { r.volume(p[0], what)? }}:${p[1]}")?
+        b.read_only = ro
+        return b
+    }
+    let b = Bind { from: "", to: "" }
+    let kind = "volume"
+    let must_exist = false
+    for f in fields_of(n, "$what: a volume")? {
+        match f.key {
+            "type" => { kind = text_of(f.value, "$what: type")? }
+            "source" => { b.from = text_of(f.value, "$what: source")? }
+            "target" => { b.to = std.path.normalize(text_of(f.value, "$what: target")?) }
+            "read_only" => { b.read_only = yes_of(f.value, "$what: read_only")? }
+            "consistency" => {}
+            "bind" => for g in fields_of(f.value, "$what: bind")? { if g.key == "create_host_path" { must_exist = !yes_of(g.value, "$what: create_host_path")? } else { fail not_yet("$what: bind ${g.key}") } },
+            _ => fail not_yet("$what: volume ${f.key}"),
+        }
+    }
+    if !b.to.starts_with("/") { fail Oops { msg: "$what: a volume needs a target that begins with /" } }
+    match kind {
+        "bind" => { if b.from.is_empty() { fail Oops { msg: "$what: a bind needs a source" } }; b.from = full_path(b.from, r.dir); if must_exist && !exists(b.from) { fail Oops { msg: "$what: ${b.from} is not there" } } }
+        "volume" => { if b.from.is_empty() { loose.push(b.to.clone()) } else { b.from = r.volume(b.from, what)? } }
+        _ => fail not_yet("$what: $kind volumes"),
+    }
+    b
+}
+
+fn Reader.health(r: Reader, n: Node, what: str) -> HealthConfig fails { Oops } {
+    let _ = r
+    let h = HealthConfig {}
+    for f in fields_of(n, what)? {
+        let w = "$what ${f.key}"
+        match f.key {
+            "test" => { h.probe = .Some(if f.value is .Text(s) { ["CMD-SHELL", s.clone()] } else { texts_of(f.value, w)? }) }
+            "interval" => { h.interval = span_ns(text_of(f.value, w)?)? }
+            "timeout" => { h.timeout = span_ns(text_of(f.value, w)?)? }
+            "start_period" => { h.start_period = span_ns(text_of(f.value, w)?)? }
+            "start_interval" => { h.start_interval = span_ns(text_of(f.value, w)?)? }
+            "retries" => { h.retries = .Some(number_of(f.value, w)?.to_i64()) }
+            "disable" => if yes_of(f.value, w)? { h.probe = .Some(["NONE"]) },
+            _ => fail not_yet(w),
+        }
+    }
+    h
+}
+
+fn Reader.build(r: Reader, n: Node, what: str) -> BuildWish needs { std.sys.Host } fails { Oops } {
+    if n is .Text(s) { let c = full_path(s, r.dir); return BuildWish { context: c.clone(), file: "$c/Dockerfile" } }
+    let b = BuildWish { context: r.dir.clone(), file: "Dockerfile" }
+    for f in fields_of(n, what)? {
+        let w = "$what ${f.key}"
+        match f.key {
+            "context" => { b.context = full_path(text_of(f.value, w)?, r.dir) }
+            "dockerfile" => { b.file = text_of(f.value, w)? }
+            "args" => for p in pairs_of(f.value, w)? { if p.1.clone() is .Some(v) { b.args.push("${p.0}=$v") } else if r.scope.look(p.0) is .Some(v) { b.args.push("${p.0}=$v") } },
+            _ => fail not_yet(w),
+        }
+    }
+    if b.context.contains("://") { fail not_yet("$what: a context on the network") }
+    b.file = full_path(b.file, b.context)
+    b
+}
+
+fn Reader.service(r: Reader, name: str, n: Node) -> Service needs { Kernel, std.sys.Host } fails { Oops } {
+    let q = Request { image: "" }
+    let s = Service { name: name.clone(), ask: Request { image: "" } }
+    let env: Vec<str> = []
+    let own_env: Vec<str> = []
+    let on: Vec<Field> = [Field { key: "default", value: .Null }]
+    let mode = ""
+    let loose: Vec<str> = []
+    for f in fields_of(n, "service $name")? {
+        let w = "service $name: ${f.key}"
+        let v = f.value.clone()
+        if f.key.starts_with("x-") { continue }
+        match f.key {
+            "image" => { q.image = text_of(v, w)? }
+            "build" => { s.build = .Some(r.build(v, w)?) }
+            "command" => { if !(v is .Null) { q.argv = command_of(v, w)? } }
+            "entrypoint" => { if !(v is .Null) { q.entrypoint = .Some(command_of(v, w)?) } }
+            "environment" => for p in pairs_of(v, w)? { if p.1.clone() is .Some(x) { set_env(mut own_env, "${p.0}=$x") } else if r.scope.look(p.0) is .Some(x) { set_env(mut own_env, "${p.0}=$x") } },
+            "env_file" => {
+                let list: Vec<Node> = if v is .List(l) { l.clone() } else { [v.clone()] }
+                for e in list {
+                    let path = ""
+                    let must = true
+                    if e is .Text(t) { path = t.clone() } else { for g in fields_of(e, w)? { match g.key { "path" => { path = text_of(g.value, w)? }, "required" => { must = yes_of(g.value, w)? }, _ => fail not_yet("$w ${g.key}") } } }
+                    let at = full_path(path, r.dir)
+                    if !exists(at) { if must { fail Oops { msg: "$w: $at is not there" } }; continue }
+                    for p in read_env(read_file(at)?, r.scope, at)? { if p.1.clone() is .Some(x) { set_env(mut env, "${p.0}=$x") } else if r.scope.look(p.0) is .Some(x) { set_env(mut env, "${p.0}=$x") } }
+                }
+            }
+            "ports" => {
+                let list: Vec<Node> = if v is .List(l) { l.clone() } else { [] }
+                for e in list {
+                    let text = ""
+                    if e is .Text(t) { text = t.clone() } else {
+                        let (ip, host, inside, kind) = ("", "", "", "tcp")
+                        for g in fields_of(e, w)? {
+                            let x = text_of(g.value, "$w ${g.key}")?
+                            match g.key { "target" => { inside = x }, "published" => { host = x }, "host_ip" => { ip = "$x:" }, "protocol" => { kind = x }, "mode" | "name" | "app_protocol" => {}, _ => fail not_yet("$w ${g.key}") }
+                        }
+                        text = if host.is_empty() { inside } else { "$ip$host:$inside/$kind" }
+                    }
+                    for p in ports_of_text(text, "service $name")? { if !q.ports.contains(p) { q.ports.push(p.clone()) } }
+                }
+            }
+            "volumes" => {
+                let list: Vec<Node> = if v is .List(l) { l.clone() } else { [] }
+                for e in list {
+                    let b = r.mount(e, "service $name", mut loose)?
+                    // One without a name keeps its own from one `up` to the next.
+                    if b.from.is_empty() { b.from = "${r.project}_${name}_${sha256_hex(std.bytes.of_str(b.to))[0..12]}" }
+                    let left: Vec<Bind> = []
+                    for o in q.binds { if o.to != b.to { left.push(o.clone()) } }
+                    left.push(b)
+                    q.binds = left
+                }
+            }
+            "networks" => { on = fields_of(as_dict(v), w)?; if on.len() == 0 { on = [Field { key: "default", value: .Null }] } }
+            "network_mode" => { mode = text_of(v, w)? }
+            "depends_on" => for d in fields_of(as_dict(v), w)? {
+                let need = Need { service: d.key.clone() }
+                for g in fields_of(d.value, w)? {
+                    match g.key {
+                        "condition" => { need.when = text_of(g.value, w)? }
+                        "required" => { need.required = yes_of(g.value, w)? }
+                        "restart" => if yes_of(g.value, w)? { fail not_yet("$w ${d.key}: restart") },
+                        _ => fail not_yet("$w ${g.key}"),
+                    }
+                }
+                if need.when != "service_started" && need.when != "service_healthy" && need.when != "service_completed_successfully" { fail Oops { msg: "$w ${d.key}: unknown condition ${need.when}" } }
+                s.needs_first.push(need)
+            },
+            "restart" => { q.restart = parse_restart(text_of(v, w)?)? }
+            "healthcheck" => { q.health = .Some(r.health(v, w)?) }
+            "labels" => for p in pairs_of(v, w)? { q.labels.insert(p.0.clone(), p.1.clone() ?? "") },
+            "container_name" => { q.name = text_of(v, w)? }
+            "working_dir" => { q.cwd = text_of(v, w)? }
+            "user" => { q.user = text_of(v, w)? }
+            "hostname" => { q.hostname = text_of(v, w)? }
+            "cap_add" => { q.cap_add = texts_of(v, w)? }
+            "cap_drop" => { q.cap_drop = texts_of(v, w)? }
+            "read_only" => { q.read_only = yes_of(v, w)? }
+            "privileged" => { q.privileged = yes_of(v, w)? }
+            "security_opt" => for o in texts_of(v, w)? { if o == "no-new-privileges" || o == "no-new-privileges:true" { q.no_new_privs = true } else { fail not_yet("$w $o") } },
+            "mem_limit" => { q.limits.memory = size_of_text(text_of(v, w)?, w)? }
+            "cpus" => { q.limits.milli_cpus = parse_cpus(text_of(v, w)?)? }
+            "pids_limit" => { q.limits.pids = number_of(v, w)? }
+            "extra_hosts" => { if v is .Dict(_) { for p in pairs_of(v, w)? { q.extra_hosts.push("${p.0}=${p.1.clone() ?? ""}") } } else { q.extra_hosts = texts_of(v, w)? } }
+            "tty" => { q.tty = yes_of(v, w)? }
+            "stdin_open" => { q.interactive = yes_of(v, w)? }
+            "stop_signal" => { q.stop_signal = text_of(v, w)? }
+            "stop_grace_period" => { s.grace_secs = (parse_span(text_of(v, w)?)? + 999) / 1000 }
+            "profiles" => { s.profiles = texts_of(v, w)? }
+            "pull_policy" => {
+                s.pull = text_of(v, w)?
+                if s.pull == "if_not_present" { s.pull = "missing" }
+                if s.pull != "missing" && s.pull != "always" && s.pull != "never" && s.pull != "build" { fail not_yet("$w ${s.pull}") }
+            }
+            "platform" => { let p = text_of(v, w)?; if p != "linux/amd64" && p != "linux" { fail not_yet("$w $p") } }
+            "deploy" => for g in fields_of(v, w)? {
+                match g.key {
+                    "replicas" => if text_of(g.value, w)? != "1" { fail not_yet("$w: more than one replica") },
+                    "resources" => for k in fields_of(g.value, w)? {
+                        if k.key == "reservations" { continue }
+                        if k.key != "limits" { fail not_yet("$w resources ${k.key}") }
+                        for l in fields_of(k.value, w)? {
+                            match l.key {
+                                "memory" => { q.limits.memory = size_of_text(text_of(l.value, w)?, w)? }
+                                "cpus" => { q.limits.milli_cpus = parse_cpus(text_of(l.value, w)?)? }
+                                "pids" => { q.limits.pids = number_of(l.value, w)? }
+                                _ => fail not_yet("$w limits ${l.key}"),
+                            }
+                        }
+                    },
+                    _ => fail not_yet("$w ${g.key}"),
+                }
+            },
+            "scale" => if text_of(v, w)? != "1" { fail not_yet("$w: more than one") },
+            "init" => if yes_of(v, w)? { fail not_yet(w) },
+            "logging" => for g in fields_of(v, w)? {
+                if g.key == "driver" { let d = text_of(g.value, w)?; if d != "json-file" && d != "local" { fail not_yet("$w driver $d") } }
+                else { std.sys.Stdio.eprintln("bctl: $w ${g.key} has no effect: logs are not cut to size yet") }
+            },
+            // These say something to other tools, or to people.
+            "expose" | "develop" | "annotations" => {}
+            _ => fail not_yet(w),
+        }
+    }
+    for e in own_env { set_env(mut env, e) }
+    q.env = env.clone()
+    if q.image.is_empty() { if s.build.is_none() { fail Oops { msg: "service $name has neither image nor build" } }; q.image = "${r.project}-$name" }
+    if !mode.is_empty() {
+        if mode != "bridge" && mode != "none" && mode != "host" { fail not_yet("service $name: network_mode $mode") }
+        if n.get("networks").is_some() { fail Oops { msg: "service $name has both networks and network_mode" } }
+        q.net = mode
+    } else {
+        // The main network is the first with a way out, as that is where published ports lead.
+        let (open, shut_in): (Vec<Link>, Vec<Link>) = ([], [])
+        for o in on {
+            let l = Link { network: "", aliases: [name.clone()] }
+            for g in fields_of(o.value, "service $name: network ${o.key}")? {
+                match g.key {
+                    "aliases" => for a in texts_of(g.value, "service $name: aliases")? { if !l.aliases.contains(a) { l.aliases.push(a.clone()) } },
+                    "ipv4_address" => { l.ip = text_of(g.value, "service $name: ipv4_address")? }
+                    "priority" => {}
+                    _ => fail not_yet("service $name: network ${g.key}"),
+                }
+            }
+            let hit = false
+            for w in r.nets { if w.key == o.key { hit = true; l.network = w.name.clone(); if w.wish.internal { shut_in.push(l.clone()) } else { open.push(l.clone()) } } }
+            if !hit { fail Oops { msg: "service $name uses the network ${o.key}, which the file does not have under networks" } }
+        }
+        for l in shut_in { open.push(l.clone()) }
+        q.net = open[0].network.clone()
+        q.links = open
+    }
+    let told = render(n, 0)
+    for e in env { told.push("\n"); told.push(e) }
+    for l in q.links { told.push("\n${l.network}") }
+    for b in q.binds { told.push("\n${b.from}") }
+    s.mark = sha256_hex(std.bytes.of_str(told))
+    s.ask = q
+    s
+}
+
+/// The project in a compose file that has been merged and filled in.
+pub fn read_project(tree: Node, name: str, dir: str, files: Vec<str>, scope: Scope) -> Project needs { Kernel, std.sys.Host } fails { Oops } {
+    for f in fields_of(tree, "the compose file")? {
+        match f.key { "version" | "name" | "services" | "networks" | "volumes" => {}, _ => if !f.key.starts_with("x-") { fail not_yet("${f.key} in a compose file") } }
+    }
+    let r = Reader { project: name.clone(), dir: dir.clone(), scope: Scope { file: scope.file.clone() }, nets: [], volumes: [] }
+    for f in fields_of(tree.get("networks") ?? .Null, "networks")? {
+        let w = NetWish { key: f.key.clone(), name: "${name}_${f.key}" }
+        let named = false
+        for g in fields_of(f.value, "network ${f.key}")? {
+            let what = "network ${f.key}: ${g.key}"
+            match g.key {
+                "name" => { w.name = text_of(g.value, what)?; named = true }
+                "external" => { w.external = yes_of(g.value, what)? }
+                "internal" => { w.wish.internal = yes_of(g.value, what)? }
+                "driver" => { let d = text_of(g.value, what)?; if d != "bridge" && d != "default" { fail not_yet("$what $d") } }
+                "attachable" => {}
+                "labels" => for p in pairs_of(g.value, what)? { w.wish.labels.insert(p.0.clone(), p.1.clone() ?? "") },
+                "ipam" => for h in fields_of(g.value, what)? {
+                    if h.key == "driver" { if text_of(h.value, what)? != "default" { fail not_yet("$what driver") }; continue }
+                    if h.key != "config" { fail not_yet("$what ${h.key}") }
+                    if h.value is .List(l) {
+                        if l.len() > 1 { fail not_yet("$what: more than one range") }
+                        for x in l { for k in fields_of(x, what)? { match k.key { "subnet" => { w.wish.subnet = text_of(k.value, what)? }, "gateway" => { w.wish.gateway = text_of(k.value, what)? }, _ => fail not_yet("$what ${k.key}") } } }
+                    } else { fail Oops { msg: "$what config should be a list" } }
+                },
+                _ => if !g.key.starts_with("x-") { fail not_yet(what) },
+            }
+        }
+        if w.external && !named { w.name = f.key.clone() }
+        r.nets.push(w)
+    }
+    let own_default = false
+    for w in r.nets { if w.key == "default" { own_default = true } }
+    if !own_default { r.nets.push(NetWish { key: "default", name: "${name}_default" }) }
+    for f in fields_of(tree.get("volumes") ?? .Null, "volumes")? {
+        let w = VolumeWish { key: f.key.clone(), name: "${name}_${f.key}" }
+        let named = false
+        for g in fields_of(f.value, "volume ${f.key}")? {
+            let what = "volume ${f.key}: ${g.key}"
+            match g.key {
+                "name" => { w.name = text_of(g.value, what)?; named = true }
+                "external" => { w.external = yes_of(g.value, what)? }
+                "driver" => { let d = text_of(g.value, what)?; if d != "local" { fail not_yet("$what $d") } }
+                "labels" => for p in pairs_of(g.value, what)? { w.labels.insert(p.0.clone(), p.1.clone() ?? "") },
+                _ => if !g.key.starts_with("x-") { fail not_yet(what) },
+            }
+        }
+        if w.external && !named { w.name = f.key.clone() }
+        r.volumes.push(w)
+    }
+    let services: Vec<Service> = []
+    for f in fields_of(tree.get("services") ?? .Null, "services")? {
+        if !valid_name(f.key) { fail Oops { msg: "bad service name: ${f.key}" } }
+        services.push(r.service(f.key, f.value)?)
+    }
+    if services.len() == 0 { fail Oops { msg: "the compose file has no services" } }
+    for s in services { for d in s.needs_first { let hit = false; for o in services { if o.name == d.service { hit = true } }; if !hit { fail Oops { msg: "service ${s.name} depends on ${d.service}, which the file does not have" } } } }
+    Project { name: name.clone(), dir: dir.clone(), files: files.clone(), services, nets: r.nets.clone(), volumes: r.volumes.clone(), tree: tree.clone() }
+}
+
+/// How many services have to be there first, one after the other; an error if that never ends.
+pub fn Project.depth(p: Project, name: str, seen: u64) -> u64 fails { Oops } {
+    if seen > p.services.len() { fail Oops { msg: "the services depend on one another in a circle ($name is in it)" } }
+    let most: u64 = 0
+    for s in p.services { if s.name == name { for d in s.needs_first { most = std.num.max(most, p.depth(d.service, seen + 1)? + 1) } } }
+    most
+}
+
+/// A tree as YAML again.
+pub fn render(n: Node, depth: u64) -> str {
+    let pad = ""
+    for _ in 0..depth { pad.push("  ") }
+    match n {
+        .Null => "null\n",
+        .Text(s) => "${quoted(s)}\n",
+        .List(l) => {
+            if l.len() == 0 { return "[]\n" }
+            let out = "\n"
+            for x in l { out.push("$pad- ${render(x, depth + 1).trim_start()}") }
+            out
+        }
+        .Dict(f) => {
+            if f.len() == 0 { return "{}\n" }
+            let out = "\n"
+            for x in f { out.push("$pad${quoted(x.key)}: ${render(x.value, depth + 1)}") }
+            out
+        }
+    }
+}
+
+/// Text that YAML could take for something else goes in quotes.
+fn quoted(s: str) -> str {
+    let words: Vec<str> = ["true", "false", "yes", "no", "on", "off", "null", "y", "n"]
+    let plain = !s.is_empty() && !words.contains(std.text.ascii_lower_str(s))
+    for i in 0..s.len() { let c = s.byte(i); if !(is_name_byte(c) || c == '/' || ((c == '.' || c == '-') && i > 0)) { plain = false } }
+    if plain && s.byte(0) >= '0' && s.byte(0) <= '9' { plain = false }
+    if plain { s.clone() } else { std.json.encode(s) }
+}
+
+test "variables in a compose file" {
+    provide { std.sys.Host } {
+        let v = Scope { file: Map.new() }
+        v.file.insert("BLOODY_A", "1")
+        v.file.insert("BLOODY_E", "")
+        assert fill("x$${BLOODY_A}y$$BLOODY_A.", v, "t")? == "x1y1."
+        assert fill("$${BLOODY_N:-d$${BLOODY_A}}", v, "t")? == "d1" && fill("$${BLOODY_E:-d}", v, "t")? == "d" && fill("$${BLOODY_E-d}", v, "t")? == ""
+        assert fill("$${BLOODY_A:+on}$${BLOODY_N:+off}", v, "t")? == "on" && fill("5$$$$", v, "t")? == "5$$"
+        assert (try fill("$${BLOODY_N:?give it}", v, "t")).is_err() && (try fill("$${BLOODY_A", v, "t")).is_err()
+    }
+}
+
+test "lines of an env file" {
+    provide { std.sys.Host } {
+        let v = Scope { file: Map.new() }
+        let l = read_env("# c\nBLOODY_X=1 # one\nexport BLOODY_Y=\"a b\\n$${BLOODY_X}\"\nBLOODY_Z='$$raw'\nBLOODY_W\n", v, "t")?
+        assert l == [("BLOODY_X", .Some("1")), ("BLOODY_Y", .Some("a b\n1")), ("BLOODY_Z", .Some("$$raw")), ("BLOODY_W", .None)]
+    }
+}
+
+test "merging and aliases" {
+    let a = read_yaml("x: &b {A: '1', B: '2'}\ns:\n  environment:\n    <<: *b\n    B: '3'\n  command: [a, b]\n  ports: ['1:1']\n", "t")?
+    let b = read_yaml("s:\n  environment: [C=4]\n  command: [c]\n  ports: ['2:2']\n", "t")?
+    let s = merge(a, b, "").get("s") ?? .Null
+    assert pairs_of(s.get("environment") ?? .Null, "t")? == [("A", .Some("1")), ("B", .Some("3")), ("C", .Some("4"))]
+    assert texts_of(s.get("command") ?? .Null, "t")? == ["c"] && texts_of(s.get("ports") ?? .Null, "t")? == ["1:1", "2:2"]
+    assert render(read_yaml(render(a, 0), "t")?, 0) == render(a, 0)
+}
+
+test "ports and names" {
+    assert ports_of_text("127.0.0.1:3000-3001:80-81/udp", "t")? == [Port { host_ip: "127.0.0.1", host: 3000, inside: 80, proto: "udp" }, Port { host_ip: "127.0.0.1", host: 3001, inside: 81, proto: "udp" }]
+    assert (try ports_of_text("80", "t")).is_err() && (try ports_of_text("1-2:1-3", "t")).is_err()
+    assert project_name("My App.v2") == "myappv2" && project_name("-x_1") == "x_1"
+}

@@ -1,0 +1,465 @@
+/// `bctl compose`: runs the services of a compose file as one project. It labels what it makes as
+/// Docker's own compose does, so that other tools know the containers for a project's.
+namespace bloody
+
+const PROJECT: str = "com.docker.compose.project"
+const SERVICE: str = "com.docker.compose.service"
+const MARK: str = "com.docker.compose.config-hash"
+
+const COMPOSE_USAGE: str = """
+bctl compose [-f FILE]... [-p NAME] [--profile P]... [--env-file FILE] COMMAND
+
+  up [-d] [--build] [--wait] [--force-recreate] [--remove-orphans] [SERVICE...]
+  down [-v] [--remove-orphans]     stop and remove the containers and networks, -v volumes too
+  ps [-a] [-q] | logs [-f] [-n LINES] [SERVICE...]
+  start | stop | restart [-t SECONDS] [SERVICE...]
+  exec [-T] [-u USER] [-w DIR] [-e K=V] SERVICE CMD...
+  pull | build [--no-cache] [SERVICE...]
+  config [-q | --services | --volumes | --images]
+"""
+
+/// What comes before the command.
+struct Where { files: Vec<str> = [], name: str = "", profiles: Vec<str> = [], env_file: str = "", dir: str = "" }
+
+fn current_dir() -> str needs { Kernel } fails { Oops } { read_link("/proc/self/cwd")? }
+
+/// The compose file here or in the nearest folder above, and the one that goes on top of it.
+fn seek_files() -> Vec<str> needs { Kernel } fails { Oops } {
+    let dir = current_dir()?
+    while true {
+        for n in ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"] {
+            let lead: str = if dir == "/" { "" } else { dir.clone() }
+            if !exists("$lead/$n") { continue }
+            let out: Vec<str> = ["$lead/$n"]
+            for o in ["compose.override.yaml", "compose.override.yml", "docker-compose.override.yml", "docker-compose.override.yaml"] { if exists("$lead/$o") { out.push("$lead/$o"); break } }
+            return out
+        }
+        if dir == "/" { break }
+        dir = split_name(dir).0
+    }
+    fail Oops { msg: "no compose.yaml or docker-compose.yml here or in a folder above" }
+}
+
+fn open_project(mut w: Where) -> Project needs { Kernel, std.sys.Host } fails { Oops } {
+    let here = current_dir()?
+    let files: Vec<str> = []
+    if w.files.len() == 0 { if std.sys.Env.var("COMPOSE_FILE") is .Some(v) { for f in v.split(":") { w.files.push(f.clone()) } } }
+    for f in w.files { files.push(full_path(f, here)) }
+    if files.len() == 0 { files = seek_files()? }
+    let dir: str = if w.dir.is_empty() { split_name(files[0]).0 } else { full_path(w.dir, here) }
+    let scope = Scope { file: Map.new() }
+    let env_file: str = if w.env_file.is_empty() { "$dir/.env" } else { full_path(w.env_file, here) }
+    if exists(env_file) { for p in read_env(read_file(env_file)?, scope, env_file)? { if p.1.clone() is .Some(v) { scope.file.insert(p.0.clone(), v.clone()) } } }
+    else if !w.env_file.is_empty() { fail Oops { msg: "$env_file is not there" } }
+    if w.profiles.len() == 0 { if scope.look("COMPOSE_PROFILES") is .Some(v) { for p in v.split(",") { if !p.is_empty() { w.profiles.push(p.clone()) } } } }
+    let tree: Node = .Null
+    for f in files {
+        if !exists(f) { fail Oops { msg: "$f is not there" } }
+        let one = fill_all(read_yaml(read_file(f)?, f)?, scope, f)?
+        tree = if tree is .Null { one } else { merge(tree, one, "") }
+    }
+    let name = w.name.clone()
+    if name.is_empty() { name = scope.look("COMPOSE_PROJECT_NAME") ?? "" }
+    if name.is_empty() { if tree.get("name") is .Some(n) { name = text_of(n, "name")? } }
+    if name.is_empty() { name = split_name(dir).1 }
+    let clean = project_name(name)
+    if clean.is_empty() { fail Oops { msg: "no project name can be made of \"$name\"; give one with -p" } }
+    read_project(tree, clean, dir, files, scope)?
+}
+
+/// The services a command is about: those named, or all whose profiles are asked for. With `along`,
+/// those they need too. In the order in which they start.
+fn chosen(p: Project, names: Vec<str>, w: Where, along: bool) -> Vec<Service> fails { Oops } {
+    let want: Set<str> = Set.new()
+    for n in names { let hit = false; for s in p.services { if s.name == n { hit = true } }; if !hit { fail Oops { msg: "no such service: $n" } }; want.insert(n.clone()) }
+    if names.len() == 0 { for s in p.services { let on = s.profiles.len() == 0 || w.profiles.contains("*"); for q in s.profiles { if w.profiles.contains(q) { on = true } }; if on { want.insert(s.name.clone()) } } }
+    let more = along
+    while more {
+        more = false
+        for s in p.services { if want.contains(s.name) { for d in s.needs_first { if d.required && want.insert(d.service.clone()) { more = true } } } }
+    }
+    let out: Vec<Service> = []
+    for level in 0..p.services.len() { for s in p.services { if want.contains(s.name) && p.depth(s.name, 0)? == level { out.push(s.clone()) } } }
+    if out.len() == 0 { fail Oops { msg: "no service is chosen; all are in profiles that are not asked for" } }
+    out
+}
+
+fn boxes_of(project: str) -> Vec<Container> needs { Kernel, std.sys.Host } fails { Oops } {
+    let out: Vec<Container> = []
+    for c in all_containers()? { if c.spec.labels.lookup(PROJECT) == .Some(project.clone()) { out.push(c.clone()) } }
+    out.sort_by { a, b => a.spec.name.cmp(b.spec.name) }
+    out
+}
+
+fn service_of(c: Container) -> str { c.spec.labels.lookup(SERVICE) ?? "" }
+
+fn box_of(project: str, service: str) -> Option<Container> needs { Kernel, std.sys.Host } fails { Oops } {
+    for c in boxes_of(project)? { if service_of(c) == service { return .Some(c.clone()) } }
+    .None
+}
+
+fn tell(line: str) needs { std.sys.Host } { std.sys.Stdio.eprintln(" $line") }
+
+pub fn cmd_compose(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Oops } {
+    let a = Args.new(argv)
+    let w = Where {}
+    while a.option() is .Some(o) {
+        match o {
+            "-f" | "--file" => w.files.push(a.value(o)?),
+            "-p" | "--project-name" => { w.name = a.value(o)? }
+            "--profile" => w.profiles.push(a.value(o)?),
+            "--env-file" => { w.env_file = a.value(o)? }
+            "--project-directory" => { w.dir = a.value(o)? }
+            "-h" | "--help" => { say(COMPOSE_USAGE)?; return 0 }
+            _ => fail unknown(o),
+        }
+    }
+    let left = a.rest()
+    if left.len() == 0 || left[0] == "help" { say(COMPOSE_USAGE)?; return 0 }
+    let b = Args.new(left)
+    match left[0] {
+        "up" => return compose_up(mut w, mut b)?,
+        "down" => compose_down(mut w, mut b)?,
+        "ps" => compose_ps(mut w, mut b)?,
+        "logs" => compose_logs(mut w, mut b)?,
+        "start" | "stop" | "restart" => compose_again(left[0], mut w, mut b)?,
+        "exec" => return compose_exec(mut w, mut b)?,
+        "pull" | "build" => {
+            let fresh = false
+            while b.option() is .Some(o) { if o == "--no-cache" && left[0] == "build" { fresh = true } else if o != "-q" && o != "--quiet" { fail unknown(o) } }
+            let p = open_project(mut w)?
+            for s in chosen(p, b.rest(), w, false)? {
+                if left[0] == "build" { if s.build.is_some() { build_service(s, fresh)? } }
+                else if s.build.is_none() { tell("Image ${s.ask.image}  Pulling"); let _ = pull(s.ask.image, Teller {})? }
+            }
+        }
+        "config" => {
+            let what = ""
+            while b.option() is .Some(o) { match o { "-q" | "--quiet" | "--services" | "--volumes" | "--images" => { what = o.clone() }, _ => fail unknown(o) } }
+            let p = open_project(mut w)?
+            let _ = p.depth(p.services[0].name, 0)?
+            for s in p.services { let _ = p.depth(s.name, 0)? }
+            match what {
+                "" => { let f = fields_of(p.tree, "")?; let named: Vec<Field> = [Field { key: "name", value: .Text(p.name.clone()) }]; for x in f { if x.key != "name" { named.push(x.clone()) } }; say(render(.Dict(named), 0).trim())? }
+                "--services" => for s in chosen(p, [], w, true)? { say(s.name)? },
+                "--volumes" => for v in p.volumes { say(v.key)? },
+                "--images" => for s in chosen(p, [], w, true)? { say(s.ask.image)? },
+                _ => {}
+            }
+        }
+        _ => fail Oops { msg: "bctl compose does not have ${left[0]} (try bctl compose help)" },
+    }
+    0
+}
+
+fn build_service(s: Service, fresh: bool) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Oops } {
+    let b = s.build.clone() ?? fail Oops { msg: "service ${s.name} has nothing to build" }
+    tell("Image ${s.ask.image}  Building")
+    let id = build(b.context, b.file, b.args, fresh) catch { e => fail Oops { msg: "service ${s.name}: ${e.msg}", code: e.code } }
+    set_tag(s.ask.image, id)?
+}
+
+/// Makes the networks and volumes the chosen services use, unless they are there.
+fn make_shared(p: Project, services: Vec<Service>) needs { Kernel, std.sys.Host } fails { Oops } {
+    let have: Vec<str> = []
+    for n in all_networks()? { have.push(n.name.clone()) }
+    for w in p.nets {
+        let used = false
+        for s in services { for l in s.ask.links { if l.network == w.name { used = true } } }
+        if !used || have.contains(w.name) { continue }
+        if w.external { fail Oops { msg: "network ${w.name} is external, so it must be there already; make it with: bctl network create ${w.name}" } }
+        let wish = w.wish.clone()
+        wish.labels.insert(PROJECT.clone(), p.name.clone())
+        wish.labels.insert("com.docker.compose.network", w.key.clone())
+        let _ = make_network(w.name, wish)?
+        tell("Network ${w.name}  Created")
+    }
+    for s in services { for b in s.ask.binds {
+        if b.from.starts_with("/") || exists(volume_dir(b.from)) { continue }
+        let labels: Map<str, str> = Map.new()
+        for w in p.volumes { if w.name == b.from {
+            if w.external { fail Oops { msg: "volume ${w.name} is external, so it must be there already; make it with: bctl volume create ${w.name}" } }
+            labels = w.labels.clone()
+            labels.insert("com.docker.compose.volume", w.key.clone())
+        } }
+        labels.insert(PROJECT.clone(), p.name.clone())
+        let _ = make_volume(b.from, labels)?
+        tell("Volume ${b.from}  Created")
+    } }
+}
+
+/// Waits until what `s` needs is as far as it asks for.
+fn wait_needs(p: Project, s: Service) needs { Kernel, std.sys.Host } fails { Oops } {
+    for d in s.needs_first {
+        let .Some(c) = box_of(p.name, d.service)? else { if d.required { fail Oops { msg: "service ${s.name} needs ${d.service}, which is not there" } }; continue }
+        if d.when == "service_healthy" { tell("Container ${c.spec.name}  Waiting"); wait_healthy(c.spec.id)?; tell("Container ${c.spec.name}  Healthy") }
+        if d.when == "service_completed_successfully" {
+            tell("Container ${c.spec.name}  Waiting")
+            let code = wait_exit(c.spec.id, 0)? ?? 0
+            if code != 0 { fail Oops { msg: "service ${d.service} was to finish well before ${s.name}, but ended with exit code $code" } }
+        }
+    }
+}
+
+fn wait_healthy(id: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    while true {
+        let c = read_container(id)?
+        if c.spec.health.is_none() { fail Oops { msg: "container ${c.spec.name} has no healthcheck, so nobody can wait until it is healthy" } }
+        if !c.state.is_up() { fail Oops { msg: "container ${c.spec.name} stopped with exit code ${c.state.exit_code} before it was healthy" } }
+        let h = (health_of(c) ?? HealthState {}).Status.clone()
+        if h == "healthy" { return }
+        if h == "unhealthy" { fail Oops { msg: "container ${c.spec.name} is unhealthy" } }
+        std.time.sleep(std.time.millis(50))
+    }
+}
+
+/// A container whose log is shown, and from where on.
+struct Shown { id: str, title: str, from: i64 }
+
+fn compose_up(mut w: Where, mut a: Args) -> i32 needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Oops } {
+    let (detach, rebuild, wait, again, orphans, deps, pull_all) = (false, false, false, false, false, true, false)
+    let grace: Option<u64> = .None
+    while a.option() is .Some(o) {
+        match o {
+            "-d" | "--detach" => { detach = true }
+            "--build" => { rebuild = true }
+            "--wait" => { wait = true; detach = true }
+            "--force-recreate" => { again = true }
+            "--remove-orphans" => { orphans = true }
+            "--no-deps" => { deps = false }
+            "--pull" => { let v = a.value(o)?; if v == "always" { pull_all = true } else if v != "missing" { fail Oops { msg: "--pull wants always or missing" } } }
+            "-t" | "--timeout" => { grace = .Some(std.num.parse_u64(a.value(o)?) ?? 10) }
+            _ => fail unknown(o),
+        }
+    }
+    let p = open_project(mut w)?
+    let list = chosen(p, a.rest(), w, deps)?
+    for s in list {
+        let have = find_image(s.ask.image)?.is_some()
+        if s.build.is_some() { if rebuild || !have || s.pull == "build" { build_service(s, false)? } }
+        else if pull_all || s.pull == "always" || !have {
+            if s.pull == "never" { fail Oops { msg: "service ${s.name}: image ${s.ask.image} is not here, and pull_policy is never" } }
+            tell("Image ${s.ask.image}  Pulling")
+            let _ = pull(s.ask.image, Teller {})?
+        }
+    }
+    make_shared(p, list)?
+    let strays: Vec<Container> = []
+    for c in boxes_of(p.name)? { let known = false; for s in p.services { if s.name == service_of(c) { known = true } }; if !known { strays.push(c.clone()) } }
+    if orphans { stop_and_remove(strays, .None)? }
+    else if strays.len() > 0 { let n: Vec<str> = []; for c in strays { n.push(c.spec.name.clone()) }; tell("Containers no longer in the file: ${std.text.join(n, ", ")} (--remove-orphans removes them)") }
+
+    let shown: Vec<Shown> = []
+    for s in list {
+        let img = need_image(s.ask.image)?
+        let old = box_of(p.name, s.name)?
+        if old is .Some(c) {
+            if again || c.spec.labels.lookup(MARK) != .Some(s.mark.clone()) || c.spec.image_id != img.id {
+                tell("Container ${c.spec.name}  Recreating")
+                let _ = stop_container(c.spec.id, grace ?? s.grace_secs)?
+                let _ = remove_container(c.spec.id, true)?
+                old = .None
+            }
+        }
+        let id: str = if old is .Some(c) { c.spec.id.clone() } else { create_from(request_of(p, s), img)? }
+        let c = read_container(id)?
+        if c.state.is_up() { tell("Container ${c.spec.name}  Running"); shown.push(Shown { id: id.clone(), title: c.spec.name.clone(), from: log_size(id) }); continue }
+        wait_needs(p, s)?
+        shown.push(Shown { id: id.clone(), title: c.spec.name.clone(), from: log_size(id) })
+        start_detached(id)?
+        tell("Container ${c.spec.name}  Started")
+    }
+    if wait { for x in shown { if read_container(x.id)?.spec.health.is_some() { wait_healthy(x.id)? } } }
+    if detach { return 0 }
+    // In the foreground until everything has stopped or somebody interrupts.
+    let readers = show_logs(shown, true, .None, true, widest(shown))?
+    let signals = catch_signals()
+    let code: i32 = 0
+    while true {
+        if poll_for([signals], 1, 300)[0] {
+            if next_signal(signals) is .Some(28) { continue }
+            std.sys.Stdio.eprintln("")
+            stop_levels(p, boxes_of(p.name)?, grace, false)?
+            code = 130
+            break
+        }
+        let up = false
+        for x in shown { if (try read_container(x.id)) is .Ok(c) { if c.state.is_up() { up = true } } }
+        if !up { break }
+    }
+    for r in readers { let _ = try wait_for(r) }
+    code
+}
+
+fn log_size(id: str) -> i64 needs { Kernel, std.sys.Host } { if lstat("${home_of(id)}/log.json") is .Some(m) { m.size.to_i64() } else { 0 } }
+
+fn request_of(p: Project, s: Service) -> Request {
+    let r = s.ask.clone()
+    if r.name.is_empty() { r.name = "${p.name}-${s.name}-1" }
+    let needs_text: Vec<str> = []
+    for d in s.needs_first { needs_text.push("${d.service}:${d.when}:false") }
+    for l in [
+        (PROJECT.clone(), p.name.clone()), (SERVICE.clone(), s.name.clone()), (MARK.clone(), s.mark.clone()), ("com.docker.compose.container-number", "1"), ("com.docker.compose.oneoff", "False"),
+        ("com.docker.compose.project.working_dir", p.dir.clone()), ("com.docker.compose.project.config_files", std.text.join(p.files, ",")), ("com.docker.compose.depends_on", std.text.join(needs_text, ",")),
+    ] { r.labels.insert(l.0.clone(), l.1.clone()) }
+    r
+}
+
+/// Stops containers side by side, and removes them.
+fn stop_and_remove(list: Vec<Container>, grace: Option<u64>) needs { Kernel, std.sys.Host } fails { Oops } {
+    stop_all(list, grace, 10)?
+    for c in list { let _ = remove_container(c.spec.id, true)?; tell("Container ${c.spec.name}  Removed") }
+}
+
+fn stop_all(list: Vec<Container>, grace: Option<u64>, usual: u64) needs { Kernel, std.sys.Host } fails { Oops } {
+    let busy: Vec<(Child, str)> = []
+    for c in list { if c.state.is_up() { let id = c.spec.id.clone(); let secs = grace ?? usual; busy.push((begin_child() { try { stop_container(id, secs)? } }?, c.spec.name.clone())) } }
+    let bad: Option<str> = .None
+    for b in busy { if (try b.0.end()) is .Err(e) { bad = .Some(e.msg.clone()) } else { tell("Container ${b.1}  Stopped") } }
+    if bad is .Some(why) { fail Oops { msg: why } }
+}
+
+/// Stops a project's containers, those that others need last.
+fn stop_levels(p: Project, list: Vec<Container>, grace: Option<u64>, remove: bool) needs { Kernel, std.sys.Host } fails { Oops } {
+    let level = p.services.len() + 1
+    while level > 0 {
+        level -= 1
+        let now: Vec<Container> = []
+        let usual: u64 = 0
+        for c in list { for s in p.services { if s.name == service_of(c) && p.depth(s.name, 0)? == level { now.push(c.clone()); usual = std.num.max(usual, s.grace_secs) } } }
+        if now.len() == 0 { continue }
+        if remove { stop_and_remove(now, .Some(grace ?? usual))? } else { stop_all(now, grace, usual)? }
+    }
+}
+
+fn compose_down(mut w: Where, mut a: Args) needs { Kernel, std.sys.Host } fails { Oops } {
+    let (volumes, orphans) = (false, false)
+    let grace: Option<u64> = .None
+    while a.option() is .Some(o) {
+        match o { "-v" | "--volumes" => { volumes = true }, "--remove-orphans" => { orphans = true }, "-t" | "--timeout" => { grace = .Some(std.num.parse_u64(a.value(o)?) ?? 10) }, _ => fail unknown(o) }
+    }
+    if a.rest().len() > 0 { fail Oops { msg: "down is for the whole project; to stop one service use: bctl compose stop ${a.rest()[0]}" } }
+    let p = open_project(mut w)?
+    let all = boxes_of(p.name)?
+    stop_levels(p, all, grace, true)?
+    if orphans { stop_and_remove(boxes_of(p.name)?, grace)? }
+    for n in all_networks()? {
+        if n.labels.lookup(PROJECT) != .Some(p.name.clone()) { continue }
+        if (try remove_network(n.name)) is .Err(e) { tell("Network ${n.name}  Kept: ${e.msg}") } else { tell("Network ${n.name}  Removed") }
+    }
+    if !volumes { return }
+    // Only what this project made: a volume from outside has no such label.
+    for v in all_volumes()? {
+        if v.note.labels.lookup(PROJECT) != .Some(p.name.clone()) { continue }
+        remove_volume(v.name)?
+        tell("Volume ${v.name}  Removed")
+    }
+}
+
+fn compose_again(what: str, mut w: Where, mut a: Args) needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
+    let grace: Option<u64> = .None
+    while a.option() is .Some(o) { if (o == "-t" || o == "--timeout") && what != "start" { grace = .Some(std.num.parse_u64(a.value(o)?) ?? 10) } else { fail unknown(o) } }
+    let p = open_project(mut w)?
+    let names = a.rest()
+    let list: Vec<Container> = []
+    for n in names { if box_of(p.name, n)?.is_none() { fail Oops { msg: "service $n has no container; make it with: bctl compose up -d $n" } } }
+    for c in boxes_of(p.name)? { if names.len() == 0 || names.contains(service_of(c)) { list.push(c.clone()) } }
+    if list.len() == 0 { fail Oops { msg: "project ${p.name} has no containers; make them with: bctl compose up -d" } }
+    if what != "start" { stop_levels(p, list, grace, false)? }
+    if what == "stop" { return }
+    for level in 0..p.services.len() { for s in p.services {
+        if p.depth(s.name, 0)? != level { continue }
+        for c in list {
+            if service_of(c) != s.name || read_container(c.spec.id)?.state.is_up() { continue }
+            wait_needs(p, s)?
+            start_detached(c.spec.id)?
+            tell("Container ${c.spec.name}  Started")
+        }
+    } }
+}
+
+fn compose_ps(mut w: Where, mut a: Args) needs { Kernel, std.sys.Host } fails { Oops } {
+    let (all, quiet) = (false, false)
+    while a.option() is .Some(o) { match o { "-a" | "--all" => { all = true }, "-q" | "--quiet" => { quiet = true }, _ => fail unknown(o) } }
+    let p = open_project(mut w)?
+    let names = a.rest()
+    if !quiet { say("${pad("NAME", 28)}${pad("IMAGE", 24)}${pad("SERVICE", 14)}${pad("STATUS", 32)}PORTS")? }
+    for c in boxes_of(p.name)? {
+        if (!all && !c.state.is_up()) || (names.len() > 0 && !names.contains(service_of(c))) { continue }
+        if quiet { say(c.spec.id)?; continue }
+        let ports: Vec<str> = []
+        for x in c.spec.ports { ports.push("${x.host}->${x.inside}/${x.proto}") }
+        say("${pad(c.spec.name, 28)}${pad(c.spec.image, 24)}${pad(service_of(c), 14)}${pad(status_text(c), 32)}${std.text.join(ports, ", ")}")?
+    }
+}
+
+fn compose_logs(mut w: Where, mut a: Args) needs { Kernel, std.sys.Host } fails { Oops } {
+    let (follow, titles) = (false, true)
+    let last: Option<u64> = .None
+    while a.option() is .Some(o) {
+        match o {
+            "-f" | "--follow" => { follow = true }
+            "-n" | "--tail" => { let v = a.value(o)?; if v != "all" { last = .Some(std.num.parse_u64(v) ?? fail Oops { msg: "$o needs a number or \"all\"" }) } }
+            "--no-log-prefix" => { titles = false }
+            "--no-color" => {}
+            _ => fail unknown(o),
+        }
+    }
+    let p = open_project(mut w)?
+    let names = a.rest()
+    let list: Vec<Shown> = []
+    for c in boxes_of(p.name)? { if names.len() == 0 || names.contains(service_of(c)) { list.push(Shown { id: c.spec.id.clone(), title: c.spec.name.clone(), from: 0 }) } }
+    if follow { for r in show_logs(list, true, last, titles, widest(list))? { let _ = try wait_for(r) } }
+    // One after the other, so that each container's lines stay together.
+    else { for x in list { for r in show_logs([x.clone()], false, last, titles, widest(list))? { let _ = try wait_for(r) } } }
+}
+
+fn widest(list: Vec<Shown>) -> u64 {
+    let wide: u64 = 0
+    for x in list { wide = std.num.max(wide, x.title.len()) }
+    wide
+}
+
+/// Copies the logs of several containers to our output side by side, each in a process of its own.
+fn show_logs(list: Vec<Shown>, follow: bool, last: Option<u64>, titles: bool, wide: u64) -> Vec<i32> needs { Kernel, std.sys.Host } fails { Oops } {
+    let colour = Kernel.isatty(1) == 1
+    let out: Vec<i32> = []
+    for i in 0..list.len() {
+        let pid = do_fork()?
+        if pid != 0 { out.push(pid); continue }
+        // Ctrl-C is for the one that started us, which stops the containers; we show them stop.
+        let _ = try Kernel.prctl(1, 9, 0, 0, 0)
+        if follow && Kernel.isatty(0) == 1 && titles { let _ = try Kernel.setsid() }
+        let x = list[i].clone()
+        let name = x.title.clone()
+        while name.len() < wide { name.push(" ") }
+        let lead: str = if !titles { "" } else if colour { "\x1b[3${1 + i % 6}m$name |\x1b[0m " } else { "$name | " }
+        let _ = try read_logs(x.id, Wanted { follow, last, from: x.from }, { l => let _ = try write_all(1, std.bytes.of_str("$lead${l.log}${if l.log.ends_with("\n") { "" } else { "\n" }}")) })
+        Kernel.exit_now(0)
+    }
+    out
+}
+
+fn compose_exec(mut w: Where, mut a: Args) -> i32 needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
+    let (user, cwd) = ("", "")
+    let tty = Kernel.isatty(0) == 1
+    let env: Vec<str> = []
+    while a.option() is .Some(o) {
+        match o {
+            "-T" | "--no-TTY" => { tty = false }
+            "-i" | "-t" | "--interactive" => {}
+            "-u" | "--user" => { user = a.value(o)? }
+            "-w" | "--workdir" => { cwd = a.value(o)? }
+            "-e" | "--env" => env.push(a.value(o)?),
+            _ => fail unknown(o),
+        }
+    }
+    let words = a.rest()
+    if words.len() < 2 { fail Oops { msg: "exec needs a service and a command" } }
+    let p = open_project(mut w)?
+    let _ = chosen(p, [words[0].clone()], w, false)?
+    let .Some(c) = box_of(p.name, words[0])? else { fail Oops { msg: "service ${words[0]} is not running" } }
+    let console: Option<Console> = if tty { .Some(Console.open()?) } else { .None }
+    if console is .Some(t) { t.fit() }
+    exec_in(c.spec.id, words.slice(1, words.len()), user, cwd, env, console, Seat {})?
+}

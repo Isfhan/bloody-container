@@ -85,5 +85,76 @@ is "a container on the network's page" "$(api http://x/networks/viaapi | field "
 until_ok eval "api http://x/containers/k/json | grep -q '\"Status\":\"healthy\"'"; is "health over the API" "$(api http://x/containers/k/json | field "['State']['Health']['Status']")" healthy
 is "a used network stays, over the API" "$(api -o /dev/null -w '%{http_code}' -X DELETE http://x/networks/viaapi)" 409
 $V rm -f k >/dev/null; is "removed over the API" "$(api -o /dev/null -w '%{http_code}' -X DELETE http://x/networks/viaapi)" 204
-#COMPOSE
+
+# Compose
+mkdir -p "$W/shop/web/site" "$W/shop/sub"; cd "$W/shop"
+printf 'FROM t\nARG GREET=none\nENV GREET=$GREET\nCOPY site /site\nCMD ["httpd","-f","-p","80","-h","/site"]\n' > web/Dockerfile; echo hello > web/site/index.html
+printf 'PORT=18093\nWORD="from the env file"\n' > .env; printf 'A=file\nB=file\n' > web.env
+cat > compose.yaml <<'Y'
+x-common: &common {restart: unless-stopped, stop_grace_period: 1s, labels: {team: shop}}
+services:
+  web:
+    <<: *common
+    build: {context: ./web, args: {GREET: "${GREETING:-hi}"}}
+    ports: ["127.0.0.1:${PORT}:80"]
+    env_file: web.env
+    environment: {B: over, WORD: "${WORD}", DOLLAR: "a$$b"}
+    depends_on: {db: {condition: service_healthy}, seed: {condition: service_completed_successfully}}
+    volumes: ["./web/site:/site:ro", "/scratch"]
+    networks: [front, back]
+  db:
+    <<: *common
+    image: t
+    command: sh -c "sleep 1; echo ready; touch /data/ok; exec sleep 300"
+    volumes: [data:/data]
+    healthcheck: {test: "test -f /data/ok", interval: 20s}
+    networks: {back: {aliases: [store]}}
+    mem_limit: 64mb
+    cap_drop: [ALL]
+    extra_hosts: ["far:10.1.2.3"]
+  seed: {image: t, command: [sh, -c, "echo seeded; exit 0"], networks: [back], container_name: the-seed}
+  tools: {image: t, command: sleep 300, profiles: [debug]}
+networks: {front: , back: {internal: true}}
+volumes: {data: }
+Y
+C="$V compose"
+$C up -d > "$W/up" 2>&1; is "compose up" $? 0; [ -s "$W/up" ] && has "waits for a healthy service" "$(cat "$W/up")" "shop-db-1  Healthy"
+has "ps" "$($C ps)" "shop-web-1"; has "ps shows health" "$($C ps)" "(healthy)"
+until_ok curl -sf --noproxy '*' http://127.0.0.1:18093/; is "built, bound and published" "$(curl -s --noproxy '*' http://127.0.0.1:18093/)" hello
+is "environment" "$($C exec -T web sh -c 'echo $GREET $A $B $WORD $DOLLAR')" 'hi file over from the env file a$b'
+is "services by name and alias" "$($C exec -T web sh -c 'ping -c1 -W1 db >/dev/null && ping -c1 -W1 store >/dev/null && echo yes')" yes
+is "started in order" "$(python3 - "$BLOODY_ROOT" <<'P'
+import glob,json,sys
+s={}
+for f in glob.glob(sys.argv[1]+"/containers/*/spec.json"): s[json.load(open(f))["labels"].get("com.docker.compose.service")]=json.load(open(f.replace("spec","state")))
+print(s["db"]["started"]<s["web"]["started"], s["seed"]["finished"]<s["web"]["started"], s["seed"]["exit_code"])
+P
+)" "True True 0"
+is "limits, capabilities and hosts" "$($V inspect shop-db-1 | field "['HostConfig']['Memory']") $($C exec -T db awk '/CapBnd/{print $2}' /proc/self/status) $($C exec -T db grep -c far /etc/hosts)" "67108864 0000000000000000 1"
+is "Docker's labels" "$($V inspect shop-web-1 | field "['Config']['Labels']['com.docker.compose.service']") $($V inspect shop-web-1 | field "['Config']['Labels']['team']")" "web shop"
+is "a service in a profile stays out" "$($C ps -aq | wc -l)" 3
+has "logs carry names" "$($C logs)" "shop-db-1  | ready"; has "logs of one" "$($C logs --no-log-prefix seed)" seeded
+WEB=$($V inspect shop-web-1 | field "['Id']"); DB=$($V inspect shop-db-1 | field "['Id']")
+$C up -d >/dev/null 2>&1; is "nothing changed, nothing recreated" "$($V inspect shop-web-1 | field "['Id']") $($V inspect shop-db-1 | field "['Id']")" "$WEB $DB"
+GREETING=ho $C up -d --build >/dev/null 2>&1; is "only what changed is recreated" "$([ "$($V inspect shop-web-1 | field "['Id']")" != "$WEB" ] && echo new) $([ "$($V inspect shop-db-1 | field "['Id']")" == "$DB" ] && echo same) $($C exec -T web sh -c 'echo $GREET')" "new same ho"
+$C stop -t 1 web >/dev/null 2>&1; is "stop one" "$($C ps -q | wc -l)" 1; $C start web >/dev/null 2>&1; is "start it" "$($C ps -q | wc -l)" 2
+$C restart -t 0 >/dev/null 2>&1; until_ok curl -sf --noproxy '*' http://127.0.0.1:18093/; is "restart" "$(curl -s --noproxy '*' http://127.0.0.1:18093/)" hello
+is "from a folder below" "$(cd sub && $C config --services | tr '\n' ' ')" "db seed web "
+is "config fills in" "$($C config | grep -c '127.0.0.1:18093:80')" 1
+printf 'services: {web: {environment: {B: third}}, extra: {image: t, command: sleep 300}}\n' > compose.override.yaml
+$C up -d >/dev/null 2>&1; is "an override file" "$($C exec -T web sh -c 'echo $B $A') $($C ps -q | wc -l)" "third file 3"; rm compose.override.yaml
+has "strays are named" "$($C up -d 2>&1)" "shop-extra-1"; $C up -d --remove-orphans >/dev/null 2>&1; is "strays go when asked" "$($C ps | grep -c extra)" 0
+$C down >/dev/null 2>&1; is "down leaves the volume" "$($V ps -aq | wc -l) $($V network ls -q | wc -l) $($V volume ls -q | grep -c shop_data)" "0 3 1"
+$C up -d >/dev/null 2>&1; $C down -v >/dev/null 2>&1; is "down -v" "$($V volume ls -q | grep -c shop)" 0
+( $C -p fore up seed db > "$W/fore" 2>&1; echo "code $?" >> "$W/fore" ) & S=$!; until_ok grep -q ready "$W/fore"; pkill -INT -f "compose -p fore up"; wait $S
+has "in the foreground, with logs" "$(cat "$W/fore")" "fore-db-1 | ready"; has "Ctrl-C stops all" "$(tail -3 "$W/fore")" "code 130"; is "and nothing runs on" "$($V ps -q | wc -l)" 0; $C -p fore down -v >/dev/null 2>&1
+no() { printf "$2" > "$W/bad.yaml"; has "refused: $1" "$($C -f "$W/bad.yaml" up -d 2>&1)" "$3"; }
+no "an unknown key" 'services: {a: {image: t, tmpfs: /x}}' "service a: tmpfs is not supported yet"
+no "an unknown key at the top" 'services: {a: {image: t}}\nsecrets: {x: {file: ./x}}' "secrets in a compose file"
+no "a circle" 'services: {a: {image: t, depends_on: [b]}, b: {image: t, depends_on: [a]}}' "circle"
+no "a missing variable" 'services: {a: {image: "${NOPE:?say which}"}}' "say which"
+no "an unknown volume" 'services: {a: {image: t, volumes: ["v:/v"]}}' "does not have under volumes"
+no "a service that never gets healthy" 'services: {a: {image: t, command: sleep 60, healthcheck: {test: "false", interval: 200ms, retries: 1}}, b: {image: t, depends_on: {a: {condition: service_healthy}}}}' "unhealthy"
+is "the rest leaves nothing" "$($C -f "$W/bad.yaml" down 2>/dev/null; $V ps -aq | wc -l)" 0
+cd /
 echo "$ok passed, $bad failed"; [ $bad -eq 0 ]

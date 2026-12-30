@@ -6,6 +6,7 @@ Bloody Container, a container engine written in Blood
 
   bctl pull NAME                            get an image from a registry
   bctl load FILE.tar | save -o FILE NAME    read or write a docker save archive
+  bctl compose up | down | ps | logs ...    run a compose file (bctl compose help)
   bctl build [-t NAME] [-f FILE] DIR        build an image from a Dockerfile
   bctl images | rmi NAME...                 list or remove images
   bctl tag NAME NEW | history NAME
@@ -121,6 +122,7 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
         "run" => return cmd_run(mut a, true)?,
         "create" => return cmd_run(mut a, false)?,
         "exec" => return cmd_exec(mut a)?,
+        "compose" => return cmd_compose(argv)?,
         "pull" => for n in a.some("image")? { say(pull(n, Teller {})?)? },
         "load" => {
             while a.option() is .Some(o) { if o != "-i" && o != "--input" { fail unknown(o) } }
