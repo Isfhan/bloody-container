@@ -1,0 +1,429 @@
+/// Networks with names: each is a bridge with its own addresses, cut off from the others, whose
+/// containers find one another by name.
+///
+/// Names are looked up in each container's /etc/hosts, which the engine keeps current. There is no
+/// DNS server, so a program that asks one directly, as `nslookup` does, does not find them.
+namespace bloody
+
+@derive(std.Json)
+pub struct Network {
+    pub id: str
+    pub name: str
+    /// Such as "10.84.1.0/24".
+    pub subnet: str
+    pub gateway: str
+    /// No way out, and no way in from this machine's other networks.
+    pub internal: bool = false
+    pub labels: Map<str, str> = Map.new()
+    pub created: i64 = 0
+}
+
+/// A container's place on a network, as asked for.
+@derive(std.Json, Eq, Show)
+pub struct Link { pub network: str, pub aliases: Vec<str> = [], pub ip: str = "" }
+
+/// The cable of a running container to a network.
+@derive(std.Json, Eq, Show)
+pub struct Plug { pub network: str, pub ip: str, pub number: u64 }
+
+pub fn Network.bridge(n: Network) -> str { "bloody-${n.id[0..8]}" }
+pub fn Network.prefix(n: Network) -> u8 { (std.num.parse_u64(n.subnet.split("/")[1]) ?? 24).to_u8() }
+
+pub fn is_plain_net(name: str) -> bool { name == "bridge" || name == "none" || name == "host" }
+
+fn networks_dir() -> str needs { std.sys.Host } { "${root()}/networks" }
+
+fn ip_number(ip: str) -> u64 fails { Oops } { let n: u64 = 0; for b in ip_bytes(ip)? { n = n * 256 + b.to_u64() }; n }
+fn number_ip(n: u64) -> str { "${n >> 24 & 255}.${n >> 16 & 255}.${n >> 8 & 255}.${n & 255}" }
+
+/// The first and last address of "10.84.1.0/24".
+fn range_of(subnet: str) -> (u64, u64) fails { Oops } {
+    let p = subnet.split("/")
+    let bits = if p.len() == 2 { std.num.parse_u64(p[1]) ?? 0 } else { 0 }
+    if bits < 8 || bits > 29 { fail Oops { msg: "bad subnet: $subnet (want an address and /8 to /29)" } }
+    let size = 1u64 << (32 - bits)
+    let from = ip_number(p[0])?
+    if from % size != 0 { fail Oops { msg: "bad subnet: $subnet (it should begin at ${number_ip(from - from % size)})" } }
+    (from, from + size - 1)
+}
+
+/// The address ranges this machine already knows a way to, from /proc/net/route, except by `but`.
+fn taken_ranges(but: str) -> Vec<(u64, u64)> needs { std.sys.Host } { ranges_in(read_file("/proc/net/route") ?? "", but) }
+
+fn ranges_in(table: str, but: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for l in table.lines() {
+        let f = l.split("\t")
+        if f.len() < 8 || f[0] == but || f[1] == "00000000" { continue }
+        let to = std.num.parse_u64_radix(f[1].trim(), 16) ?? continue
+        let mask = std.num.parse_u64_radix(f[7].trim(), 16) ?? continue
+        let (from, m) = (turn_around(to), turn_around(mask))
+        out.push((from, from + (0xffff_ffff - m)))
+    }
+    out
+}
+
+/// The kernel prints addresses with their bytes the other way round.
+fn turn_around(n: u64) -> u64 { (n & 255) << 24 | (n >> 8 & 255) << 16 | (n >> 16 & 255) << 8 | (n >> 24 & 255) }
+
+fn overlaps(a: (u64, u64), all: Vec<(u64, u64)>) -> bool { for b in all { if a.0 <= b.1 && b.0 <= a.1 { return true } }; false }
+
+pub fn all_networks() -> Vec<Network> needs { Kernel, std.sys.Host } fails { Oops } {
+    let out: Vec<Network> = []
+    for f in list_dir(networks_dir())? { if (try read_file("${networks_dir()}/$f")) is .Ok(text) { out.push(from_json<Network>(text, "network $f")?) } }
+    out
+}
+
+/// Finds a network by name, by ID or by a unique start of its ID.
+pub fn find_network(name: str) -> Network needs { Kernel, std.sys.Host } fails { Oops } {
+    let hit: Vec<Network> = []
+    for n in all_networks()? {
+        if n.name == name || n.id == name { return n.clone() }
+        if name.len() >= 4 && n.id.starts_with(name) { hit.push(n.clone()) }
+    }
+    if hit.len() != 1 { fail Oops { msg: if hit.len() == 0 { "no such network: $name" } else { "$name matches more than one network" } } }
+    hit[0].clone()
+}
+
+/// What a new network may be told.
+pub struct NetworkWish { pub subnet: str = "", pub gateway: str = "", pub internal: bool = false, pub labels: Map<str, str> = Map.new() }
+
+pub fn make_network(name: str, w: NetworkWish) -> Network needs { Kernel, std.sys.Host } fails { Oops } {
+    if !valid_name(name) { fail Oops { msg: "bad network name: $name" } }
+    if is_plain_net(name) || name == "default" { fail Oops { msg: "the name $name is taken by a network that is always there" } }
+    let made: Option<Network> = .None
+    locked() {
+        let lock = lock_network()?
+        defer shut(lock)
+        let busy = taken_ranges("")
+        for n in all_networks()? {
+            if n.name == name { fail Oops { msg: "the name $name is taken by network ${n.id[0..12]}" } }
+            busy.push(range_of(n.subnet)?)
+        }
+        // The default bridge may not be up yet.
+        busy.push(range_of(SUBNET)?)
+        let subnet = w.subnet.clone()
+        if subnet.is_empty() {
+            for i in 0..1024u64 { let s = "10.${84 + i / 256}.${i % 256}.0/24"; if !overlaps(range_of(s)?, busy) { subnet = s; break } }
+            if subnet.is_empty() { fail Oops { msg: "no free range of addresses for another network" } }
+        } else if overlaps(range_of(subnet)?, busy) { fail Oops { msg: "the addresses $subnet are already used by another network on this machine" } }
+        let (from, to) = range_of(subnet)?
+        let gateway: str = if w.gateway.is_empty() { number_ip(from + 1) } else { w.gateway.clone() }
+        let g = ip_number(gateway)?
+        if g <= from || g >= to { fail Oops { msg: "the gateway $gateway is not in $subnet" } }
+        let n = Network { id: random_hex(32)?, name: name.clone(), subnet, gateway, internal: w.internal, labels: w.labels.clone(), created: std.time.wall_ns() }
+        mkdirs(networks_dir(), 448)?
+        write_file("${networks_dir()}/$name.json", std.json.encode(n))?
+        if (try ensure_network(n)) is .Err(e) { let _ = try Kernel.unlink(z("${networks_dir()}/$name.json")); drop_bridge(n); fail Oops { msg: e.msg.clone() } }
+        made = .Some(n)
+    }?
+    network_event("create", name)
+    made ?? fail Oops { msg: "network $name was not made" }
+}
+
+/// The chain in which the networks are kept apart.
+const APART: str = "BLOODY-NETS"
+
+/// The rules only this network has.
+fn own_rules(n: Network) -> Vec<(str, str, str)> {
+    let b = n.bridge()
+    let out: Vec<(str, str, str)> = [("filter", APART.clone(), "-i $b -o $b -j RETURN")]
+    if n.internal { out.push(("filter", APART.clone(), "-i $b ! -o $b -j DROP")); out.push(("filter", APART.clone(), "-o $b ! -i $b -j DROP")) }
+    out
+}
+
+/// Makes a network's bridge and rules if they are not there, as after a reboot. Call it inside
+/// `locked` with the network lock held.
+pub fn ensure_network(n: Network) needs { Kernel, std.sys.Host } fails { Oops } {
+    let b = n.bridge()
+    if index_of(b) == 0 && overlaps(range_of(n.subnet)?, taken_ranges(b)) { fail Oops { msg: "network ${n.name} cannot use ${n.subnet}: something else on this machine has those addresses now" } }
+    make_bridge(b, n.gateway, n.prefix())?
+    if n.internal {
+        // No way out, and nothing of this machine's loopback either.
+        rule("filter", "INPUT", "-i $b -d 127.0.0.0/8 -m conntrack ! --ctstate RELATED,ESTABLISHED,DNAT -j DROP")?
+        rule("filter", "FORWARD", "-i $b -o $b -j ACCEPT")?
+    } else { bridge_rules(b, n.subnet)? }
+    // Before every rule that lets a network out comes one chain that keeps networks from one
+    // another. A connection that came through a published port, and answers to one, may pass.
+    let _ = iptables(["-N", APART])
+    rule("filter", APART, "-i bloody+ -o bloody+ -m conntrack ! --ctstate RELATED,ESTABLISHED,DNAT -j DROP")?
+    rule_first("filter", APART, "-i $BRIDGE -o $BRIDGE -j RETURN")?
+    for r in own_rules(n) { rule_first(r.0, r.1, r.2)? }
+    rule_first("filter", "FORWARD", "-j $APART")?
+}
+
+/// Adds a rule in front of the others unless it is there already.
+fn rule_first(table: str, chain: str, args: str) needs { std.sys.Host } fails { Oops } {
+    let check: Vec<str> = ["-t", table.clone(), "-C", chain.clone()]
+    let add: Vec<str> = ["-t", table.clone(), "-I", chain.clone()]
+    for a in args.split(" ") { check.push(a.clone()); add.push(a.clone()) }
+    if iptables(check) { return }
+    if !iptables(add) { fail Oops { msg: "iptables refused: -t $table -I $chain $args" } }
+}
+
+fn drop_bridge(n: Network) needs { Kernel, std.sys.Host } {
+    let b = n.bridge()
+    for r in own_rules(n) { unrule(r.0, r.1, r.2) }
+    if n.internal { unrule("filter", "FORWARD", "-i $b -o $b -j ACCEPT") } else {
+        unrule("nat", "POSTROUTING", "-s ${n.subnet} ! -o $b -j MASQUERADE")
+        unrule("nat", "POSTROUTING", "-s 127.0.0.0/8 -o $b -j MASQUERADE")
+        unrule("filter", "FORWARD", "-i $b -j ACCEPT")
+        unrule("filter", "FORWARD", "-o $b -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")
+    }
+    let index = index_of(b)
+    if index != 0 {
+        let m = Msg.new(RTM_DELLINK, 0)
+        m.link(index, false)
+        let _ = try m.send("remove bridge $b")
+    }
+    // Last, so that the loopback is never open to a bridge that is still there.
+    unrule("filter", "INPUT", "-i $b -d 127.0.0.0/8 -m conntrack ! --ctstate RELATED,ESTABLISHED,DNAT -j DROP")
+}
+
+/// The names of the containers on a network, stopped ones too.
+pub fn network_users(name: str, among: Vec<Container>) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in among { for l in c.spec.links { if l.network == name { out.push(c.spec.name.clone()) } } }
+    out
+}
+
+pub fn remove_network(name: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    if is_plain_net(name) { fail Oops { msg: "network $name is always there and cannot be removed" } }
+    let n = find_network(name)?
+    locked() {
+        let users = network_users(n.name, all_containers()?)
+        if users.len() > 0 { fail Oops { msg: "network ${n.name} is in use by ${std.text.join(users, ", ")}; remove or disconnect that first" } }
+        let lock = lock_network()?
+        defer shut(lock)
+        drop_bridge(n)
+        let _ = Kernel.unlink(z("${networks_dir()}/${n.name}.json")) catch { e => fail sys_oops("remove network ${n.name}", e) }
+    }?
+    network_event("destroy", n.name)
+}
+
+/// Removes the networks no container is on.
+pub fn prune_networks(keep: Network -> bool from { keep }) -> Vec<str> needs { Kernel, std.sys.Host } fails { Oops } {
+    let out: Vec<str> = []
+    let all = all_containers()?
+    for n in all_networks()? { if network_users(n.name, all).len() == 0 && !keep(n) { if (try remove_network(n.name)).is_ok() { out.push(n.name.clone()) } } }
+    out
+}
+
+/// An address on `n` that no container has: `want` if that is given. Addresses that stopped
+/// containers asked for by number are left alone. Call it inside `locked`.
+fn address_on(n: Network, want: str, me: str, all: Vec<Container>) -> str fails { Oops } {
+    let used: Set<str> = Set.new()
+    used.insert(n.gateway.clone())
+    for c in all {
+        if c.spec.id == me { continue }
+        if c.state.status == "running" { for p in c.state.nets { if p.network == n.name { used.insert(p.ip.clone()) } } }
+        for l in c.spec.links { if l.network == n.name && !l.ip.is_empty() { used.insert(l.ip.clone()) } }
+    }
+    let (from, to) = range_of(n.subnet)?
+    if !want.is_empty() {
+        let w = ip_number(want)?
+        if w <= from || w >= to { fail Oops { msg: "the address $want is not in ${n.subnet}, the range of network ${n.name}" } }
+        if used.contains(want) { fail Oops { msg: "the address $want on network ${n.name} is taken" } }
+        return want.clone()
+    }
+    for i in from + 1..to { let ip = number_ip(i); if !used.contains(ip) { return ip } }
+    fail Oops { msg: "no free address on network ${n.name}" }
+}
+
+/// How a container is to set up one of its cables: "eth0 10.84.1.2 24 10.84.1.1", where "-" is no
+/// way out.
+fn cable_note(n: u64, ip: str, prefix: u8, gateway: str) -> str { "eth$n $ip $prefix ${if gateway.is_empty() { "-" } else { gateway.clone() }}\n" }
+
+/// Runs inside the container's network namespace.
+pub fn follow_notes(notes: str) needs { Kernel } fails { Oops } {
+    for l in notes.lines() {
+        let w = l.split(" ")
+        if w.len() != 4 { continue }
+        configure_inside(w[0], w[1], (std.num.parse_u64(w[2]) ?? 24).to_u8(), if w[3] == "-" { "" } else { w[3].clone() })?
+    }
+}
+
+/// Connects a container that is starting to its networks, after `state` got what it has on the
+/// default bridge. Adds what the container must do to `notes`. Call it inside `locked` with the
+/// network lock held.
+pub fn plug_links(s: Spec, pid: i32, mut state: State, mut notes: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    let all = all_containers()?
+    let ends: Vec<(str, str)> = []
+    let out = s.net == "bridge"
+    for l in s.links {
+        let n = find_network(l.network)?
+        ensure_network(n)?
+        let ip = address_on(n, l.ip, s.id, all)?
+        let number = state.nets.len() + (if s.net == "bridge" { 1 } else { 0 })
+        if state.ip.is_empty() { state.ip = ip.clone() }
+        let way: str = if out || n.internal { "" } else { n.gateway.clone() }
+        if !way.is_empty() { out = true }
+        notes.push(cable_note(number, ip, n.prefix(), way))
+        state.nets.push(Plug { network: n.name.clone(), ip: ip.clone(), number })
+        ends.push((ip, n.bridge()))
+    }
+    save_state(s.id, state)?
+    for i in 0..ends.len() { plug_in(s.id, pid, ends[i].0, ends[i].1, state.nets[i].number)? }
+}
+
+/// The bridge a container's published ports lead to.
+pub fn port_bridge(s: Spec) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    if s.net == "bridge" || is_plain_net(s.net) { return BRIDGE.clone() }
+    let n = find_network(s.net)?
+    if n.internal && s.ports.len() > 0 { fail Oops { msg: "network ${n.name} is internal, so no port can be published on it" } }
+    n.bridge()
+}
+
+/// Puts a container on another network, at once if it is running.
+pub fn connect(name: str, link: Link) needs { Kernel, std.sys.Host } fails { Oops } {
+    let n = find_network(link.network)?
+    for a in link.aliases { if !valid_name(a) { fail Oops { msg: "bad alias: $a" } } }
+    locked() {
+        let c = find_container(name)?
+        if c.spec.net == "host" || c.spec.net == "none" { fail Oops { msg: "container ${c.spec.name} has no network of its own to connect (--net ${c.spec.net})" } }
+        for l in c.spec.links { if l.network == n.name { fail Oops { msg: "container ${c.spec.name} is already on network ${n.name}" } } }
+        let ip = address_on(n, link.ip, c.spec.id, all_containers()?)?
+        if c.state.status == "running" {
+            let lock = lock_network()?
+            defer shut(lock)
+            ensure_network(n)?
+            let number: u64 = if c.spec.net == "bridge" { 1 } else { 0 }
+            while true { let busy = false; for p in c.state.nets { if p.number == number { busy = true } }; if !busy { break }; number += 1 }
+            plug_in(c.spec.id, c.state.pid, ip, n.bridge(), number)?
+            let notes = cable_note(number, ip, n.prefix(), "")
+            let r = try in_child() { try { enter_network(c.state.pid)?; follow_notes(notes)?; "" } }
+            if r is .Err(e) { unplug(c.spec.id, number); fail Oops { msg: e.msg.clone() } }
+            c.state.nets.push(Plug { network: n.name.clone(), ip, number })
+            save_state(c.spec.id, c.state)?
+        }
+        c.spec.links.push(Link { network: n.name.clone(), aliases: link.aliases.clone(), ip: link.ip.clone() })
+        write_file("${home_of(c.spec.id)}/spec.json", std.json.encode(c.spec))?
+        refresh_names([n.name.clone()])?
+    }?
+    network_event("connect", n.name)
+}
+
+fn enter_network(pid: i32) needs { Kernel } fails { Oops } {
+    let fd = open_read("/proc/$pid/ns/net")?
+    let _ = Kernel.setns(fd, 0) catch { e => fail sys_oops("join the container's network", e) }
+    shut(fd)
+}
+
+/// Takes a container off a network, at once if it is running.
+pub fn disconnect(name: str, network: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    if is_plain_net(network) { fail Oops { msg: "a container cannot be taken off the $network network; make one with another --net" } }
+    let n = find_network(network)?
+    locked() {
+        let c = find_container(name)?
+        let links: Vec<Link> = []
+        for l in c.spec.links { if l.network != n.name { links.push(l.clone()) } }
+        if links.len() == c.spec.links.len() { fail Oops { msg: "container ${c.spec.name} is not on network ${n.name}" } }
+        if c.spec.net == n.name {
+            if c.spec.ports.len() > 0 { fail Oops { msg: "container ${c.spec.name} publishes ports through network ${n.name}, so it has to stay on it" } }
+            c.spec.net = if links.len() > 0 { links[0].network.clone() } else { "none" }
+        }
+        c.spec.links = links
+        write_file("${home_of(c.spec.id)}/spec.json", std.json.encode(c.spec))?
+        if c.state.status == "running" {
+            let left: Vec<Plug> = []
+            for p in c.state.nets { if p.network == n.name { unplug(c.spec.id, p.number) } else { left.push(p.clone()) } }
+            c.state.nets = left
+            c.state.ip = if c.spec.net == "bridge" { c.state.ip.clone() } else if c.state.nets.len() > 0 { c.state.nets[0].ip.clone() } else { "" }
+            save_state(c.spec.id, c.state)?
+            write_names(c, all_containers()?)?
+        }
+        refresh_names([n.name.clone()])?
+    }?
+    network_event("disconnect", n.name)
+}
+
+const NAMES_FROM: str = "# Kept by Bloody Container: who is on this container's networks"
+const NAMES_TO: str = "# End of what Bloody Container keeps"
+
+/// Writes the names of its neighbours to every running container on one of `networks`. Call it
+/// inside `locked`, whenever somebody comes or goes.
+pub fn refresh_names(networks: Vec<str>) needs { Kernel, std.sys.Host } fails { Oops } {
+    let all = all_containers()?
+    for c in all {
+        if c.state.status != "running" { continue }
+        let on = false
+        for p in c.state.nets { if networks.contains(p.network) { on = true } }
+        // One that is just being removed must not keep the others from hearing.
+        if on { let _ = try write_names(c, all) }
+    }
+}
+
+fn write_names(c: Container, all: Vec<Container>) needs { Kernel, std.sys.Host } fails { Oops } {
+    let path = "${home_of(c.spec.id)}/hosts"
+    let old = read_file(path)?
+    let new = with_names(old, names_near(c, all))
+    if new != old { rewrite(path, new)? }
+}
+
+/// One line for each container on a network of `c`'s, itself among them.
+fn names_near(c: Container, all: Vec<Container>) -> str {
+    let out = ""
+    for p in c.state.nets {
+        for o in all {
+            if o.state.status != "running" { continue }
+            for q in o.state.nets {
+                if q.network != p.network { continue }
+                let names: Vec<str> = [o.spec.name.clone()]
+                for l in o.spec.links { if l.network == q.network { for a in l.aliases { if !names.contains(a) { names.push(a.clone()) } } } }
+                if !names.contains(o.spec.hostname) { names.push(o.spec.hostname.clone()) }
+                if !names.contains(o.spec.id[0..12]) { names.push(o.spec.id[0..12].clone()) }
+                out.push("${q.ip}\t${std.text.join(names, " ")}\n")
+            }
+        }
+    }
+    out
+}
+
+/// `text` with the engine's own part replaced; what the container's programs wrote stays.
+fn with_names(text: str, names: str) -> str {
+    let out = ""
+    let ours = false
+    for l in text.lines() {
+        if l == NAMES_FROM { ours = true }
+        if !ours { out.push(l); out.push("\n") }
+        if l == NAMES_TO { ours = false }
+    }
+    if names.is_empty() { out } else { "$out$NAMES_FROM\n$names$NAMES_TO\n" }
+}
+
+/// Overwrites a file that a program may be reading: it never finds it empty.
+fn rewrite(path: str, text: str) needs { Kernel } fails { Oops } {
+    let fd = Kernel.open(z(path), O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0u32) catch { e => fail sys_oops("open $path", e) }
+    defer shut(fd)
+    write_all(fd, std.bytes.of_str(text))?
+    let _ = Kernel.ftruncate(fd, text.len().to_i64()) catch { e => fail sys_oops("shorten $path", e) }
+}
+
+/// "db:10.0.0.5" or "db=10.0.0.5" as a line for /etc/hosts; "host-gateway" is this machine.
+pub fn host_line(entry: str, gateway: str) -> str fails { Oops } {
+    let cut = entry.find("=") ?? (entry.find(":") ?? fail Oops { msg: "bad extra host: $entry (want NAME:ADDRESS)" })
+    let (name, to) = (entry[0..cut].clone(), entry[cut + 1..entry.len()].clone())
+    if !valid_name(name) { fail Oops { msg: "bad extra host: $entry" } }
+    let ip: str = if to == "host-gateway" { gateway.clone() } else { to }
+    let _ = ip_bytes(ip)?
+    "$ip\t$name\n"
+}
+
+test "ranges of addresses" {
+    assert range_of("10.84.1.0/24")? == (ip_number("10.84.1.0")?, ip_number("10.84.1.255")?)
+    assert (try range_of("10.84.1.1/24")).is_err() && (try range_of("10.84.1.0")).is_err() && (try range_of("10.0.0.0/31")).is_err()
+    assert number_ip(ip_number("10.84.1.7")?) == "10.84.1.7"
+    let table = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\neth0\t00000000\t0110A8C0\t0003\t0\t0\t0\t00000000\nbloody0\t0000530A\t00000000\t0001\t0\t0\t0\t0000FFFF\n"
+    let r = ranges_in(table, "")
+    assert r == [(ip_number("10.83.0.0")?, ip_number("10.83.255.255")?)] && ranges_in(table, "bloody0").len() == 0
+    assert overlaps(range_of("10.83.4.0/24")?, r) && !overlaps(range_of("10.84.0.0/24")?, r)
+}
+
+test "names in a hosts file" {
+    let mine = "127.0.0.1\tlocalhost\n10.0.0.9\tadded-by-a-program\n"
+    let one = with_names(mine, "10.84.0.2\tdb\n")
+    assert one.starts_with(mine) && one.contains("10.84.0.2\tdb\n")
+    assert with_names(one, "10.84.0.3\tweb\n") == with_names(mine, "10.84.0.3\tweb\n") && with_names(one, "") == mine
+    assert host_line("db:10.0.0.5", "")? == "10.0.0.5\tdb\n" && host_line("me=host-gateway", "10.83.0.1")? == "10.83.0.1\tme\n"
+    assert (try host_line("db", "")).is_err() && (try host_line("a b:10.0.0.5", "")).is_err() && (try host_line("db:x\n", "")).is_err()
+}

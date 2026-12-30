@@ -255,6 +255,9 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
     let (in_r, in_w) = if !echo && s.interactive && !s.tty { make_pipe()? } else { (-1i32, -1i32) }
     let door: i32 = if !echo && (s.interactive || s.tty) { open_door(id)? } else { -1 }
     let ip = ""
+    // What the container has to do inside for its cables, and the bridge its ports lead to.
+    let notes = ""
+    let bridge = BRIDGE.clone()
     // Holds `ip` for as long as the container runs.
     let lease: i32 = -1
     state.started = std.time.wall_ns()
@@ -264,12 +267,12 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
             if console is .Some(t) { t.take_over()? }
             let _ = Kernel.prctl(1, 9, 0, 0, 0) catch { e => fail sys_oops("prctl", e) }
             shut(go_w)
-            // The address arrives here once the cable is in; silence means the shim gave up.
-            let told = std.text.from_utf8(read_rest(go_r, 64)?) ?? ""
+            // The addresses arrive here once the cables are in; silence means the shim gave up.
+            let told = std.text.from_utf8(read_rest(go_r, 65536)?) ?? ""
             if !told.starts_with("go") { Kernel.exit_now(125) }
             let _ = Kernel.unshare(NEW_CGROUP.to_i32()) catch { e => fail sys_oops("new cgroup namespace", e) }
             if s.net != "host" { loopback_up()? }
-            if told.len() > 2 { configure_inside(told[2..told.len()].clone())? }
+            follow_notes(told[2..told.len()].clone())?
             let name = std.bytes.of_str(s.hostname)
             let _ = Kernel.sethostname(name, std.ffi.CSize.from_u64(name.len())) catch { e => fail sys_oops("set the host name", e) }
             enter_root(s)?
@@ -291,10 +294,12 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
     let signals: i32 = if echo { catch_signals() } else { -1 }
     let set_up: Result<(), Oops> = try {
         join_cgroup(id, pid)?
-        if s.net == "bridge" {
+        let gateway = GATEWAY.clone()
+        if s.net == "bridge" || s.links.len() > 0 {
             locked() {
                 let net = lock_network()?
                 defer shut(net)
+                if s.net == "bridge" {
                 ensure_bridge()?
                 let used: Vec<str> = []
                 for o in all_containers()? { if o.state.status == "running" { used.push(o.state.ip.clone()) } }
@@ -304,14 +309,25 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
                 // Saved inside the lock, so that nobody else is given the same address.
                 state.ip = ip.clone()
                 save_state(id, state)?
-                plug_in(id, pid, ip)?
-                open_ports(s.ports, ip)?
+                plug_in(id, pid, ip, BRIDGE, 0)?
+                notes.push(cable_note(0, ip, 16, GATEWAY))
+                }
+                if s.links.len() > 0 { plug_links(s, pid, mut state, mut notes)?; if ip.is_empty() { ip = state.ip.clone(); gateway = find_network(s.net)?.gateway.clone() } }
+                bridge = port_bridge(s)?
+                open_ports(s.ports, ip, bridge)?
+                let hosts = "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n"
+                if s.net == "bridge" { hosts.push("$ip\t${s.hostname}\n") }
+                for h in s.extra_hosts { hosts.push(host_line(h, gateway)?) }
+                write_file_in_place("${home_of(id)}/hosts", hosts)?
+                if state.nets.len() > 0 { let on: Vec<str> = []; for p in state.nets { on.push(p.network.clone()) }; refresh_names(on)? }
             }?
-            write_file_in_place("${home_of(id)}/hosts", "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n$ip\t${s.hostname}\n")?
         } else {
+            let hosts = "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n"
+            for h in s.extra_hosts { hosts.push(host_line(h, "127.0.0.1")?) }
+            write_file_in_place("${home_of(id)}/hosts", hosts)?
             save_state(id, state)?
         }
-        write_all(go_w, std.bytes.of_str("go$ip"))?
+        write_all(go_w, std.bytes.of_str("go$notes"))?
     }
     shut(go_w)
     let why: str = if set_up is .Err(e) { e.msg.clone() } else { std.text.from_utf8_lossy(read_rest(bad_r, 4096)?) }
@@ -319,6 +335,7 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
     if why.is_empty() {
         container_event("start", s, .None)
         if ready >= 0 { let _ = try write_all(ready, b"+"); shut(ready) }
+        let nurse = begin_health(s) ?? -1
         if echo {
             if console is .Some(t) { t.relay(Seat {}, signals, pid) }
             pump(out_r, err_r, log, echo, signals, pid)
@@ -327,20 +344,26 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
             let _ = try Kernel.unlink(z(door_path(id)))
             shut(door)
         } else { pump(out_r, err_r, log, echo, -1, pid) }
+        if nurse > 0 { let _ = try Kernel.kill(nurse, SIGKILL); let _ = try wait_for(nurse) }
     } else {
         let _ = try Kernel.kill(pid, SIGKILL)
         shut(out_r); shut(err_r)
         if door >= 0 { let _ = try Kernel.unlink(z(door_path(id))); shut(door) }
     }
     let code = wait_for(pid)?
-    unpublish(s.ports, ip)
-    // The cable goes before the address can be given to another container.
-    if lease >= 0 { unplug(id); shut(lease) }
+    unpublish(s.ports, ip, bridge)
+    // The cables go before the addresses can be given to another container. It may have been put on
+    // other networks since it started.
+    let nets = state.nets.clone()
+    if (try read_container(id)) is .Ok(now) { nets = now.state.nets.clone() }
+    for p in nets { unplug(id, p.number) }
+    if lease >= 0 { unplug(id, 0); shut(lease) }
     let oom = was_oom_killed(id)
     drop_cgroup(id)
     shut(log)
     let end: i32 = if why.is_empty() { code } else { 127 }
     save_state(id, State { status: "exited", exit_code: end, oom_killed: oom, started: state.started, finished: std.time.wall_ns(), restarts: state.restarts })?
+    if nets.len() > 0 { let on: Vec<str> = []; for p in nets { on.push(p.network.clone()) }; let _ = try locked() { refresh_names(on)? } }
     if why.is_empty() { container_event("die", s, .Some(end)) }
     if s.auto_remove {
         // Whoever waits for this container from another process reads its exit code from the

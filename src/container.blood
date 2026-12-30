@@ -31,8 +31,13 @@ pub struct Spec {
     pub user: str = ""
     pub hostname: str = ""
     pub limits: Limits = Limits {}
-    /// "bridge", "none" or "host".
+    /// "bridge", "none", "host" or the name of a network.
     pub net: str = "bridge"
+    /// The networks with names it is on, `net` first if that is one.
+    pub links: Vec<Link> = []
+    /// "NAME:ADDRESS" lines for its /etc/hosts.
+    pub extra_hosts: Vec<str> = []
+    pub health: Option<Health> = .None
     pub ports: Vec<Port> = []
     pub binds: Vec<Bind> = []
     pub read_only: bool = false
@@ -60,6 +65,7 @@ pub struct State {
     pub exit_code: i32 = 0
     pub oom_killed: bool = false
     pub ip: str = ""
+    pub nets: Vec<Plug> = []
     pub started: i64 = 0
     pub finished: i64 = 0
     /// How often it was started again by itself.
@@ -143,6 +149,10 @@ pub struct Request {
     pub hostname: str = ""
     pub limits: Limits = Limits {}
     pub net: str = "bridge"
+    pub links: Vec<Link> = []
+    pub extra_hosts: Vec<str> = []
+    pub health: Option<HealthConfig> = .None
+    pub stop_signal: str = ""
     pub ports: Vec<Port> = []
     pub binds: Vec<Bind> = []
     pub read_only: bool = false
@@ -238,8 +248,10 @@ pub fn create_from(r: Request, img: Image) -> str needs { Kernel, std.sys.Host }
     let env: Vec<str> = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOSTNAME=$hostname"]
     for e in c.env.clone() ?? [] { set_env(mut env, e) }
     for e in r.env { if e.contains("=") { set_env(mut env, e) } else if std.sys.Env.var(e) is .Some(v) { set_env(mut env, "$e=$v") } }
-    if r.net != "bridge" && r.net != "none" && r.net != "host" { fail Oops { msg: "unknown network: ${r.net} (want bridge, none or host)" } }
-    if r.ports.len() > 0 && r.net != "bridge" { fail Oops { msg: "ports can be published only on the bridge network" } }
+    let links = settle_links(r.net, r.links)?
+    if r.ports.len() > 0 && (r.net == "none" || r.net == "host") { fail Oops { msg: "ports cannot be published with --net ${r.net}" } }
+    for h in r.extra_hosts { let _ = host_line(h, GATEWAY)? }
+    let stop: str = if r.stop_signal.is_empty() { c.stop_signal.clone() ?? "" } else { r.stop_signal.clone() }
     let binds: Vec<Bind> = []
     for b in r.binds { binds.push(settle_bind(b)?) }
     if r.restart.when != "no" && r.auto_remove { fail Oops { msg: "a container cannot both restart and be removed when it stops" } }
@@ -252,11 +264,12 @@ pub fn create_from(r: Request, img: Image) -> str needs { Kernel, std.sys.Host }
     let spec = Spec {
         id: id.clone(), name: r.name.clone(), image: r.image.clone(), image_id: img.id.clone(), layers,
         argv, env, cwd: std.path.normalize("/$cwd"), user: if r.user.is_empty() { c.user.clone() ?? "" } else { r.user.clone() },
-        hostname, limits: r.limits.clone(), net: r.net.clone(), ports: r.ports.clone(), binds,
+        hostname, limits: r.limits.clone(), net: if links.len() > 0 && r.net != "bridge" { links[0].network.clone() } else { r.net.clone() }, links, extra_hosts: r.extra_hosts.clone(),
+        health: settle_health(c.healthcheck, r.health)?, ports: r.ports.clone(), binds,
         read_only: r.read_only, privileged: r.privileged, no_new_privs: r.no_new_privs,
         auto_remove: r.auto_remove, interactive: r.interactive, tty: r.tty, restart: r.restart.clone(),
         caps: cap_mask(r.privileged, r.cap_add, r.cap_drop)?,
-        stop_signal: if (c.stop_signal.clone() ?? "").is_empty() { SIGTERM } else { parse_signal(c.stop_signal.clone() ?? "")? },
+        stop_signal: if stop.is_empty() { SIGTERM } else { parse_signal(stop)? },
         labels, created: std.time.wall_ns(),
     }
     locked() {
@@ -274,6 +287,22 @@ pub fn create_from(r: Request, img: Image) -> str needs { Kernel, std.sys.Host }
     }?
     container_event("create", spec, .None)
     id
+}
+
+/// The networks with names a container is to be on, `net` first, each by its real name.
+fn settle_links(net: str, asked: Vec<Link>) -> Vec<Link> needs { Kernel, std.sys.Host } fails { Oops } {
+    let out: Vec<Link> = []
+    if !is_plain_net(net) { out.push(Link { network: find_network(net)?.name.clone() }) }
+    for l in asked {
+        if net == "none" || net == "host" { fail Oops { msg: "a container with --net $net cannot be on network ${l.network}" } }
+        let name = find_network(l.network)?.name.clone()
+        for a in l.aliases { if !valid_name(a) { fail Oops { msg: "bad alias: $a" } } }
+        let at: Option<u64> = .None
+        for i in 0..out.len() { if out[i].network == name { at = .Some(i) } }
+        let mine = Link { network: name, aliases: l.aliases.clone(), ip: l.ip.clone() }
+        if at is .Some(i) { out[i] = mine } else { out.push(mine) }
+    }
+    out
 }
 
 /// The host's resolvers, minus any on its loopback, which a bridged container cannot reach.

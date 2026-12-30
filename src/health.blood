@@ -1,0 +1,203 @@
+/// Healthchecks: a command run in a container now and then, to tell whether it does its work.
+namespace bloody
+
+@derive(std.Json, Eq, Show)
+pub struct Health {
+    /// Such as ["CMD", "redis-cli", "ping"] or ["CMD-SHELL", "curl -f localhost"].
+    pub probe: Vec<str>
+    pub interval_ms: u64 = 30_000
+    pub timeout_ms: u64 = 30_000
+    /// Failures this long after the start do not count.
+    pub start_ms: u64 = 0
+    /// How often to look during that time.
+    pub start_interval_ms: u64 = 5_000
+    pub retries: u64 = 3
+}
+
+/// As images and the API have it, with times in nanoseconds; 0 or nothing means the default.
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct HealthConfig {
+    @std.Json(omit_empty: true, rename: "Test") pub probe: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub interval: Option<i64> = .None
+    @std.Json(omit_empty: true) pub timeout: Option<i64> = .None
+    @std.Json(omit_empty: true) pub start_period: Option<i64> = .None
+    @std.Json(omit_empty: true) pub start_interval: Option<i64> = .None
+    @std.Json(omit_empty: true) pub retries: Option<i64> = .None
+}
+
+@derive(std.Json) pub struct HealthTry { pub Start: str, pub End: str, pub ExitCode: i32, pub Output: str }
+/// How it is going; the names are Docker's.
+@derive(std.Json) pub struct HealthState { pub Status: str = "starting", pub FailingStreak: u64 = 0, pub Log: Vec<HealthTry> = [] }
+
+/// `asked` on top of what the image has. No test at all, or "NONE", is no healthcheck.
+pub fn settle_health(image: Option<HealthConfig>, asked: Option<HealthConfig>) -> Option<Health> fails { Oops } {
+    let i = image.clone() ?? HealthConfig {}
+    let a = asked.clone() ?? HealthConfig {}
+    let words = a.probe.clone() ?? []
+    if words.len() == 0 { words = i.probe.clone() ?? [] }
+    if words.len() == 0 || words[0] == "NONE" || words[0].is_empty() { return .None }
+    if (words[0] != "CMD" && words[0] != "CMD-SHELL") || words.len() < 2 { fail Oops { msg: "bad healthcheck: it must begin with CMD, CMD-SHELL or NONE" } }
+    let h = Health { probe: words }
+    h.interval_ms = pick_time(a.interval, i.interval, h.interval_ms)?
+    h.timeout_ms = pick_time(a.timeout, i.timeout, h.timeout_ms)?
+    h.start_ms = pick_time(a.start_period, i.start_period, h.start_ms)?
+    h.start_interval_ms = pick_time(a.start_interval, i.start_interval, h.start_interval_ms)?
+    let r = a.retries ?? 0
+    if r == 0 { r = i.retries ?? 0 }
+    if r < 0 { fail Oops { msg: "bad healthcheck: retries cannot be negative" } }
+    if r > 0 { h.retries = r.to_u64() }
+    .Some(h)
+}
+
+fn pick_time(a: Option<i64>, b: Option<i64>, or: u64) -> u64 fails { Oops } {
+    let n = a ?? 0
+    if n == 0 { n = b ?? 0 }
+    if n == 0 { return or }
+    if n < 1_000_000 { fail Oops { msg: "bad healthcheck: a time must be at least 1ms" } }
+    n.to_u64() / 1_000_000
+}
+
+/// "1m30s", "500ms" or "1.5h", in milliseconds.
+pub fn parse_span(s: str) -> u64 fails { Oops } {
+    let bad = Oops { msg: "bad length of time: $s (want something like 30s, 1m30s or 500ms)" }
+    let sum = 0.0
+    let i: u64 = 0
+    if s == "0" { return 0 }
+    if s.is_empty() { fail bad }
+    while i < s.len() {
+        let from = i
+        while i < s.len() && ((s.byte(i) >= '0' && s.byte(i) <= '9') || s.byte(i) == '.') { i += 1 }
+        let n = std.num.parse_f64(s[from..i].clone()) ?? fail bad
+        let unit = i
+        while i < s.len() && s.byte(i) >= 'a' && s.byte(i) <= 'z' { i += 1 }
+        let ms = match s[unit..i].clone() { "ms" => 1.0, "s" => 1000.0, "m" => 60_000.0, "h" => 3_600_000.0, "us" => 0.001, "d" => 86_400_000.0, _ => fail bad }
+        sum += n * ms
+    }
+    if !(sum >= 0.0 && sum < 1.0e12) { fail bad }
+    (sum + 0.5).to_u64()
+}
+
+pub fn span_ns(s: str) -> Option<i64> fails { Oops } { .Some(parse_span(s)?.to_i64() * 1_000_000) }
+
+fn health_file(id: str) -> str needs { std.sys.Host } { "${home_of(id)}/health.json" }
+
+pub fn health_of(c: Container) -> Option<HealthState> needs { std.sys.Host } {
+    if c.spec.health.is_none() || c.state.status == "created" { return .None }
+    let text = read_file(health_file(c.spec.id)) ?? return .None
+    try std.json.decode<HealthState>(text)
+}
+
+/// As the API shows it, with times in nanoseconds.
+pub fn health_config(h: Health) -> HealthConfig {
+    let ns = 1_000_000i64
+    HealthConfig { probe: .Some(h.probe.clone()), interval: .Some(h.interval_ms.to_i64() * ns), timeout: .Some(h.timeout_ms.to_i64() * ns), start_period: .Some(h.start_ms.to_i64() * ns), start_interval: .Some(h.start_interval_ms.to_i64() * ns), retries: .Some(h.retries.to_i64()) }
+}
+
+/// Notes one result; true if the container's health is another now. A failure that does not count
+/// is noted, but changes nothing.
+fn note_try(mut s: HealthState, t: HealthTry, counts: bool, retries: u64) -> bool {
+    let was = s.Status.clone()
+    if t.ExitCode == 0 { s.Status = "healthy"; s.FailingStreak = 0 }
+    else if counts { s.FailingStreak += 1; if s.FailingStreak >= retries { s.Status = "unhealthy" } }
+    s.Log.push(t.clone())
+    if s.Log.len() > 5 { s.Log = s.Log.slice(s.Log.len() - 5, s.Log.len()) }
+    s.Status != was
+}
+
+/// Starts looking after a container that has just started, in a process that ends with this one.
+pub fn begin_health(s: Spec) -> i32 needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
+    let .Some(h) = s.health.clone() else { return -1 }
+    write_file(health_file(s.id), std.json.encode(HealthState {}))?
+    let pid = do_fork()?
+    if pid != 0 { return pid }
+    let _ = try Kernel.prctl(1, 9, 0, 0, 0)
+    // Nothing of the shim's may stay open here: not its lease, nor the container's stdin.
+    let null = Kernel.open(z("/dev/null"), O_RDWR, 0u32) ?? -1
+    for fd in 0..3i32 { let _ = try Kernel.dup2(null, fd) }
+    let _ = try Kernel.close_range(436, 3, 0xffff_ffff, 0)
+    // The shim of a container in the foreground holds signals back; a test is to get them.
+    let none: Vec<u64> = Vec.filled(16, 0)
+    let _ = try Kernel.sigprocmask(2, none.view_of(), 0)
+    let _ = try watch_health(s, h)
+    Kernel.exit_now(0)
+    0
+}
+
+fn watch_health(s: Spec, h: Health) needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
+    let begun = std.time.wall_ns()
+    let state = HealthState {}
+    // Before the first proper test, a few early ones, so that whoever waits for a container that is
+    // soon ready need not wait a whole interval. Their failures do not count.
+    let early: u64 = 250
+    while true {
+        let so_far = ((std.time.wall_ns() - begun) / 1_000_000).to_u64()
+        let starting = state.Status == "starting" && so_far < h.start_ms
+        let first = state.Status == "starting" && so_far < h.interval_ms
+        let wait: u64 = if first && early < h.interval_ms { early } else if starting { std.num.min(h.start_interval_ms, h.interval_ms) } else { h.interval_ms }
+        std.time.sleep(std.time.millis(wait.to_i64()))
+        early *= 2
+        if is_frozen(s.id) { continue }
+        let at = std.time.wall_ns()
+        let argv: Vec<str> = if h.probe[0] == "CMD-SHELL" { ["/bin/sh", "-c", h.probe[1].clone()] } else { h.probe.slice(1, h.probe.len()) }
+        let (code, said) = run_test(s.id, argv, h.timeout_ms)?
+        let age = ((at - begun) / 1_000_000).to_u64()
+        let changed = note_try(mut state, HealthTry { Start: stamp(at), End: stamp(std.time.wall_ns()), ExitCode: code, Output: said }, age >= h.start_ms && age + 50 >= h.interval_ms, h.retries)
+        write_file(health_file(s.id), std.json.encode(state))?
+        if changed { container_event("health_status: ${state.Status}", s, .None) }
+    }
+}
+
+/// Runs a test for at most `ms`; returns its exit code, or -1 if it took too long, and the first of
+/// what it said.
+fn run_test(id: str, argv: Vec<str>, ms: u64) -> (i32, str) needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
+    let (r, w) = make_pipe()?
+    let pid = do_fork()?
+    if pid == 0 {
+        let _ = try Kernel.dup2(w, 1)
+        let _ = try Kernel.dup2(w, 2)
+        let _ = try Kernel.close_range(436, 3, 0xffff_ffff, 0)
+        let code: i32 = exec_in(id, argv, "", "", [], .None, Seat {}) catch { e => { std.sys.Stdio.eprintln(e.msg); e.code.to_i32() } }
+        Kernel.exit_now(code)
+    }
+    shut(w)
+    let end = std.time.wall_ns() + ms.to_i64() * 1_000_000
+    let said: Vec<u8> = []
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    let late = false
+    while true {
+        let left = (end - std.time.wall_ns()) / 1_000_000
+        if left <= 0 || !poll_for([r], 1, std.num.min(left, 60_000).to_i32() + 1)[0] { if left > 60_000 { continue }; late = true; break }
+        let n = read_some(r, mut buf.items.slice_mut(0, 4096)) ?? 0
+        if n == 0 { break }
+        for i in 0..n { if said.len() < 4096 { said.push(buf[i]) } }
+    }
+    shut(r)
+    if late { let _ = try Kernel.kill(pid, SIGKILL) }
+    let code = wait_for(pid)?
+    if late { (-1, "the healthcheck took longer than $ms ms") } else { (code, std.text.from_utf8_lossy(said.view_of())) }
+}
+
+test "lengths of time" {
+    assert parse_span("1m30s")? == 90_000 && parse_span("500ms")? == 500 && parse_span("1.5h")? == 5_400_000 && parse_span("0s")? == 0
+    assert (try parse_span("10")).is_err() && (try parse_span("s")).is_err() && (try parse_span("3 s")).is_err() && (try parse_span("")).is_err()
+}
+
+test "health from an image and from the command line" {
+    let image = HealthConfig { probe: .Some(["CMD", "ok"]), interval: .Some(5_000_000_000), retries: .Some(7) }
+    let h = settle_health(.Some(image.clone()), .Some(HealthConfig { interval: .Some(1_000_000_000) }))? ?? fail Oops { msg: "none" }
+    assert h.probe == ["CMD", "ok"] && h.interval_ms == 1000 && h.retries == 7 && h.timeout_ms == 30_000
+    assert settle_health(.Some(image), .Some(HealthConfig { probe: .Some(["NONE"]) }))?.is_none() && settle_health(.None, .None)?.is_none()
+    assert (try settle_health(.None, .Some(HealthConfig { probe: .Some(["echo"]) }))).is_err()
+}
+
+test "health changes after enough failures" {
+    let s = HealthState {}
+    let bad = HealthTry { Start: "", End: "", ExitCode: 1, Output: "" }
+    let good = HealthTry { Start: "", End: "", ExitCode: 0, Output: "" }
+    assert !note_try(mut s, bad, false, 2) && s.FailingStreak == 0
+    assert !note_try(mut s, bad, true, 2) && note_try(mut s, bad, true, 2) && s.Status == "unhealthy"
+    assert note_try(mut s, good, true, 2) && s.Status == "healthy" && s.FailingStreak == 0
+    for _ in 0..9 { let _ = note_try(mut s, good, true, 2) }
+    assert s.Log.len() == 5
+}

@@ -8,6 +8,7 @@ Package {
         Dep { name: "tar", source: .Blood }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "yaml", source: .Blood }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
     grants: [
@@ -17,7 +18,7 @@ Package {
     ffi: Ffi { symbols: [
         "unshare", "fork", "waitpid", "setns", "syscall", "_exit", "getpid", "setsid", "kill", "prctl",
         "mount", "umount2", "chroot", "chdir", "sethostname", "setgroups", "setgid", "setuid",
-        "open", "close", "read", "write", "pipe2", "dup2", "poll", "lseek", "flock",
+        "open", "close", "read", "write", "pipe2", "dup2", "poll", "lseek", "ftruncate", "flock",
         "mkdir", "mknod", "symlink", "link", "unlink", "rmdir", "readlink", "lchown", "chmod", "umask",
         "utimensat", "lstat", "setxattr", "lgetxattr",
         "socket", "bind", "listen", "accept4", "connect", "shutdown", "setsockopt", "send", "recv", "if_nametoindex",

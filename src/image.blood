@@ -16,6 +16,7 @@ pub struct RunConfig {
     @std.Json(omit_empty: true) pub working_dir: Option<str> = .None
     @std.Json(omit_empty: true) pub labels: Option<Map<str, str>> = .None
     @std.Json(omit_empty: true) pub stop_signal: Option<str> = .None
+    @std.Json(omit_empty: true) pub healthcheck: Option<HealthConfig> = .None
 }
 
 @derive(std.Json)

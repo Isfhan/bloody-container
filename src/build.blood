@@ -232,6 +232,10 @@ fn step(mut s: Stage, st: Step, done: Vec<Stage>, context: str, fresh: bool) nee
         }
         "SHELL" => { s.shell = exec_or_shell(st.args) }
         "STOPSIGNAL" => { s.run.stop_signal = .Some(expand(st.args, scope)) }
+        "HEALTHCHECK" => {
+            s.run.healthcheck = .Some(read_health(st)?)
+            s.record("HEALTHCHECK ${st.args}", .None)
+        }
         "EXPOSE" => {
             let p = s.run.exposed_ports.clone() ?? Map.new()
             for w in split_words(expand(st.args, scope)) { p.insert(if w.contains("/") { w.clone() } else { "$w/tcp" }, Nothing {}) }
@@ -240,6 +244,30 @@ fn step(mut s: Stage, st: Step, done: Vec<Stage>, context: str, fresh: bool) nee
         }
         _ => fail Oops { msg: "Dockerfile line ${st.line}: ${st.op} is not supported" },
     }
+}
+
+/// `HEALTHCHECK [--interval=30s ...] CMD command`, or `HEALTHCHECK NONE`.
+fn read_health(st: Step) -> HealthConfig fails { Oops } {
+    let h = HealthConfig {}
+    for k in st.flags.keys_view() {
+        let v = st.flags.lookup(k) ?? ""
+        match k {
+            "interval" => { h.interval = span_ns(v)? }
+            "timeout" => { h.timeout = span_ns(v)? }
+            "start-period" => { h.start_period = span_ns(v)? }
+            "start-interval" => { h.start_interval = span_ns(v)? }
+            "retries" => { h.retries = .Some(std.num.parse_i64(v) ?? fail Oops { msg: "Dockerfile line ${st.line}: bad --retries" }) }
+            _ => fail Oops { msg: "Dockerfile line ${st.line}: --$k is not supported" },
+        }
+    }
+    let args = st.args.trim().clone()
+    if args == "NONE" { h.probe = .Some(["NONE"]); return h }
+    if !args.starts_with("CMD ") { fail Oops { msg: "Dockerfile line ${st.line}: HEALTHCHECK wants CMD or NONE" } }
+    let cmd = args[4..args.len()].trim().clone()
+    let probe: Vec<str> = ["CMD"]
+    if cmd.starts_with("[") { for w in exec_or_shell(cmd) { probe.push(w.clone()) } } else { probe = ["CMD-SHELL", cmd] }
+    h.probe = .Some(probe)
+    h
 }
 
 fn with_shell(shell: Vec<str>, line: str) -> Vec<str> { let v = shell.clone(); v.push(line.clone()); v }

@@ -1,0 +1,175 @@
+/// Networks in the API, under Docker's paths and names.
+namespace bloody
+
+@derive(std.Json) struct Range { Subnet: str, Gateway: str }
+@derive(std.Json) struct Ranges { Driver: str, Config: Vec<Range> }
+@derive(std.Json) struct Member { Name: str, IPv4Address: str, MacAddress: str }
+@derive(std.Json) pub struct NetworkInfo {
+    Name: str, Id: str, Created: str, Scope: str, Driver: str, EnableIPv6: bool, IPAM: Ranges, Internal: bool, Attachable: bool
+    Containers: Map<str, Member>, Options: Map<str, str>, Labels: Map<str, str>
+}
+
+fn plain_id(name: str) -> str { sha256_hex(std.bytes.of_str("bloody network $name")) }
+
+/// The three networks that are always there.
+fn plain_networks() -> Vec<Network> {
+    let out: Vec<Network> = []
+    for name in ["bridge", "host", "none"] { out.push(Network { id: plain_id(name), name: name.clone(), subnet: if name == "bridge" { SUBNET.clone() } else { "" }, gateway: if name == "bridge" { GATEWAY.clone() } else { "" } }) }
+    out
+}
+
+pub fn network_info(n: Network, all: Vec<Container>) -> NetworkInfo {
+    let on: Map<str, Member> = Map.new()
+    for c in all {
+        if c.state.status != "running" { continue }
+        if n.name == "bridge" && c.spec.net == "bridge" { on.insert(c.spec.id.clone(), Member { Name: c.spec.name.clone(), IPv4Address: "${c.state.ip}/16", MacAddress: mac_text(c.state.ip) }) }
+        for p in c.state.nets { if p.network == n.name { on.insert(c.spec.id.clone(), Member { Name: c.spec.name.clone(), IPv4Address: "${p.ip}/${n.prefix()}", MacAddress: mac_text(p.ip) }) } }
+    }
+    NetworkInfo {
+        Name: n.name.clone(), Id: n.id.clone(), Created: stamp(n.created), Scope: "local", Driver: if n.name == "host" { "host" } else if n.name == "none" { "null" } else { "bridge" }, EnableIPv6: false,
+        IPAM: Ranges { Driver: "default", Config: if n.subnet.is_empty() { [] } else { [Range { Subnet: n.subnet.clone(), Gateway: n.gateway.clone() }] } },
+        Internal: n.internal, Attachable: false, Containers: on, Options: Map.new(), Labels: n.labels.clone(),
+    }
+}
+
+fn mac_text(ip: str) -> str {
+    let b = mac_of(ip) ?? return ""
+    let out: Vec<str> = []
+    for x in b { out.push(std.enc.hex_str([x])) }
+    std.text.join(out, ":")
+}
+
+pub fn some_network(name: str) -> Network needs { Kernel, std.sys.Host } fails { Oops } {
+    for n in plain_networks() { if n.name == name || (name.len() >= 12 && n.id.starts_with(name)) { return n.clone() } }
+    find_network(name)?
+}
+
+@derive(std.Json) @std.Json(rename_all: "PascalCase") struct RangeBody { subnet: Option<str> = .None, gateway: Option<str> = .None, @std.Json(rename: "IPRange") ip_range: Option<str> = .None }
+@derive(std.Json) @std.Json(rename_all: "PascalCase") struct IpamBody { driver: Option<str> = .None, config: Option<Vec<RangeBody>> = .None }
+@derive(std.Json) @std.Json(rename_all: "PascalCase") struct NetworkBody {
+    name: str = "", driver: Option<str> = .None, internal: Option<bool> = .None, labels: Option<Map<str, str>> = .None
+    @std.Json(rename: "IPAM") ipam: Option<IpamBody> = .None, @std.Json(rename: "EnableIPv6") ipv6: Option<bool> = .None
+}
+@derive(std.Json) struct AddressBody { IPv4Address: Option<str> = .None }
+@derive(std.Json) struct EndpointBody { Aliases: Option<Vec<str>> = .None, IPAMConfig: Option<AddressBody> = .None }
+@derive(std.Json) struct JoinBody { Container: str = "", EndpointConfig: Option<EndpointBody> = .None }
+@derive(std.Json) struct NetworkingBody { EndpointsConfig: Option<Map<str, EndpointBody>> = .None }
+@derive(std.Json) struct NetworksDeleted { NetworksDeleted: Vec<str> }
+
+fn link_of(network: str, e: EndpointBody) -> Link { Link { network: network.clone(), aliases: e.Aliases.clone() ?? [], ip: (e.IPAMConfig.clone() ?? AddressBody {}).IPv4Address.clone() ?? "" } }
+
+/// The links a request to create a container asks for. An entry for a network that is always there
+/// says nothing new.
+fn links_asked(b: Option<NetworkingBody>) -> Vec<Link> {
+    let out: Vec<Link> = []
+    let all = (b.clone() ?? NetworkingBody {}).EndpointsConfig.clone() ?? Map.new()
+    for k in all.keys_view() { if !is_plain_net(k) && k != "default" { out.push(link_of(k, all.lookup(k) ?? EndpointBody {})) } }
+    out
+}
+
+fn api_networks(c: Call, p: Vec<str>) needs { Kernel, std.sys.Host } fails { Http, Oops } {
+    if c.path == "/networks/create" {
+        let b = json_body<NetworkBody>(c)?
+        let driver = b.driver.clone() ?? "bridge"
+        if !driver.is_empty() && driver != "bridge" { fail no(501, "Bloody Container has only bridge networks, not $driver") }
+        if b.ipv6 ?? false { fail no(501, "Bloody Container has no IPv6 networks yet") }
+        let ranges = (b.ipam.clone() ?? IpamBody {}).config.clone() ?? []
+        if ranges.len() > 1 { fail no(501, "Bloody Container's networks have one range of addresses each") }
+        let r: RangeBody = if ranges.len() == 1 { ranges[0].clone() } else { RangeBody {} }
+        if !(r.ip_range.clone() ?? "").is_empty() { fail no(501, "Bloody Container does not have IPRange yet") }
+        let n = make_network(b.name, NetworkWish { subnet: r.subnet.clone() ?? "", gateway: r.gateway.clone() ?? "", internal: b.internal ?? false, labels: b.labels.clone() ?? Map.new() })?
+        reply(c, 201, "{\"Id\":\"${n.id}\",\"Warning\":\"\"}")
+        return
+    }
+    if c.path == "/networks/prune" {
+        let want = filters(c, ["label"])?
+        reply(c, 200, std.json.encode(NetworksDeleted { NetworksDeleted: prune_networks({ n => !passes(want, { _, v => has_label(n.labels, v) }) })? }))
+        return
+    }
+    let all = all_containers()?
+    if p.len() == 2 {
+        let want = filters(c, ["name", "id", "label", "driver", "type", "scope"])?
+        let list = plain_networks()
+        for n in all_networks()? { list.push(n.clone()) }
+        let out: Vec<NetworkInfo> = []
+        for n in list {
+            let i = network_info(n, all)
+            let ok = passes(want) { k, v => match k { "name" => n.name.contains(v), "id" => n.id.starts_with(v), "label" => has_label(n.labels, v), "driver" => i.Driver == v, "scope" => v == "local", _ => (v == "custom") != is_plain_net(n.name) } }
+            if ok { out.push(i) }
+        }
+        reply(c, 200, std.json.encode(out))
+        return
+    }
+    let n = some_network(unescape(p[2]))?
+    if p.len() == 4 && p[3] == "connect" {
+        let b = json_body<JoinBody>(c)?
+        if is_plain_net(n.name) { fail no(501, "a container can be put on ${n.name} only when it is made") }
+        connect(b.Container, link_of(n.name, b.EndpointConfig.clone() ?? EndpointBody {}))?
+        reply(c, 200, "")
+    } else if p.len() == 4 && p[3] == "disconnect" { disconnect(json_body<JoinBody>(c)?.Container, n.name)?; reply(c, 200, "") }
+    else if p.len() == 3 && c.method == "DELETE" { remove_network(n.name)?; reply(c, 204, "") }
+    else if p.len() == 3 { reply(c, 200, std.json.encode(network_info(n, all))) }
+    else { fail no(501, "Bloody Container does not have ${c.method} ${c.path} yet") }
+}
+
+/// `bctl network ...`
+pub fn cmd_network(mut a: Args) needs { Kernel, std.sys.Host } fails { Oops } {
+    if a.rest().len() == 0 { fail Oops { msg: "try: bctl network ls | create | inspect | rm | prune | connect | disconnect" } }
+    let what = a.rest()[0].clone()
+    a.at += 1
+    match what {
+        "ls" | "list" => {
+            let quiet = false
+            while a.option() is .Some(o) { match o { "-q" | "--quiet" => { quiet = true }, _ => fail unknown(o) } }
+            let all = all_containers()?
+            let list = plain_networks()
+            for n in all_networks()? { list.push(n.clone()) }
+            if !quiet { say("${pad("NETWORK ID", 14)}${pad("NAME", 32)}${pad("ADDRESSES", 20)}USED BY")? }
+            for n in list {
+                if quiet { say(n.id[0..12])?; continue }
+                let users = network_users(n.name, all)
+                if is_plain_net(n.name) { for c in all { if c.spec.net == n.name { users.push(c.spec.name.clone()) } } }
+                say("${pad(n.id[0..12].clone(), 14)}${pad(n.name, 32)}${pad(n.subnet, 20)}${std.text.join(users, ", ")}")?
+            }
+        }
+        "create" => {
+            let w = NetworkWish {}
+            let names: Vec<str> = []
+            // As with Docker, options may come after the name too.
+            while a.at < a.words.len() {
+                let .Some(o) = a.option() else { if a.at < a.words.len() { names.push(a.words[a.at].clone()); a.at += 1 }; continue }
+                match o {
+                    "--subnet" => { w.subnet = a.value(o)? }
+                    "--gateway" => { w.gateway = a.value(o)? }
+                    "--internal" => { w.internal = true }
+                    "-d" | "--driver" => { let v = a.value(o)?; if v != "bridge" { fail Oops { msg: "only bridge networks are supported, not $v" } } }
+                    "--label" => put_label(mut w.labels, a.value(o)?),
+                    _ => fail unknown(o),
+                }
+            }
+            if names.len() != 1 { fail Oops { msg: "network create needs one name" } }
+            say(make_network(names[0], w)?.id)?
+        }
+        "inspect" => { let all = all_containers()?; for n in a.some("network")? { say(pretty(std.json.encode(network_info(some_network(n)?, all))))? } }
+        "rm" | "remove" => for n in a.some("network")? { remove_network(n)?; say(n)? },
+        "prune" => for n in prune_networks({ _ => false })? { say(n)? },
+        "connect" => {
+            let l = Link { network: "" }
+            while a.option() is .Some(o) { match o { "--alias" => l.aliases.push(a.value(o)?), "--ip" => { l.ip = a.value(o)? }, _ => fail unknown(o) } }
+            let w = a.some("network")?
+            if w.len() != 2 { fail Oops { msg: "connect needs a network and a container" } }
+            l.network = w[0].clone()
+            connect(w[1], l)?
+        }
+        "disconnect" => {
+            while a.option() is .Some(o) { if o != "-f" && o != "--force" { fail unknown(o) } }
+            let w = a.some("network")?
+            if w.len() != 2 { fail Oops { msg: "disconnect needs a network and a container" } }
+            disconnect(w[1], w[0])?
+        }
+        _ => fail Oops { msg: "try: bctl network ls | create | inspect | rm | prune | connect | disconnect" },
+    }
+}
+
+/// Adds "key=value", or "key" with nothing in it.
+pub fn put_label(mut to: Map<str, str>, v: str) { let cut = v.find("=") ?? v.len(); to.insert(v[0..cut].clone(), if cut < v.len() { v[cut + 1..v.len()].clone() } else { "" }) }

@@ -115,35 +115,43 @@ fn set_sysctl(path: str, v: str) needs { Kernel } {
 
 /// Makes the bridge and its NAT rules if they are not there. Call it inside `locked`.
 pub fn ensure_bridge() needs { Kernel, std.sys.Host } fails { Oops } {
-    if index_of(BRIDGE) == 0 {
-        let m = Msg.new(RTM_NEWLINK, 0x600)
-        m.link(0, true)
-        m.text(3, BRIDGE)
-        let info = m.open(18)
-        m.text(1, "bridge")
-        m.close(info)
-        m.send("create bridge $BRIDGE")?
-        add_address(BRIDGE, GATEWAY, 16)?
-    }
-    set_sysctl("/proc/sys/net/ipv4/ip_forward", "1")
-    // Lets a port published on this machine be reached through 127.0.0.1.
-    set_sysctl("/proc/sys/net/ipv4/conf/$BRIDGE/route_localnet", "1")
-    rule("nat", "POSTROUTING", "-s $SUBNET ! -o $BRIDGE -j MASQUERADE")?
-    rule("nat", "POSTROUTING", "-s 127.0.0.0/8 -o $BRIDGE -j MASQUERADE")?
-    rule("filter", "FORWARD", "-i $BRIDGE -j ACCEPT")?
-    rule("filter", "FORWARD", "-o $BRIDGE -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")?
-    // route_localnet would also let a container reach services on the host's loopback
-    // (CVE-2020-8558), so drop what did not come through a published port.
-    rule("filter", "INPUT", "-i $BRIDGE -d 127.0.0.0/8 -m conntrack ! --ctstate RELATED,ESTABLISHED,DNAT -j DROP")?
+    make_bridge(BRIDGE, GATEWAY, 16)?
+    bridge_rules(BRIDGE, SUBNET)?
 }
 
-/// The host's end of container `id`'s cable. Interface names hold 15 bytes at most.
-fn host_end(id: str) -> str { "ve${id[0..10]}" }
+fn make_bridge(name: str, gateway: str, prefix: u8) needs { Kernel } fails { Oops } {
+    if index_of(name) != 0 { return }
+    let m = Msg.new(RTM_NEWLINK, 0x600)
+    m.link(0, true)
+    m.text(3, name)
+    let info = m.open(18)
+    m.text(1, "bridge")
+    m.close(info)
+    m.send("create bridge $name")?
+    add_address(name, gateway, prefix)?
+}
 
-/// Takes container `id`'s cable away, if there is one. The kernel does so too once the container's
+/// Lets what is on `bridge` reach the world, and lets nobody on it reach this machine's loopback.
+fn bridge_rules(bridge: str, subnet: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    set_sysctl("/proc/sys/net/ipv4/ip_forward", "1")
+    // Lets a port published on this machine be reached through 127.0.0.1.
+    set_sysctl("/proc/sys/net/ipv4/conf/$bridge/route_localnet", "1")
+    rule("nat", "POSTROUTING", "-s $subnet ! -o $bridge -j MASQUERADE")?
+    rule("nat", "POSTROUTING", "-s 127.0.0.0/8 -o $bridge -j MASQUERADE")?
+    rule("filter", "FORWARD", "-i $bridge -j ACCEPT")?
+    rule("filter", "FORWARD", "-o $bridge -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")?
+    // route_localnet would also let a container reach services on the host's loopback
+    // (CVE-2020-8558), so drop what did not come through a published port.
+    rule("filter", "INPUT", "-i $bridge -d 127.0.0.0/8 -m conntrack ! --ctstate RELATED,ESTABLISHED,DNAT -j DROP")?
+}
+
+/// The host's end of container `id`'s cable number `n`. Interface names hold 15 bytes at most.
+fn host_end(id: str, n: u64) -> str { if n == 0 { "ve${id[0..10]}" } else { "ve${id[0..10]}-$n" } }
+
+/// Takes container `id`'s cable number `n` away, if there is one. The kernel does so too once the container's
 /// namespace is gone, but in its own time, and until then the name is taken.
-pub fn unplug(id: str) needs { Kernel } {
-    let index = index_of(host_end(id))
+pub fn unplug(id: str, n: u64) needs { Kernel } {
+    let index = index_of(host_end(id, n))
     if index == 0 { return }
     let m = Msg.new(RTM_DELLINK, 0)
     m.link(index, false)
@@ -160,38 +168,40 @@ fn mac_of(ip: str) -> Vec<u8> fails { Oops } {
     out
 }
 
-/// Runs a cable from the bridge into process `pid`'s network namespace, where it is `eth0`.
-pub fn plug_in(id: str, pid: i32, ip: str) needs { Kernel } fails { Oops } {
+/// Runs a cable from `bridge` into process `pid`'s network namespace, where it is `eth` and `n`.
+pub fn plug_in(id: str, pid: i32, ip: str, bridge: str, n: u64) needs { Kernel } fails { Oops } {
     // Left over if this container's last shim was killed.
-    unplug(id)
+    unplug(id, n)
     let m = Msg.new(RTM_NEWLINK, 0x600)
     m.link(0, true)
-    m.text(3, host_end(id))
-    m.num(10, index_of(BRIDGE))
+    m.text(3, host_end(id, n))
+    m.num(10, index_of(bridge))
     let info = m.open(18)
     m.text(1, "veth")
     let data = m.open(2)
     let peer = m.open(1)
     m.link(0, false)
     m.raw(1, mac_of(ip)?)
-    m.text(3, "eth0")
+    m.text(3, "eth$n")
     m.num(19, pid.to_u32())
     m.close(peer)
     m.close(data)
     m.close(info)
-    m.send("connect the container to $BRIDGE")?
+    m.send("connect the container to $bridge")?
 }
 
 pub fn loopback_up() needs { Kernel } fails { Oops } { link_up("lo")? }
 
-/// Run inside the container's network namespace once `plug_in` is done.
-pub fn configure_inside(ip: str) needs { Kernel } fails { Oops } {
-    add_address("eth0", ip, 16)?
-    link_up("eth0")?
+/// Run inside the container's network namespace once `plug_in` is done: gives `name` its address,
+/// and makes `gateway` the way out unless it is empty.
+pub fn configure_inside(name: str, ip: str, prefix: u8, gateway: str) needs { Kernel } fails { Oops } {
+    add_address(name, ip, prefix)?
+    link_up(name)?
+    if gateway.is_empty() { return }
     let m = Msg.new(RTM_NEWROUTE, 0x600)
     // struct rtmsg: IPv4, main table, boot protocol, global scope, unicast.
     for v in [2u8, 0, 0, 0, 254, 3, 0, 1, 0, 0, 0, 0] { m.b.push(v) }
-    m.raw(5, ip_bytes(GATEWAY)?)
+    m.raw(5, ip_bytes(gateway)?)
     m.send("add the default route")?
 }
 
@@ -215,18 +225,18 @@ pub fn parse_port(s: str) -> Port fails { Oops } {
     Port { host_ip: if ip == "0.0.0.0" { "" } else { ip }, host: h.to_u16(), inside: c.to_u16(), proto }
 }
 
-fn port_rules(p: Port, ip: str) -> Vec<(str, str, str)> {
+fn port_rules(p: Port, ip: str, bridge: str) -> Vec<(str, str, str)> {
     let to: str = if p.host_ip.is_empty() { "-m addrtype --dst-type LOCAL" } else { "-d ${p.host_ip}" }
     let nat = "$to -p ${p.proto} --dport ${p.host} -j DNAT --to-destination $ip:${p.inside}"
     [
         ("nat", "PREROUTING", nat.clone()),
         ("nat", "OUTPUT", nat),
-        ("filter", "FORWARD", "-d $ip -o $BRIDGE -p ${p.proto} --dport ${p.inside} -j ACCEPT"),
+        ("filter", "FORWARD", "-d $ip -o $bridge -p ${p.proto} --dport ${p.inside} -j ACCEPT"),
     ]
 }
 
-fn publish(ports: Vec<Port>, ip: str) needs { std.sys.Host } fails { Oops } {
-    for p in ports { for r in port_rules(p, ip) { rule(r.0, r.1, r.2)? } }
+fn publish(ports: Vec<Port>, ip: str, bridge: str) needs { std.sys.Host } fails { Oops } {
+    for p in ports { for r in port_rules(p, ip, bridge) { rule(r.0, r.1, r.2)? } }
 }
 
 /// Holds a published port open on the host for as long as the container runs. The firewall rules
@@ -235,7 +245,7 @@ fn publish(ports: Vec<Port>, ip: str) needs { std.sys.Host } fails { Oops } {
 ///
 /// `publish` adds those rules between binding, which finds most clashes, and listening. The other
 /// way round, a client that came before the rules would connect here and wait for ever.
-pub fn open_ports(ports: Vec<Port>, ip: str) needs { Kernel, std.sys.Host } fails { Oops } {
+pub fn open_ports(ports: Vec<Port>, ip: str, bridge: str) needs { Kernel, std.sys.Host } fails { Oops } {
     let held: Vec<i32> = []
     for p in ports {
         let udp = p.proto == "udp"
@@ -250,15 +260,15 @@ pub fn open_ports(ports: Vec<Port>, ip: str) needs { Kernel, std.sys.Host } fail
         let _ = Kernel.bind(fd, a.view_of(), 16) catch { e => fail sys_oops("publish port ${p.host}", e) }
         held.push(fd)
     }
-    publish(ports, ip)?
+    publish(ports, ip, bridge)?
     for i in 0..ports.len() {
         if ports[i].proto == "udp" { continue }
         let _ = Kernel.listen(held[i], 1) catch { e => fail sys_oops("publish port ${ports[i].host}", e) }
     }
 }
 
-pub fn unpublish(ports: Vec<Port>, ip: str) needs { std.sys.Host } {
-    for p in ports { for r in port_rules(p, ip) { unrule(r.0, r.1, r.2) } }
+pub fn unpublish(ports: Vec<Port>, ip: str, bridge: str) needs { std.sys.Host } {
+    for p in ports { for r in port_rules(p, ip, bridge) { unrule(r.0, r.1, r.2) } }
 }
 
 /// The lowest free address on the bridge. Call it inside `locked`.

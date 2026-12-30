@@ -244,7 +244,7 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
     if top == "version" { reply(c, 200, r#"{"Platform":{"Name":"Bloody Container (written in Blood)"},"Version":"0.1.0","ApiVersion":"1.44","MinAPIVersion":"1.24","Os":"linux","Arch":"amd64","GitCommit":"","GoVersion":"none","KernelVersion":"","BuildTime":""}"#); return }
     if top == "info" { reply(c, 200, std.json.encode(engine_info()?)); return }
     if c.path == "/events" {
-        let want = filters(c, ["type", "event", "container", "image", "volume", "label"])?
+        let want = filters(c, ["type", "event", "container", "image", "volume", "network", "label"])?
         let (since, until) = (event_time(c, "since")?, event_time(c, "until")?)
         open_reply(mut c, "application/json")
         follow_events(c.fd, since, until, want)?
@@ -253,7 +253,7 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
     // Not in Docker: every running container in one stream, so that watching all of them takes one connection.
     if c.path == "/bloody/stats" { open_reply(mut c, "application/json"); send_all_stats(c.fd)?; return }
     if top == "containers" {
-        if c.path == "/containers/json" { reply(c, 200, std.json.encode(container_list(flag(c, "all"), filters(c, ["id", "name", "status", "ancestor", "label", "volume"])?)?)); return }
+        if c.path == "/containers/json" { reply(c, 200, std.json.encode(container_list(flag(c, "all"), filters(c, ["id", "name", "status", "ancestor", "label", "volume", "network", "health"])?)?)); return }
         if c.path == "/containers/create" { api_create(c)?; return }
         if c.path == "/containers/prune" {
             let want = filters(c, ["label"])?
@@ -322,6 +322,7 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
         if last == "resize" { let (rows, cols) = size_asked(c); resize_terminal(x.terminal, rows, cols); reply(c, 200, ""); return }
     }
     if top == "volumes" { api_volumes(c, p)?; return }
+    if top == "networks" { api_networks(c, p)?; return }
     if c.path == "/system/df" { reply(c, 200, std.json.encode(room_taken()?)); return }
     if c.path == "/commit" {
         let k = find_container(c.query.lookup("container") ?? "")?
@@ -542,13 +543,15 @@ fn passes(f: Vec<(str, str)>, agree: (str, str) -> bool from { agree }) -> bool 
     true
 }
 
-fn wanted(k: Container, f: Vec<(str, str)>) -> bool {
+fn wanted(k: Container, f: Vec<(str, str)>) -> bool needs { std.sys.Host } {
     passes(f) { name, v => match name {
         "id" => k.spec.id.starts_with(v),
         "name" => k.spec.name.contains(if v.starts_with("/") { v[1..v.len()] } else { v[0..v.len()] }),
         "status" => k.state.word() == v,
         "ancestor" => full_name(k.spec.image) == full_name(v) || k.spec.image_id.starts_with(bare_digest(v)),
         "label" => has_label(k.spec.labels, v),
+        "network" => { let any = k.spec.net == v; for l in k.spec.links { if l.network == v { any = true } }; any }
+        "health" => (health_of(k) ?? HealthState { Status: "none" }).Status == v,
         "volume" => { let any = false; for b in k.spec.binds { if b.volume == v || b.to == v || b.from == v { any = true } }; any }
         _ => false,
     } }
@@ -672,6 +675,7 @@ struct HostConfig {
     pids_limit: Option<i64> = .None
     port_bindings: Option<Map<str, Vec<HostPort>>> = .None
     network_mode: Option<str> = .None
+    extra_hosts: Option<Vec<str>> = .None
     auto_remove: Option<bool> = .None
     readonly_rootfs: Option<bool> = .None
     privileged: Option<bool> = .None
@@ -695,6 +699,9 @@ struct CreateBody {
     open_stdin: Option<bool> = .None
     labels: Option<Map<str, str>> = .None
     host_config: Option<HostConfig> = .None
+    healthcheck: Option<HealthConfig> = .None
+    stop_signal: Option<str> = .None
+    networking_config: Option<NetworkingBody> = .None
 }
 
 fn positive(v: Option<i64>) -> u64 { let n = v ?? 0; if n > 0 { n.to_u64() } else { 0 } }
@@ -723,6 +730,10 @@ fn api_create(c: Call) needs { Kernel, std.sys.Host } fails { Http, Oops } {
     r.limits = Limits { memory: positive(h.memory), milli_cpus: positive(h.nano_cpus) / 1_000_000, pids: positive(h.pids_limit) }
     let net = h.network_mode.clone() ?? "default"
     r.net = if net == "default" || net.is_empty() { "bridge" } else { net }
+    r.links = links_asked(b.networking_config)
+    r.extra_hosts = h.extra_hosts.clone() ?? []
+    r.health = b.healthcheck.clone()
+    r.stop_signal = b.stop_signal.clone() ?? ""
     r.auto_remove = h.auto_remove ?? false
     r.read_only = h.readonly_rootfs ?? false
     r.privileged = h.privileged ?? false
@@ -773,12 +784,12 @@ fn container_list(all: bool, want: Vec<(str, str)>) -> Vec<Row> needs { Kernel, 
     out
 }
 
-@derive(std.Json) struct StateInfo { Status: str, Running: bool, Paused: bool, Restarting: bool, OOMKilled: bool, Dead: bool, Pid: i32, ExitCode: i32, Error: str, StartedAt: str, FinishedAt: str }
-@derive(std.Json) struct RunInfo { Hostname: str, User: str, Env: Vec<str>, Cmd: Vec<str>, Image: str, WorkingDir: str, Labels: Map<str, str>, Tty: bool, OpenStdin: bool }
-@derive(std.Json) struct HostInfo { NetworkMode: str, Memory: u64, NanoCpus: u64, PidsLimit: u64, ReadonlyRootfs: bool, Privileged: bool, AutoRemove: bool, Binds: Vec<str>, RestartPolicy: PolicyInfo }
+@derive(std.Json) struct StateInfo { Status: str, Running: bool, Paused: bool, Restarting: bool, OOMKilled: bool, Dead: bool, Pid: i32, ExitCode: i32, Error: str, StartedAt: str, FinishedAt: str, @std.Json(omit_empty: true) Health: Option<HealthState> = .None }
+@derive(std.Json) struct RunInfo { Hostname: str, User: str, Env: Vec<str>, Cmd: Vec<str>, Image: str, WorkingDir: str, Labels: Map<str, str>, Tty: bool, OpenStdin: bool, @std.Json(omit_empty: true) Healthcheck: Option<HealthConfig> = .None }
+@derive(std.Json) struct HostInfo { NetworkMode: str, Memory: u64, NanoCpus: u64, PidsLimit: u64, ReadonlyRootfs: bool, Privileged: bool, AutoRemove: bool, Binds: Vec<str>, RestartPolicy: PolicyInfo, ExtraHosts: Vec<str> }
 @derive(std.Json) struct PolicyInfo { Name: str, MaximumRetryCount: u64 }
 @derive(std.Json) struct MountInfo { Type: str, Name: str, Source: str, Destination: str, RW: bool }
-@derive(std.Json) struct NetInfo { IPAddress: str, Gateway: str, IPPrefixLen: u64 }
+@derive(std.Json) struct NetInfo { IPAddress: str, Gateway: str, IPPrefixLen: u64, NetworkID: str, MacAddress: str, Aliases: Vec<str> }
 @derive(std.Json) struct NetSettings { Networks: Map<str, NetInfo>, Ports: Map<str, Vec<Bound>> }
 @derive(std.Json) struct Bound { HostIp: str, HostPort: str }
 @derive(std.Json) struct ContainerInfo {
@@ -790,7 +801,7 @@ fn mount_info(b: Bind) -> MountInfo { MountInfo { Type: if b.volume.is_empty() {
 
 pub fn stamp(ns: i64) -> str { if ns == 0 { "0001-01-01T00:00:00Z" } else { std.time.format_rfc3339(std.time.Timestamp { ns }) } }
 
-pub fn container_json(c: Container) -> str {
+pub fn container_json(c: Container) -> str needs { Kernel, std.sys.Host } {
     let s = c.spec
     let t = c.state
     let mounts: Vec<MountInfo> = []
@@ -800,23 +811,29 @@ pub fn container_json(c: Container) -> str {
         binds.push("${if b.volume.is_empty() { b.from.clone() } else { b.volume.clone() }}:${b.to}${if b.read_only { ":ro" } else { "" }}")
     }
     let nets: Map<str, NetInfo> = Map.new()
-    if s.net == "bridge" { nets.insert("bridge", NetInfo { IPAddress: t.ip.clone(), Gateway: GATEWAY.clone(), IPPrefixLen: 16 }) }
+    if s.net == "bridge" { nets.insert("bridge", NetInfo { IPAddress: t.ip.clone(), Gateway: GATEWAY.clone(), IPPrefixLen: 16, NetworkID: plain_id("bridge"), MacAddress: mac_text(t.ip), Aliases: [] }) }
+    for l in s.links {
+        let n = find_network(l.network) ?? continue
+        let ip = ""
+        for p in t.nets { if p.network == l.network { ip = p.ip.clone() } }
+        nets.insert(l.network.clone(), NetInfo { IPAddress: ip.clone(), Gateway: n.gateway.clone(), IPPrefixLen: n.prefix().to_u64(), NetworkID: n.id.clone(), MacAddress: mac_text(ip), Aliases: l.aliases.clone() })
+    }
     let ports: Map<str, Vec<Bound>> = Map.new()
     for p in s.ports { ports.insert("${p.inside}/${p.proto}", [Bound { HostIp: if p.host_ip.is_empty() { "0.0.0.0" } else { p.host_ip.clone() }, HostPort: "${p.host}" }]) }
     std.json.encode(ContainerInfo {
         Id: s.id.clone(), Created: stamp(s.created), Path: s.argv[0].clone(), Args: s.argv.slice(1, s.argv.len()),
         State: StateInfo {
             Status: t.word(), Running: t.is_up(), Paused: t.paused, Restarting: t.status == "restarting", OOMKilled: t.oom_killed, Dead: false,
-            Pid: t.pid, ExitCode: t.exit_code, Error: "", StartedAt: stamp(t.started), FinishedAt: stamp(t.finished),
+            Pid: t.pid, ExitCode: t.exit_code, Error: "", StartedAt: stamp(t.started), FinishedAt: stamp(t.finished), Health: health_of(c),
         },
         Image: "sha256:${s.image_id}", Name: "/${s.name}", RestartCount: t.restarts, Driver: "overlayfs", Platform: "linux",
         HostConfig: HostInfo {
             NetworkMode: s.net.clone(), Memory: s.limits.memory, NanoCpus: s.limits.milli_cpus * 1_000_000, PidsLimit: s.limits.pids,
             ReadonlyRootfs: s.read_only, Privileged: s.privileged, AutoRemove: s.auto_remove, Binds: binds,
-            RestartPolicy: PolicyInfo { Name: s.restart.when.clone(), MaximumRetryCount: s.restart.most },
+            RestartPolicy: PolicyInfo { Name: s.restart.when.clone(), MaximumRetryCount: s.restart.most }, ExtraHosts: s.extra_hosts.clone(),
         },
         Mounts: mounts,
-        Config: RunInfo { Hostname: s.hostname.clone(), User: s.user.clone(), Env: s.env.clone(), Cmd: s.argv.clone(), Image: s.image.clone(), WorkingDir: s.cwd.clone(), Labels: s.labels.clone(), Tty: s.tty, OpenStdin: s.interactive },
+        Config: RunInfo { Hostname: s.hostname.clone(), User: s.user.clone(), Env: s.env.clone(), Cmd: s.argv.clone(), Image: s.image.clone(), WorkingDir: s.cwd.clone(), Labels: s.labels.clone(), Tty: s.tty, OpenStdin: s.interactive, Healthcheck: if s.health.clone() is .Some(h) { .Some(health_config(h)) } else { .None } },
         NetworkSettings: NetSettings { Networks: nets, Ports: ports },
     })
 }

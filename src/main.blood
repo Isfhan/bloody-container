@@ -10,6 +10,7 @@ Bloody Container, a container engine written in Blood
   bctl images | rmi NAME...                 list or remove images
   bctl tag NAME NEW | history NAME
   bctl volume ls | create | inspect | rm | prune
+  bctl network ls | create | inspect | rm | prune | connect | disconnect
   bctl system df | system prune [-a] [--volumes]
   bctl run [OPTIONS] IMAGE [CMD...]         create and start a container
   bctl create [OPTIONS] IMAGE [CMD...]      create one without starting it
@@ -27,9 +28,12 @@ Bloody Container, a container engine written in Blood
 
 Options for run and create:
   -d  --rm  -i  -t  --name N  -e K=V  -v /HOST:/IN[:ro]  -p HOST:IN[/udp]  -w DIR  -u USER
-  -m 512m  --cpus 1.5  --pids-limit N  --net bridge|none|host  --hostname H  --entrypoint CMD
+  -m 512m  --cpus 1.5  --pids-limit N  --net bridge|none|host|NAME  --hostname H  --entrypoint CMD
   --read-only  --privileged  --cap-add C  --cap-drop C  --security-opt no-new-privileges
   -l K=V  --restart no|always|unless-stopped|on-failure[:N]  --mount type=...,source=...,target=...
+  --network-alias A  --ip A.B.C.D  --add-host NAME:ADDRESS  --stop-signal S
+  --health-cmd CMD  --health-interval 30s  --health-timeout 30s  --health-retries 3
+  --health-start-period 0s  --no-healthcheck
 """
 
 pub fn main() -> u8 {
@@ -190,6 +194,7 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
             follow_events(1, .None, .None, [])?
         }
         "volume" => cmd_volume(mut a)?,
+        "network" => cmd_network(mut a)?,
         "system" => {
             let words = a.rest()
             if words.len() == 0 || !(words[0] == "df" || words[0] == "prune" || words[0] == "info") { fail Oops { msg: "try: bctl system df, or bctl system prune [-a] [--volumes]" } }
@@ -197,6 +202,7 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
                 let (all, volumes) = (false, false)
                 for w in words.slice(1, words.len()) { match w { "-a" | "--all" => { all = true }, "--volumes" => { volumes = true }, "-af" | "-fa" => { all = true }, "-f" | "--force" => {}, _ => fail unknown(w) } }
                 freed("containers", prune_containers({ _ => false })?)?
+                for n in prune_networks({ _ => false })? { say("network $n")? }
                 if volumes { freed("volumes", prune_volumes()?)? }
                 freed("images", prune_images(all)?)?
             }
@@ -337,6 +343,11 @@ pub fn pretty(json: str) -> str { std.json.format_pretty(json) ?? json.clone() }
 
 fn cmd_run(mut a: Args, start: bool) -> i32 needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Oops } {
     let r = Request { image: "" }
+    let asked_net = false
+    let aliases: Vec<str> = []
+    let ip = ""
+    let health = HealthConfig {}
+    let asked_health = false
     let detach = false
     while a.option() is .Some(o) {
         match o {
@@ -359,7 +370,19 @@ fn cmd_run(mut a: Args, start: bool) -> i32 needs { Kernel, std.sys.Host, std.sy
                 r.limits.pids = std.num.parse_u64(v) ?? 0
                 if r.limits.pids == 0 { fail Oops { msg: "bad process limit: $v" } }
             }
-            "--net" | "--network" => { r.net = a.value(o)? }
+            // The first is the main one.
+            "--net" | "--network" => { let v = a.value(o)?; if asked_net { r.links.push(Link { network: v }) } else { r.net = if v == "default" { "bridge" } else { v }; asked_net = true } }
+            "--network-alias" | "--net-alias" => aliases.push(a.value(o)?),
+            "--ip" => { ip = a.value(o)? }
+            "--add-host" => r.extra_hosts.push(a.value(o)?),
+            "--stop-signal" => { r.stop_signal = a.value(o)? }
+            "--health-cmd" => { health.probe = .Some(["CMD-SHELL", a.value(o)?]); asked_health = true }
+            "--health-interval" => { health.interval = span_ns(a.value(o)?)?; asked_health = true }
+            "--health-timeout" => { health.timeout = span_ns(a.value(o)?)?; asked_health = true }
+            "--health-start-period" => { health.start_period = span_ns(a.value(o)?)?; asked_health = true }
+            "--health-start-interval" => { health.start_interval = span_ns(a.value(o)?)?; asked_health = true }
+            "--health-retries" => { let v = a.value(o)?; health.retries = .Some(std.num.parse_i64(v) ?? fail Oops { msg: "bad number of retries: $v" }); asked_health = true }
+            "--no-healthcheck" => { health.probe = .Some(["NONE"]); asked_health = true }
             "-h" | "--hostname" => { r.hostname = a.value(o)? }
             "--entrypoint" => { let v = a.value(o)?; r.entrypoint = .Some(if v.is_empty() { [] } else { [v] }) }
             "--read-only" => { r.read_only = true }
@@ -378,6 +401,11 @@ fn cmd_run(mut a: Args, start: bool) -> i32 needs { Kernel, std.sys.Host, std.sy
             }
             _ => fail unknown(o),
         }
+    }
+    if asked_health { r.health = .Some(health) }
+    if aliases.len() > 0 || !ip.is_empty() {
+        if is_plain_net(r.net) { fail Oops { msg: "--network-alias and --ip need a network with a name (--network NAME)" } }
+        r.links.push(Link { network: r.net.clone(), aliases, ip })
     }
     let words = a.some("image")?
     r.image = words[0].clone()
@@ -444,7 +472,7 @@ test "spans of time" { assert span_text(1) == "1 second" && span_text(0) == "0 s
 
 pub fn status_text(c: Container) -> str needs { std.sys.Host } {
     match c.state.status {
-        "running" => "Up ${ago(c.state.started)}${if c.state.paused { " (Paused)" } else { "" }}",
+        "running" => "Up ${ago(c.state.started)}${if c.state.paused { " (Paused)" } else if health_of(c) is .Some(h) { if h.Status == "starting" { " (health: starting)" } else { " (${h.Status})" } } else { "" }}",
         "restarting" => "Restarting (${c.state.exit_code}) ${ago(c.state.finished)} ago",
         "exited" => "Exited (${c.state.exit_code}) ${ago(c.state.finished)} ago",
         _ => "Created",

@@ -33,6 +33,8 @@ pub fn container_event(action: str, s: Spec, code: Option<i32>) needs { Kernel, 
     emit("container", action, s.id, a)
 }
 
+pub fn network_event(action: str, name: str) needs { Kernel, std.sys.Host } { let a: Map<str, str> = Map.new(); a.insert("name", name.clone()); emit("network", action, name, a) }
+
 pub fn volume_event(action: str, name: str) needs { Kernel, std.sys.Host } { emit("volume", action, name, Map.new()) }
 
 pub fn image_event(action: str, id: str, name: str) needs { Kernel, std.sys.Host } {
