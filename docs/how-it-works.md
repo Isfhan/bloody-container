@@ -154,4 +154,5 @@ The engine is in `src/`, the desktop app in `desktop/`. If you know Docker's sou
 | `events.blood` | what happened, as a journal clients can follow | moby `daemon/events` |
 | `stats.blood` | live CPU, memory and process counts; `dial-stdio` | moby `daemon/stats` |
 | `api.blood` | the Docker API on a Unix socket | moby `daemon/server` |
+| `mcp.blood`, `mcp_tools.blood` | the server for assistants, its tools, and what it refuses | |
 | `main.blood` | the command line | docker/cli |

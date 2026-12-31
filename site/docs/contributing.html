@@ -21,6 +21,7 @@
       <li><a href="commands.html">Commands</a></li>
       <li><a href="troubleshooting.html">If something goes wrong</a></li>
       <li><a href="desktop.html">The desktop app</a></li>
+      <li><a href="agents.html">For AI assistants</a></li>
       <li><a href="how-it-works.html">How it works</a></li>
       <li><a href="what-works.html">What works, and what is missing</a></li>
       <li><a href="roadmap.html">Roadmap</a></li>
@@ -63,7 +64,8 @@ blood build -o bctl
 sudo tests/e2e.sh ./bctl <span class="pl-s"><span class="pl-pds">"</span><span class="pl-s"><span class="pl-pds">$(</span>command -v busybox<span class="pl-pds">)</span></span><span class="pl-pds">"</span></span>
 sudo tests/features.sh ./bctl
 sudo tests/registry.sh ./bctl <span class="pl-s"><span class="pl-pds">"</span><span class="pl-s"><span class="pl-pds">$(</span>command -v busybox<span class="pl-pds">)</span></span><span class="pl-pds">"</span></span>
-sudo tests/compose.sh ./bctl <span class="pl-s"><span class="pl-pds">"</span><span class="pl-s"><span class="pl-pds">$(</span>command -v busybox<span class="pl-pds">)</span></span><span class="pl-pds">"</span></span></pre></div>
+sudo tests/compose.sh ./bctl <span class="pl-s"><span class="pl-pds">"</span><span class="pl-s"><span class="pl-pds">$(</span>command -v busybox<span class="pl-pds">)</span></span><span class="pl-pds">"</span></span>
+sudo tests/mcp.sh ./bctl <span class="pl-s"><span class="pl-pds">"</span><span class="pl-s"><span class="pl-pds">$(</span>command -v busybox<span class="pl-pds">)</span></span><span class="pl-pds">"</span></span></pre></div>
 </li>
 <li>
 <p>Open a pull request and say what you ran and what it printed. "Not tested" is a fine answer; a guess is not.</p>
@@ -74,6 +76,7 @@ They work in a folder of their own and do not touch your images.</p>
 <p><code>sudo bash try.sh</code> does all of that after a build, and more: it checks your computer, gets images from Docker Hub, starts a web server at
 <a href="http://localhost:8088">http://localhost:8088</a>, and writes everything to <code>try-log.txt</code>. The tests need <code>busybox-static</code>, <code>curl</code> and <code>python3</code>.</p>
 <p>The documentation on the web page is made from the Markdown files. After changing one, run <code>node tools/site-docs.mjs</code>.</p>
+<p>Working with an AI assistant? <a href="https://github.com/Isfhan/bloody-container/blob/main/AGENTS.md">AGENTS.md</a> has its rules, and <a href="https://github.com/Isfhan/bloody-container/blob/main/skills/bloody-container-dev/SKILL.md">skills/bloody-container-dev</a> teaches it this code. You answer for what it writes.</p>
 <h2 id="house-rules">House rules</h2>
 <ul>
 <li>

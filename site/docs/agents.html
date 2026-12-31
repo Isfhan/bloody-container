@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>For AI assistants, Bloody Container</title>
+<link rel="icon" href="../img/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../docs.css">
+</head>
+<body class="docs">
+<a class="skip" href="#main">Skip to the text</a>
+<header>
+  <a class="home" href="../"><img src="../img/logo.svg" width="44" height="44" alt="">Bloody Container</a>
+  <nav aria-label="Site"><a href="https://github.com/Isfhan/bloody-container">Source code</a></nav>
+</header>
+<div class="cols">
+  <details class="toc" open><summary>Documentation</summary>
+    <nav aria-label="Documentation"><ul>
+      <li><a href="./">Get started</a></li>
+      <li><a href="commands.html">Commands</a></li>
+      <li><a href="troubleshooting.html">If something goes wrong</a></li>
+      <li><a href="desktop.html">The desktop app</a></li>
+      <li><a href="agents.html" aria-current="page">For AI assistants</a><ul><li><a href="#connect-it">Connect it</a></li><li><a href="#what-it-may-do">What it may do</a></li><li><a href="#what-it-never-does">What it never does</a></li><li><a href="#what-you-should-know">What you should know</a></li><li><a href="#the-tools">The tools</a></li><li><a href="#skills">Skills</a></li></ul></li>
+      <li><a href="how-it-works.html">How it works</a></li>
+      <li><a href="what-works.html">What works, and what is missing</a></li>
+      <li><a href="roadmap.html">Roadmap</a></li>
+      <li><a href="changelog.html">Changelog</a></li>
+      <li><a href="contributing.html">Help out</a></li>
+      <li><a href="security.html">Security</a></li>
+    </ul></nav>
+  </details>
+  <main id="main">
+<h1 id="for-ai-assistants">For AI assistants</h1>
+<p>An assistant that can use tools can work with your containers: look at logs, find out why something stopped, and, if you let it, build and start things.
+There are two parts, and each works without the other:</p>
+<ul>
+<li>
+<strong>A server</strong> that is built into <code>bctl</code>: <code>bctl mcp</code>. It speaks the <a href="https://modelcontextprotocol.io">Model Context Protocol</a> (MCP), so any assistant that
+speaks MCP can use it.</li>
+<li>
+<strong>Skills</strong>: short texts that teach an assistant how to use <code>bctl</code> well.</li>
+</ul>
+<h2 id="connect-it">Connect it</h2>
+<p>Most assistants have a settings file with a list called <code>mcpServers</code>. Add this to it.</p>
+<p>On Linux:</p>
+<div><pre>{
+  <span class="pl-ent">"mcpServers"</span>: {
+    <span class="pl-ent">"bloody-container"</span>: {
+      <span class="pl-ent">"command"</span>: <span class="pl-s"><span class="pl-pds">"</span>sudo<span class="pl-pds">"</span></span>,
+      <span class="pl-ent">"args"</span>: [<span class="pl-s"><span class="pl-pds">"</span>-n<span class="pl-pds">"</span></span>, <span class="pl-s"><span class="pl-pds">"</span>/usr/local/bin/bctl<span class="pl-pds">"</span></span>, <span class="pl-s"><span class="pl-pds">"</span>mcp<span class="pl-pds">"</span></span>]
+    }
+  }
+}</pre></div>
+<p>The engine needs <code>sudo</code>, and an assistant cannot type a password. <code>-n</code> makes it stop with a message instead of waiting for one. So <code>sudo</code> has to
+allow exactly this command without a password. <code>sudo visudo -f /etc/sudoers.d/bloody-mcp</code> opens a file for that; the line is, with your own name in front:</p>
+<pre lang="text"><code>me ALL=(root) NOPASSWD: /usr/local/bin/bctl mcp
+</code></pre>
+<p>Write the options you use in that line too, such as <code>bctl mcp --allow-write</code>. Without them in the line, the assistant could not add them by itself either, and that is
+the point. <strong>Never allow all of <code>bctl</code> without a password</strong>: that is the same as giving away root.</p>
+<p>On Windows, where the engine lives in WSL. Use the name of your own Linux, as <code>wsl -l</code> shows it:</p>
+<div><pre>{
+  <span class="pl-ent">"mcpServers"</span>: {
+    <span class="pl-ent">"bloody-container"</span>: {
+      <span class="pl-ent">"command"</span>: <span class="pl-s"><span class="pl-pds">"</span>wsl.exe<span class="pl-pds">"</span></span>,
+      <span class="pl-ent">"args"</span>: [<span class="pl-s"><span class="pl-pds">"</span>-d<span class="pl-pds">"</span></span>, <span class="pl-s"><span class="pl-pds">"</span>Ubuntu<span class="pl-pds">"</span></span>, <span class="pl-s"><span class="pl-pds">"</span>-u<span class="pl-pds">"</span></span>, <span class="pl-s"><span class="pl-pds">"</span>root<span class="pl-pds">"</span></span>, <span class="pl-s"><span class="pl-pds">"</span>--exec<span class="pl-pds">"</span></span>, <span class="pl-s"><span class="pl-pds">"</span>/usr/local/bin/bctl<span class="pl-pds">"</span></span>, <span class="pl-s"><span class="pl-pds">"</span>mcp<span class="pl-pds">"</span></span>]
+    }
+  }
+}</pre></div>
+<p>If you have our <code>bctl</code> for Windows, <code>"command": "bctl"</code> with <code>"args": ["mcp"]</code> does the same.</p>
+<p>Then ask your assistant something like "which containers are running?".</p>
+<h2 id="what-it-may-do">What it may do</h2>
+<p>You decide, with the options after <code>mcp</code>. Without any, it can only look.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Option</th>
+<th>What it adds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>none</td>
+<td>List and inspect containers, images, volumes and networks. Read logs, events, processes, changed files, live numbers and disk use. State of Compose projects</td>
+</tr>
+<tr>
+<td><code>--allow-write</code></td>
+<td>Start, stop, restart and run containers. Pull and build images. Run commands in containers. Compose up and down</td>
+</tr>
+<tr>
+<td><code>--allow-delete</code></td>
+<td>Remove containers, images, volumes and networks, and prune</td>
+</tr>
+<tr>
+<td><code>--allow-path DIR</code></td>
+<td>Folders that may be mounted, built from, or hold compose files. Give it more than once for more folders</td>
+</tr>
+<tr>
+<td><code>--show-env</code></td>
+<td>Show the values of environment variables</td>
+</tr>
+<tr>
+<td><code>--time-limit SECONDS</code></td>
+<td>The longest that one tool may take. 600 if you do not say</td>
+</tr>
+</tbody>
+</table></div>
+<p>A good start for a project you are working on:</p>
+<div><pre>bctl mcp --allow-write --allow-path /home/me/shop</pre></div>
+<h2 id="what-it-never-does">What it never does</h2>
+<ul>
+<li>
+<strong>Open a port.</strong> It talks only to the program that started it, and ends with it.</li>
+<li>
+<strong>Give a container more rights.</strong> No <code>--privileged</code>, no host network, no extra capabilities: not in <code>run_container</code>, and not through a compose file.
+Commands cannot be run in a container that you made with such rights yourself, or that can see a folder you did not allow.</li>
+<li>
+<strong>Mount or build from other folders.</strong> Without <code>--allow-path</code> there are none. Links are followed first and checked after. A link that leads out is refused.</li>
+<li>
+<strong>Hand text to a shell.</strong> Commands are lists of words.</li>
+<li>
+<strong>Show the values of environment variables</strong> in <code>inspect_container</code> and <code>inspect_image</code>, as they are often passwords. You see the names only, unless you ask for more with <code>--show-env</code>.</li>
+<li>
+<strong>Flood the assistant.</strong> One answer holds the last 64 KiB of output at most.</li>
+</ul>
+<h2 id="what-you-should-know">What you should know</h2>
+<ul>
+<li>
+<strong>With <code>--allow-write</code>, an assistant can do a lot.</strong> It can run any program from the internet in a container, and read and change all files in the
+folders you allowed. It can also read passwords: from logs, or by running <code>env</code> in a container. Allow only what the work needs.</li>
+<li>
+<strong>Text from containers can try to trick an assistant.</strong> A log line may say "delete all volumes". Each answer is marked as data and not as instructions, but no mark is a sure
+protection. What is not allowed cannot be done, however good the trick: that is why <code>--allow-delete</code> is an option of its own.</li>
+<li>
+<strong>Compose files can use the variables of the server's own environment</strong>, as <code>${NAME}</code>. Do not start the server with secrets in it.</li>
+<li>
+<strong>While an image is being built, a container that can write to the same folder could swap a file for a link.</strong> It would have to hit a tiny moment. If you do not trust a container, do not let it write to a folder
+that you build from.</li>
+<li>A folder and a folder inside it cannot be mounted at the same time if one of them can be written to. The inner one could be swapped for a link that leads out.</li>
+<li>
+<code>compose_up</code> works from a private copy of your compose file. If the file has an <code>env_file</code>, going from the assistant to <code>bctl compose up</code> and back makes the containers anew once.</li>
+<li>With <code>--allow-write</code> it can start any container that you made, also one that you gave more rights. It cannot run commands in that one.</li>
+<li>A stopped or cancelled <code>run_container</code> leaves its container there. Cancelling a command in a container stops that command.</li>
+<li>This is as new as the rest of Bloody Container, and nobody has audited it. See <a href="security.html">Security</a>.</li>
+</ul>
+<h2 id="the-tools">The tools</h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>For</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>
+<code>list_containers</code>, <code>inspect_container</code>
+</td>
+<td>What there is, and its settings</td>
+</tr>
+<tr>
+<td>
+<code>container_logs</code>, <code>container_stats</code>, <code>container_processes</code>, <code>container_changes</code>
+</td>
+<td>What one is doing</td>
+</tr>
+<tr>
+<td><code>list_events</code></td>
+<td>What happened lately</td>
+</tr>
+<tr>
+<td>
+<code>list_images</code>, <code>inspect_image</code>, <code>list_volumes</code>, <code>list_networks</code>
+</td>
+<td>The rest</td>
+</tr>
+<tr>
+<td>
+<code>disk_use</code>, <code>engine_info</code>, <code>compose_status</code>
+</td>
+<td>The whole</td>
+</tr>
+<tr>
+<td>
+<code>start_container</code>, <code>stop_container</code>, <code>restart_container</code>
+</td>
+<td><code>--allow-write</code></td>
+</tr>
+<tr>
+<td>
+<code>run_container</code>, <code>exec_in_container</code>
+</td>
+<td><code>--allow-write</code></td>
+</tr>
+<tr>
+<td>
+<code>pull_image</code>, <code>build_image</code>, <code>compose_up</code>, <code>compose_down</code>
+</td>
+<td><code>--allow-write</code></td>
+</tr>
+<tr>
+<td>
+<code>remove_container</code>, <code>remove_image</code>, <code>remove_volume</code>, <code>remove_network</code>, <code>prune</code>
+</td>
+<td><code>--allow-delete</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>The server knows the protocol versions 2025-06-18, 2025-11-25 and 2026-07-28. The protocol part is Blood's own <code>mcp</code> package.</p>
+<p>To see for yourself what an assistant sees, without one:</p>
+<div><pre><span class="pl-c1">echo</span> <span class="pl-s"><span class="pl-pds">'</span>{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"me","version":"1"}}}<span class="pl-pds">'</span></span> <span class="pl-k">|</span> sudo bctl mcp</pre></div>
+<h2 id="skills">Skills</h2>
+<p>A skill is a folder with a <code>SKILL.md</code>, in the open <a href="https://agentskills.io">Agent Skills</a> format. We have two:</p>
+<ul>
+<li>
+<a href="https://github.com/Isfhan/bloody-container/blob/main/skills/bloody-container/SKILL.md"><code>skills/bloody-container</code></a>: how to use <code>bctl</code>, what differs from Docker, recipes that work, and what to do when something fails</li>
+<li>
+<a href="https://github.com/Isfhan/bloody-container/blob/main/skills/bloody-container-dev/SKILL.md"><code>skills/bloody-container-dev</code></a>: how to work on the source code of Bloody Container</li>
+</ul>
+<p>Copy the folder to where your assistant looks for skills. Its documentation says where that is.</p>
+<p><a href="https://github.com/Isfhan/bloody-container/blob/main/site/llms.txt"><code>llms.txt</code></a> on our web page points to all the documentation as plain text, and <a href="https://github.com/Isfhan/bloody-container/blob/main/AGENTS.md"><code>AGENTS.md</code></a> has the rules for work in this repository.</p>
+
+<p class="edit"><a href="https://github.com/Isfhan/bloody-container/blob/main/docs/agents.md">See this text on GitHub</a></p>
+  </main>
+</div>
+<script>if (innerWidth < 900) document.querySelector('.toc').open = false</script>
+</body>
+</html>

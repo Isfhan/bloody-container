@@ -33,6 +33,7 @@ already planned.
    sudo tests/features.sh ./bctl
    sudo tests/registry.sh ./bctl "$(command -v busybox)"
    sudo tests/compose.sh ./bctl "$(command -v busybox)"
+   sudo tests/mcp.sh ./bctl "$(command -v busybox)"
    ```
 
 5. Open a pull request and say what you ran and what it printed. "Not tested" is a fine answer; a guess is not.
@@ -44,6 +45,8 @@ They work in a folder of their own and do not touch your images.
 <http://localhost:8088>, and writes everything to `try-log.txt`. The tests need `busybox-static`, `curl` and `python3`.
 
 The documentation on the web page is made from the Markdown files. After changing one, run `node tools/site-docs.mjs`.
+
+Working with an AI assistant? [AGENTS.md](AGENTS.md) has its rules, and [skills/bloody-container-dev](skills/bloody-container-dev/SKILL.md) teaches it this code. You answer for what it writes.
 
 ## House rules
 

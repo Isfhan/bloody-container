@@ -4,4 +4,5 @@ bloody
 try-log.txt
 *.exe
 bloody-container
+!skills/bloody-container
 *.app/

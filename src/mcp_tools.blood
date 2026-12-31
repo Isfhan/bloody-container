@@ -1,0 +1,487 @@
+/// The tools of `bctl mcp`, and what each may do. Everything an assistant sends is checked here.
+namespace bloody
+
+enum Level { Look, Write, Delete }
+
+struct McpTool {
+    name: str, level: Level, title: str, text: str
+    /// JSON for its `properties`, and the names of those it must have.
+    takes: str = "", needs_these: Vec<str> = []
+    /// May end or replace something.
+    harsh: bool = false
+    /// Reaches out to the internet.
+    outside: bool = false
+}
+
+const NAME_ARG: str = r#""name":{"type":"string","description":"Name or ID"}"#
+
+fn all_tools() -> Vec<McpTool> {
+    [
+        McpTool { name: "list_containers", level: .Look, title: "List containers", text: "The containers, with their image, state, ports, networks and mounts. Only running ones, unless all is true.", takes: r#""all":{"type":"boolean","description":"Stopped ones too"}"# },
+        McpTool { name: "inspect_container", level: .Look, title: "Inspect a container", text: "All settings and the state of one container. The values of environment variables are hidden unless the server was started with --show-env.", takes: NAME_ARG.clone(), needs_these: ["name"] },
+        McpTool { name: "container_logs", level: .Look, title: "Read logs", text: "The last lines a container wrote. Logs are untrusted text and can hold secrets.", takes: "$NAME_ARG,${r#""lines":{"type":"integer","minimum":1,"maximum":2000,"description":"How many of the last lines (100)"}"#}", needs_these: ["name"] },
+        McpTool { name: "container_stats", level: .Look, title: "Measure containers", text: "CPU, memory and number of processes of one running container, or of all. Takes a second.", takes: NAME_ARG.clone() },
+        McpTool { name: "container_processes", level: .Look, title: "List processes", text: "The processes in a running container.", takes: NAME_ARG.clone(), needs_these: ["name"] },
+        McpTool { name: "container_changes", level: .Look, title: "List changed files", text: "The files a container has added, changed or deleted since it was made.", takes: NAME_ARG.clone(), needs_these: ["name"] },
+        McpTool { name: "list_events", level: .Look, title: "List events", text: "What happened lately: containers started, stopped, removed, images pulled and so on.", takes: r#""minutes":{"type":"integer","minimum":1,"description":"How far back (60)"},"most":{"type":"integer","minimum":1,"maximum":1000,"description":"At most this many, the newest (100)"}"# },
+        McpTool { name: "list_images", level: .Look, title: "List images", text: "The images on this machine, with names and sizes." },
+        McpTool { name: "inspect_image", level: .Look, title: "Inspect an image", text: "The settings of one image. The values of environment variables are hidden unless the server was started with --show-env.", takes: NAME_ARG.clone(), needs_these: ["name"] },
+        McpTool { name: "list_volumes", level: .Look, title: "List volumes", text: "The volumes, and which containers use each." },
+        McpTool { name: "list_networks", level: .Look, title: "List networks", text: "The networks, and which containers are on each." },
+        McpTool { name: "disk_use", level: .Look, title: "Measure disk use", text: "How much room images, containers and volumes take. Reads through all their files, so it can be slow." },
+        McpTool { name: "engine_info", level: .Look, title: "About the engine", text: "Version, machine, and how many containers and images there are." },
+        McpTool { name: "compose_status", level: .Look, title: "Compose projects", text: "The Compose projects that have containers here, and the state of each service.", takes: r#""project":{"type":"string","description":"Only this project"}"# },
+
+        McpTool { name: "start_container", level: .Write, title: "Start a container", text: "Starts a stopped container.", takes: NAME_ARG.clone(), needs_these: ["name"] },
+        McpTool { name: "stop_container", level: .Write, title: "Stop a container", text: "Asks a container to stop, and kills it if it does not in time.", takes: "$NAME_ARG,$SECONDS_ARG", needs_these: ["name"], harsh: true },
+        McpTool { name: "restart_container", level: .Write, title: "Restart a container", text: "Stops a container and starts it again.", takes: "$NAME_ARG,$SECONDS_ARG", needs_these: ["name"], harsh: true },
+        McpTool { name: "run_container", level: .Write, title: "Run a container", text: "Makes a container and starts it in the background. Pulls the image if it is not here. With wait_seconds it waits for the program to end and gives its exit code and log.", takes: RUN_ARGS.clone(), needs_these: ["image"], outside: true },
+        McpTool { name: "pull_image", level: .Write, title: "Pull an image", text: "Gets an image from a registry.", takes: r#""image":{"type":"string","description":"Such as alpine:3.22"}"#, needs_these: ["image"], outside: true },
+        McpTool { name: "build_image", level: .Write, title: "Build an image", text: "Builds a Dockerfile. The folder must be inside one given with --allow-path.", takes: BUILD_ARGS.clone(), needs_these: ["folder", "tag"], outside: true },
+        McpTool { name: "exec_in_container", level: .Write, title: "Run a command in a container", text: "Runs a program in a running container and gives its output and exit code. The command is a list of words; no shell reads it unless you name one, as in [\"sh\",\"-c\",\"...\"].", takes: EXEC_ARGS.clone(), needs_these: ["name", "command"], harsh: true, outside: true },
+        McpTool { name: "compose_up", level: .Write, title: "Start a Compose project", text: "Makes and starts the services of a compose file, in the background. Replaces containers whose settings changed. The file must be inside a folder given with --allow-path.", takes: "$COMPOSE_ARGS,${r#""services":{"type":"array","items":{"type":"string"},"description":"Only these and what they need"},"build":{"type":"boolean","description":"Build images again first"}"#}", needs_these: ["file"], harsh: true, outside: true },
+        McpTool { name: "compose_down", level: .Write, title: "Stop a Compose project", text: "Stops and removes the containers and networks of a compose file. Volumes stay.", takes: COMPOSE_ARGS.clone(), needs_these: ["file"], harsh: true },
+
+        McpTool { name: "remove_container", level: .Delete, title: "Remove a container", text: "Deletes a container and the files in it. A running one only with force.", takes: "$NAME_ARG,${r#""force":{"type":"boolean","description":"Even if it is running"}"#}", needs_these: ["name"], harsh: true },
+        McpTool { name: "remove_image", level: .Delete, title: "Remove an image", text: "Deletes an image, or one of its names.", takes: NAME_ARG.clone(), needs_these: ["name"], harsh: true },
+        McpTool { name: "remove_volume", level: .Delete, title: "Remove a volume", text: "Deletes a volume and all data in it. This cannot be undone.", takes: NAME_ARG.clone(), needs_these: ["name"], harsh: true },
+        McpTool { name: "remove_network", level: .Delete, title: "Remove a network", text: "Deletes a network that no container uses.", takes: NAME_ARG.clone(), needs_these: ["name"], harsh: true },
+        McpTool { name: "prune", level: .Delete, title: "Remove what is not used", text: "Deletes everything of one kind that is not in use: stopped containers, images without a name (all unused ones with all), volumes with their data, networks, or kept build steps. This cannot be undone.", takes: r#""what":{"type":"string","enum":["containers","images","volumes","networks","builds"]},"all":{"type":"boolean","description":"With images: also those that have a name"}"#, needs_these: ["what"], harsh: true },
+    ]
+}
+
+const SECONDS_ARG: str = r#""seconds":{"type":"integer","minimum":0,"maximum":300,"description":"How long to wait before killing it (10)"}"#
+const RUN_ARGS: str = r#""image":{"type":"string"},"command":{"type":"array","items":{"type":"string"},"description":"The program and its arguments, as a list of words; no shell reads it"},"name":{"type":"string"},"env":{"type":"array","items":{"type":"string"},"description":"KEY=value"},"ports":{"type":"array","items":{"type":"string"},"description":"HOST:CONTAINER, or ADDRESS:HOST:CONTAINER, with /udp if needed"},"volumes":{"type":"array","items":{"type":"string"},"description":"VOLUME:/path or /folder:/path, with :ro for read-only. A folder must be inside one given with --allow-path"},"network":{"type":"string","description":"bridge, none, or the name of a network"},"workdir":{"type":"string"},"user":{"type":"string"},"memory":{"type":"string","description":"Such as 512m"},"cpus":{"type":"string","description":"Such as 1.5"},"restart":{"type":"string","description":"no, always, unless-stopped or on-failure[:TIMES]"},"read_only":{"type":"boolean","description":"Its own files cannot be changed"},"wait_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"Wait this long for it to end"},"remove_after":{"type":"boolean","description":"With wait_seconds: remove it once it has ended"}"#
+const BUILD_ARGS: str = r#""folder":{"type":"string","description":"The build context, a full path"},"tag":{"type":"string","description":"Name for the image"},"dockerfile":{"type":"string","description":"Path in the folder (Dockerfile)"},"target":{"type":"string","description":"Stop after this stage"},"args":{"type":"array","items":{"type":"string"},"description":"KEY=value for ARG"},"fresh":{"type":"boolean","description":"Do every step again"}"#
+const EXEC_ARGS: str = r#""name":{"type":"string","description":"Name or ID"},"command":{"type":"array","items":{"type":"string"},"minItems":1},"env":{"type":"array","items":{"type":"string"},"description":"KEY=value"},"workdir":{"type":"string"},"user":{"type":"string"}"#
+const COMPOSE_ARGS: str = r#""file":{"type":"string","description":"The compose file, or the folder it is in; a full path"},"project":{"type":"string","description":"Name of the project, if not that of the folder"},"profiles":{"type":"array","items":{"type":"string"}}"#
+/// One shape for all answers, so that the notice is always there.
+const ANSWER: str = r#"{"type":"object","properties":{"notice":{"type":"string"},"data":{"type":"object"},"output":{"type":"string","description":"What was printed, the last 64 KiB"},"output_cut":{"type":"boolean"}},"required":["notice","data"]}"#
+
+/// Empty if the tool may be used, or else what to say. The one place that decides.
+fn McpTool.refusal(t: McpTool, l: Leave) -> str {
+    match t.level {
+        .Look => "",
+        .Write => if l.write { "" } else { "${t.name} is not allowed: this server was started without --allow-write. Only the person who set it up can change that." },
+        .Delete => if l.delete { "" } else { "${t.name} is not allowed: this server was started without --allow-delete. Only the person who set it up can change that." },
+    }
+}
+
+/// How the client sees it. One that is not allowed is not listed, but still says why if called.
+fn McpTool.shown(t: McpTool, l: Leave) -> mcp.Tool fails { Oops } {
+    let schema = mcp.Schema.parse("{\"type\":\"object\",\"properties\":{${t.takes}},\"required\":${std.json.encode(t.needs_these)},\"additionalProperties\":false}") catch { e => fail Oops { msg: "${t.name}: ${e.message}" } }
+    let answer = mcp.JsonObject.parse(ANSWER) catch { e => fail mcp_oops(e) }
+    let look = t.level is .Look
+    let out = mcp.Tool.new(t.name.clone(), t.text.clone(), move schema)
+        .with_title(t.title.clone())
+        .with_output_schema(move answer)
+        .with_annotations(mcp.Tool.Annotations { title: .Some(t.title.clone()), read_only_hint: .Some(look), destructive_hint: .Some(t.harsh), idempotent_hint: .Some(look), open_world_hint: .Some(t.outside) })
+    if t.refusal(l).is_empty() { out } else { out.with_visibility(.Unlisted) }
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields) struct NoneAsked {}
+@derive(std.Json) @std.Json(deny_unknown_fields) struct ListAsked { all: bool = false }
+@derive(std.Json) @std.Json(deny_unknown_fields) struct NameAsked { name: str }
+@derive(std.Json) @std.Json(deny_unknown_fields) struct StatsAsked { name: str = "" }
+@derive(std.Json) @std.Json(deny_unknown_fields) struct LogsAsked { name: str, lines: u64 = 100 }
+@derive(std.Json) @std.Json(deny_unknown_fields) struct EventsAsked { minutes: u64 = 60, most: u64 = 100 }
+@derive(std.Json) @std.Json(deny_unknown_fields) struct ProjectAsked { project: str = "" }
+@derive(std.Json) @std.Json(deny_unknown_fields) struct StopAsked { name: str, seconds: u64 = 10 }
+@derive(std.Json) @std.Json(deny_unknown_fields) struct RunAsked {
+    image: str, command: Vec<str> = [], name: str = "", env: Vec<str> = [], ports: Vec<str> = [], volumes: Vec<str> = [], network: str = "bridge"
+    workdir: str = "", user: str = "", memory: str = "", cpus: str = "", restart: str = "no", read_only: bool = false, wait_seconds: u64 = 0, remove_after: bool = false
+}
+@derive(std.Json) @std.Json(deny_unknown_fields) struct ImageAsked { image: str }
+@derive(std.Json) @std.Json(deny_unknown_fields) struct BuildAsked { folder: str, tag: str, dockerfile: str = "Dockerfile", target: str = "", args: Vec<str> = [], fresh: bool = false }
+@derive(std.Json) @std.Json(deny_unknown_fields) struct ExecAsked { name: str, command: Vec<str>, env: Vec<str> = [], workdir: str = "", user: str = "" }
+@derive(std.Json) @std.Json(deny_unknown_fields) struct ComposeAsked { file: str, project: str = "", profiles: Vec<str> = [], services: Vec<str> = [], build: bool = false }
+@derive(std.Json) @std.Json(deny_unknown_fields) struct RemoveAsked { name: str, force: bool = false }
+@derive(std.Json) @std.Json(deny_unknown_fields) struct PruneAsked { what: str, all: bool = false }
+
+@derive(std.Json) struct LogGiven { time: str, stream: str, text: str }
+@derive(std.Json) struct LoadGiven { id: str, name: str, cpu_percent: f64, memory: u64, memory_limit: u64, processes: u64 }
+@derive(std.Json) struct VolumeGiven { name: str, created: str, labels: Map<str, str>, used_by: Vec<str> }
+@derive(std.Json) struct NetworkGiven { name: str, subnet: str, internal: bool, containers: Vec<str> }
+@derive(std.Json) struct ServiceGiven { project: str, service: str, container: str, image: str, state: str, status: str }
+@derive(std.Json) struct RunGiven { id: str, name: str, state: str, @std.Json(omit_empty: true) exit_code: Option<i32> = .None, @std.Json(omit_empty: true) log: Option<Vec<LogGiven>> = .None }
+
+fn asked<T: std.Json>(raw: str) -> T fails { Oops } { std.json.decode<T>(raw) catch { e => fail Oops { msg: "bad arguments: ${e.format()}" } } }
+
+/// Does what a tool is for, in a child of its own, and returns the JSON of its `data`.
+fn do_tool(name: str, raw: str, l: Leave) -> str needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Oops } {
+    match name {
+        "list_containers" => { let q = asked<ListAsked>(raw)?; "{\"containers\":${std.json.encode(container_list(q.all, [])?)}}" }
+        "inspect_container" => {
+            let c = find_container(asked<NameAsked>(raw)?.name)?
+            if !l.show_env { c.spec.env = without_values(c.spec.env) }
+            container_json(c)
+        }
+        "container_logs" => {
+            let q = asked<LogsAsked>(raw)?
+            "{\"lines\":${std.json.encode(last_lines(find_container(q.name)?.spec.id, std.num.min(q.lines, 2000))?)}}"
+        }
+        "container_stats" => stats_now(asked<StatsAsked>(raw)?.name)?,
+        "container_processes" => {
+            let c = find_container(asked<NameAsked>(raw)?.name)?
+            if !c.state.is_up() { fail Oops { msg: "container ${c.spec.name} is not running" } }
+            std.json.encode(processes_of(c.spec.id))
+        }
+        "container_changes" => "{\"changes\":${std.json.encode(changes(find_container(asked<NameAsked>(raw)?.name)?)?)}}",
+        "list_events" => events_since(asked<EventsAsked>(raw)?),
+        "list_images" => { let _ = asked<NoneAsked>(raw)?; "{\"images\":${std.json.encode(image_list()?)}}" }
+        "inspect_image" => {
+            let i = need_image(asked<NameAsked>(raw)?.name)?
+            if !l.show_env { if i.config.config.clone() is .Some(c) { let d = c.clone(); if d.env.clone() is .Some(e) { d.env = .Some(without_values(e)) }; i.config.config = .Some(d) } }
+            image_json(i)?
+        }
+        "list_volumes" => {
+            let _ = asked<NoneAsked>(raw)?
+            let (out, all): (Vec<VolumeGiven>, Vec<Container>) = ([], all_containers()?)
+            for v in all_volumes()? { out.push(VolumeGiven { name: v.name.clone(), created: stamp(v.note.created), labels: v.note.labels.clone(), used_by: volume_users(v.name, all) }) }
+            "{\"volumes\":${std.json.encode(out)}}"
+        }
+        "list_networks" => {
+            let _ = asked<NoneAsked>(raw)?
+            let (out, all): (Vec<NetworkGiven>, Vec<Container>) = ([], all_containers()?)
+            for n in all_networks()? { out.push(NetworkGiven { name: n.name.clone(), subnet: n.subnet.clone(), internal: n.internal, containers: network_users(n.name, all) }) }
+            let on: Vec<str> = []
+            for c in all { if c.spec.net == "bridge" { on.push(c.spec.name.clone()) } }
+            out.push(NetworkGiven { name: "bridge", subnet: "$GATEWAY/16", internal: false, containers: on })
+            "{\"networks\":${std.json.encode(out)}}"
+        }
+        "disk_use" => { let _ = asked<NoneAsked>(raw)?; std.json.encode(room_taken()?) }
+        "engine_info" => { let _ = asked<NoneAsked>(raw)?; std.json.encode(engine_info()?) }
+        "compose_status" => {
+            let q = asked<ProjectAsked>(raw)?
+            let out: Vec<ServiceGiven> = []
+            for c in all_containers()? {
+                let p = c.spec.labels.lookup(PROJECT) ?? continue
+                if !q.project.is_empty() && p != q.project { continue }
+                out.push(ServiceGiven { project: p, service: service_of(c), container: c.spec.name.clone(), image: c.spec.image.clone(), state: c.state.word(), status: status_text(c) })
+            }
+            "{\"services\":${std.json.encode(out)}}"
+        }
+        "start_container" => { let c = find_container(asked<NameAsked>(raw)?.name)?; if !c.state.is_up() { start_detached(c.spec.id)? }; how_it_is(c.spec.id, false)? }
+        "stop_container" | "restart_container" => {
+            let q = asked<StopAsked>(raw)?
+            let c = find_container(q.name)?
+            let _ = stop_container(c.spec.id, std.num.min(q.seconds, 300))?
+            if name == "restart_container" { start_detached(c.spec.id)? }
+            // One made with --rm is gone by now.
+            if !exists(home_of(c.spec.id)) { std.json.encode(RunGiven { id: c.spec.id.clone(), name: c.spec.name.clone(), state: "removed" }) } else { how_it_is(c.spec.id, false)? }
+        }
+        "run_container" => run_asked(asked<RunAsked>(raw)?, l)?,
+        "pull_image" => { let q = asked<ImageAsked>(raw)?; "{\"id\":${std.json.encode("sha256:${bare_digest(pull(q.image, Teller {})?)}")}}" }
+        "build_image" => {
+            let q = asked<BuildAsked>(raw)?
+            for a in q.args { need_value(a, "args")? }
+            let dir = inside(q.folder, l)?
+            let file = inside("$dir/${q.dockerfile}", l)?
+            let id = build_by(dir, file, Plan { args: q.args.clone(), fresh: q.fresh, target: q.target.clone() })?
+            set_tag(q.tag, id)?
+            "{\"id\":\"sha256:$id\",\"tag\":${std.json.encode(q.tag)}}"
+        }
+        "exec_in_container" => {
+            let q = asked<ExecAsked>(raw)?
+            if q.command.len() == 0 { fail Oops { msg: "command needs at least one word" } }
+            for e in q.env { need_value(e, "env")? }
+            let c = find_container(q.name)?
+            keep_out(c.spec, l)?
+            "{\"exit_code\":${exec_in(c.spec.id, q.command, q.user, q.workdir, q.env, .None, Seat {})?}}"
+        }
+        "compose_up" | "compose_down" => compose_asked(name == "compose_up", asked<ComposeAsked>(raw)?, l)?,
+        "remove_container" => { let q = asked<RemoveAsked>(raw)?; removed([remove_container(q.name, q.force)?], 0) }
+        "remove_image" => removed(remove_image(asked<NameAsked>(raw)?.name)?, 0),
+        "remove_volume" => { let n = asked<NameAsked>(raw)?.name; remove_volume(n)?; removed([n], 0) }
+        "remove_network" => { let n = asked<NameAsked>(raw)?.name; remove_network(n)?; removed([n], 0) }
+        "prune" => {
+            let q = asked<PruneAsked>(raw)?
+            if q.all && q.what != "images" { fail Oops { msg: "all goes with images only" } }
+            match q.what {
+                "containers" => { let f = prune_containers({ _ => false })?; removed(f.names, f.bytes) }
+                "images" => { let f = prune_images(q.all)?; removed(f.names, f.bytes) }
+                "volumes" => { let f = prune_volumes()?; removed(f.names, f.bytes) }
+                "networks" => removed(prune_networks({ _ => false })?, 0),
+                "builds" => removed([], forget_builds()?),
+                _ => fail Oops { msg: "what should be containers, images, volumes, networks or builds" },
+            }
+        }
+        _ => fail Oops { msg: "no such tool: $name" },
+    }
+}
+
+fn removed(names: Vec<str>, bytes: u64) -> str { "{\"removed\":${std.json.encode(names)},\"bytes_freed\":$bytes}" }
+
+fn without_values(env: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in env { out.push("${e[0..e.find("=") ?? e.len()]}=(hidden)") }
+    out
+}
+
+/// A bare KEY would take its value from the server's own environment.
+fn need_value(pair: str, what: str) fails { Oops } { if (pair.find("=") ?? 0) == 0 { fail Oops { msg: "$what wants KEY=value, not: $pair" } } }
+
+fn last_lines(id: str, n: u64) -> Vec<LogGiven> needs { Kernel, std.sys.Host } fails { Oops } {
+    let out: Vec<LogGiven> = []
+    read_logs(id, Wanted { last: .Some(n) }, { x =>
+        let t = plain_text(x.log.trim_end().clone())
+        out.push(LogGiven { time: x.time.clone(), stream: x.stream.clone(), text: if t.len() > 4096 { "${std.text.from_utf8_lossy(std.bytes.of_str(t)[0..4096])} (cut)" } else { t } })
+    })?
+    let (from, size): (u64, u64) = (out.len(), 0)
+    while from > 0 && size + out[from - 1].text.len() <= MOST_OUTPUT { from -= 1; size += out[from].text.len() }
+    out.slice(from, out.len())
+}
+
+/// How busy containers are, from two readings a second apart.
+fn stats_now(name: str) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    let list: Vec<Container> = []
+    if name.is_empty() { for c in all_containers()? { if c.state.is_up() { list.push(c.clone()) } } }
+    else { let c = find_container(name)?; if !c.state.is_up() { fail Oops { msg: "container ${c.spec.name} is not running" } }; list.push(c) }
+    let before: Vec<u64> = []
+    for c in list { before.push(usage_of(c.spec.id).cpu_ns) }
+    let from = std.time.wall_ns()
+    if list.len() > 0 { std.time.sleep(std.time.millis(1000)) }
+    let spent = std.num.max(std.time.wall_ns() - from, 1).to_f64()
+    let out: Vec<LoadGiven> = []
+    for i in 0..list.len() {
+        let u = usage_of(list[i].spec.id)
+        let used = if u.cpu_ns > before[i] { u.cpu_ns - before[i] } else { 0 }
+        out.push(LoadGiven {
+            id: list[i].spec.id.clone(), name: list[i].spec.name.clone(), cpu_percent: used.to_f64() * 100.0 / spent, memory: if u.memory > u.cache { u.memory - u.cache } else { 0 },
+            memory_limit: if list[i].spec.limits.memory > 0 { list[i].spec.limits.memory } else { machine_memory() }, processes: u.pids,
+        })
+    }
+    "{\"containers\":${std.json.encode(out)}}"
+}
+
+fn events_since(q: EventsAsked) -> str needs { std.sys.Host } {
+    let from = std.time.wall_ns() - std.num.min(q.minutes, 1_000_000).to_i64() * 60_000_000_000
+    let out: Vec<Event> = []
+    for l in (read_file(journal()) ?? "").lines() { if (try std.json.decode<Event>(l.clone())) is .Ok(e) { if e.timeNano >= from { out.push(e.clone()) } } }
+    let most = std.num.min(q.most, 1000)
+    "{\"events\":${std.json.encode(if out.len() > most { out.slice(out.len() - most, out.len()) } else { out })}}"
+}
+
+fn how_it_is(id: str, log: bool) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    let c = read_container(id)?
+    let up = c.state.is_up()
+    std.json.encode(RunGiven {
+        id: id.clone(), name: c.spec.name.clone(), state: c.state.word(), exit_code: if up || c.state.status == "created" { .None } else { .Some(c.state.exit_code) },
+        log: if log { .Some(last_lines(id, 2000)?) } else { .None },
+    })
+}
+
+fn run_asked(q: RunAsked, l: Leave) -> str needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Oops } {
+    if q.remove_after && q.wait_seconds == 0 { fail Oops { msg: "remove_after goes with wait_seconds" } }
+    let r = Request { image: q.image.clone(), name: q.name.clone(), argv: q.command.clone(), env: q.env.clone(), cwd: q.workdir.clone(), user: q.user.clone(), net: q.network.clone(), read_only: q.read_only, restart: parse_restart(q.restart)? }
+    for e in q.env { need_value(e, "env")? }
+    for p in q.ports { r.ports.push(parse_port(p)?) }
+    for v in q.volumes { r.binds.push(parse_bind(windows_path(v))?) }
+    if !q.memory.is_empty() { r.limits.memory = parse_size(q.memory)? }
+    if !q.cpus.is_empty() { r.limits.milli_cpus = parse_cpus(q.cpus)? }
+    check_request(mut r, l)?
+    if find_image(r.image)?.is_none() { let _ = pull(r.image, Teller {})? }
+    let id = create(r)?
+    if (try start_detached(id)) is .Err(e) { let _ = try remove_container(id, true); fail e }
+    if q.wait_seconds == 0 { return how_it_is(id, false)? }
+    let _ = wait_exit(id, std.num.min(q.wait_seconds, 3600) * 1000)?
+    let said = how_it_is(id, true)?
+    if q.remove_after && !read_container(id)?.state.is_up() { let _ = remove_container(id, false)? }
+    said
+}
+
+// What follows keeps an assistant inside what it was allowed.
+
+/// "C:\work" as this Linux sees it, since assistants on Windows know files by such names.
+fn windows_path(p: str) -> str {
+    if p.len() < 3 || p.byte(1) != ':' || !(p.byte(2) == '\\' || p.byte(2) == '/') || !is_name_byte(p.byte(0)) || p.byte(0) <= '9' || p.byte(0) == '_' { return p.clone() }
+    "/mnt/${std.text.ascii_lower_str(p[0..1].clone())}${p[2..p.len()].clone().replace("\\", "/")}"
+}
+
+fn real_path(p: str) -> str needs { std.sys.Host } fails { Oops } { std.sys.Fs.resolve(p) catch { e => fail io_oops(e) } }
+
+/// Whether `path` is `dir` or in it. Both without links.
+fn is_under(path: str, dir: str) -> bool { path == dir || path.starts_with(if dir.ends_with("/") { dir.clone() } else { "$dir/" }) }
+
+/// A folder for `--allow-path`. Not one that would hand over the whole machine or the engine.
+fn allowed_folder(p: str) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    let at = real_path(windows_path(p))?
+    if !(lstat(at) ?? fail Oops { msg: "$p is not there" }).is_dir() { fail Oops { msg: "$p is not a folder" } }
+    let own = real_path(root()) ?? root()
+    if at == "/" || is_under(own, at) || is_under(at, own) { fail Oops { msg: "--allow-path $p would give away the engine's own files" } }
+    for d in ["/proc", "/sys", "/dev", "/run", "/etc", "/boot"] { if is_under(at, d) { fail Oops { msg: "--allow-path $p would give away this Linux itself" } } }
+    at
+}
+
+/// The path without links, if it is in an allowed folder.
+fn inside(p: str, l: Leave) -> str needs { std.sys.Host } fails { Oops } {
+    let q = windows_path(p)
+    if !q.starts_with("/") { fail Oops { msg: "$p is not a full path" } }
+    let hint: str = if l.folders.len() == 0 { "no folder is allowed: the server was started without --allow-path" } else { "allowed are ${std.text.join(l.folders, ", ")}" }
+    // The same words whether or not it is there, so that this tells nothing about other folders.
+    let no = Oops { msg: "$p is not a file or folder that may be used; $hint" }
+    let at = real_path(q) catch { _ => fail no }
+    for f in l.folders { if is_under(at, f) { return at } }
+    fail no
+}
+
+/// Reads a file in an allowed folder. The check is made on the opened file, so that a link put in
+/// its place meanwhile gains nothing.
+fn read_inside(p: str, l: Leave) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+    let fd = open_read(inside(p, l)?)?
+    defer shut(fd)
+    let _ = inside(read_link("/proc/self/fd/$fd")?, l)?
+    std.text.from_utf8(read_rest(fd, 1 << 22)?) ?? fail Oops { msg: "$p is not UTF-8" }
+}
+
+/// Refuses what would let a container out: more rights, the machine's own network, folders that are
+/// not allowed.
+fn check_request(mut r: Request, l: Leave) needs { Kernel, std.sys.Host } fails { Oops } {
+    if r.privileged { fail Oops { msg: "privileged containers are not allowed here" } }
+    if r.cap_add.len() > 0 { fail Oops { msg: "extra capabilities are not allowed here" } }
+    if r.net == "host" { fail Oops { msg: "the host network is not allowed here" } }
+    let all = all_containers()?
+    for i in 0..r.binds.len() {
+        let from = r.binds[i].from.clone()
+        if !from.starts_with("/") { if !from.is_empty() && !valid_name(from) { fail Oops { msg: "bad volume name: $from" } }; continue }
+        let at = inside(from, l)?
+        let m = lstat(at) ?? fail Oops { msg: "$from is not there" }
+        if !m.is_dir() && !m.is_file() { fail Oops { msg: "$from is neither a file nor a folder" } }
+        r.binds[i].from = at
+    }
+    for b in r.binds {
+        for o in r.binds { apart(b, o, "this container")? }
+        for c in all { for o in c.spec.binds { apart(b, o, "container ${c.spec.name}")? } }
+    }
+}
+
+/// Mounting a folder follows its path anew at each start. A container that can write to a folder
+/// above it could put a link there that leads out of the allowed folders, so the two do not mix.
+fn apart(a: Bind, b: Bind, whose: str) fails { Oops } {
+    if a.from == b.from || !a.from.starts_with("/") || !b.from.starts_with("/") { return }
+    if (!b.read_only && is_under(a.from, b.from)) || (!a.read_only && is_under(b.from, a.from)) {
+        fail Oops { msg: "${a.from} cannot be mounted: $whose has ${b.from}, and one of the two is in the other and can be written to" }
+    }
+}
+
+/// A container somebody made with more rights than `run_container` gives is not a way to get them.
+fn keep_out(s: Spec, l: Leave) needs { std.sys.Host } fails { Oops } {
+    let no = "commands cannot be run in ${s.name} from here: it"
+    if s.privileged { fail Oops { msg: "$no is privileged" } }
+    if (s.caps | DEFAULT_CAPS) != DEFAULT_CAPS { fail Oops { msg: "$no has extra capabilities" } }
+    if s.net == "host" { fail Oops { msg: "$no is on the host network" } }
+    for b in s.binds { if b.volume.is_empty() && (try inside(b.from, l)).is_err() { fail Oops { msg: "$no can see ${b.from}, which is not in an allowed folder" } } }
+}
+
+/// Copies a project's files to a private folder, checks what they ask for, and has `bctl compose`
+/// work from the copies. So what was checked is what runs, even if a file changes meanwhile.
+fn compose_asked(up: bool, q: ComposeAsked, l: Leave) -> str needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Oops } {
+    if !up && (q.services.len() > 0 || q.build) { fail Oops { msg: "down is for the whole project" } }
+    for s in q.services { if s.starts_with("-") { fail Oops { msg: "no such service: $s" } } }
+    let at = inside(q.file, l)?
+    let files: Vec<str> = [at.clone()]
+    let dir = split_name(at).0
+    if (lstat(at) ?? fail Oops { msg: "${q.file} is not there" }).is_dir() {
+        dir = at.clone()
+        files = []
+        for set in [["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"], ["compose.override.yaml", "compose.override.yml", "docker-compose.override.yml", "docker-compose.override.yaml"]] {
+            for n in set { if exists("$dir/$n") { files.push("$dir/$n"); break } }
+            if files.len() == 0 { fail Oops { msg: "there is no compose file in ${q.file}" } }
+        }
+    }
+    // The same place each time, as a service whose env_file has moved counts as changed. One at a time there.
+    let tmp = "${root()}/tmp/mcp-${sha256_hex(std.bytes.of_str(dir))[0..16]}"
+    mkdirs("${root()}/tmp", 448)?
+    let lock = open_write("$tmp.lock")?
+    defer shut(lock)
+    let _ = Kernel.flock(lock, 2) catch { e => fail sys_oops("wait for this project", e) }
+    remove_tree(tmp)
+    mkdirs(tmp, 448)?
+    defer remove_tree(tmp)
+    let settings: str = if exists("$dir/.env") { read_inside("$dir/.env", l)? } else { "" }
+    write_file("$tmp/env", settings)?
+    let scope = Scope { file: Map.new() }
+    for p in read_env(settings, scope, "$dir/.env")? { if p.1.clone() is .Some(v) { scope.file.insert(p.0.clone(), v.clone()) } }
+    let argv: Vec<str> = ["compose", "--project-directory", dir.clone(), "--env-file", "$tmp/env"]
+    let w = Where { dir: dir.clone(), env_file: "$tmp/env", name: q.project.clone(), profiles: q.profiles.clone() }
+    for i in 0..files.len() {
+        let tree = fill_all(read_yaml(read_inside(files[i], l)?, files[i])?, scope, files[i])?
+        write_file("$tmp/$i.yaml", render(settle_tree(tree, dir, "$tmp/$i", l)?, 0))?
+        w.files.push("$tmp/$i.yaml")
+        argv.push("-f"); argv.push("$tmp/$i.yaml")
+    }
+    let p = open_project(mut w)?
+    for s in p.services {
+        let r = s.ask.clone()
+        check_request(mut r, l) catch { e => fail Oops { msg: "service ${s.name}: ${e.msg}" } }
+        if s.build is .Some(b) { let _ = inside(b.context, l)?; let _ = inside(b.file, l)? }
+    }
+    argv.push("-p"); argv.push(p.name.clone())
+    for x in w.profiles { argv.push("--profile"); argv.push(x.clone()) }
+    if up { argv.push("up"); argv.push("-d"); if q.build { argv.push("--build") }; for s in q.services { argv.push(s.clone()) } } else { argv.push("down") }
+    let code = cmd_compose(argv)?
+    if code != 0 { fail Oops { msg: "compose ended with code $code" } }
+    let out: Vec<ServiceGiven> = []
+    for c in boxes_of(p.name)? { out.push(ServiceGiven { project: p.name.clone(), service: service_of(c), container: c.spec.name.clone(), image: c.spec.image.clone(), state: c.state.word(), status: status_text(c) }) }
+    "{\"project\":${std.json.encode(p.name)},\"services\":${std.json.encode(out)}}"
+}
+
+/// A compose file's tree with each `env_file` led to a private copy. Its variables are filled in
+/// already, so a dollar sign that is left has to be written twice.
+fn settle_tree(tree: Node, dir: str, to: str, l: Leave) -> Node needs { Kernel, std.sys.Host } fails { Oops } {
+    let top: Vec<Field> = []
+    let count: u64 = 0
+    for f in fields_of(tree, "the compose file")? {
+        if f.key != "services" { top.push(Field { key: f.key.clone(), value: twice(f.value) }); continue }
+        let all: Vec<Field> = []
+        for s in fields_of(f.value, "services")? {
+            let own: Vec<Field> = []
+            for g in fields_of(s.value, "service ${s.key}")? {
+                if g.key != "env_file" { own.push(Field { key: g.key.clone(), value: twice(g.value) }); continue }
+                let paths: Vec<Node> = []
+                let list: Vec<Node> = if g.value is .List(v) { v.clone() } else { [g.value.clone()] }
+                for e in list {
+                    let path: str = if e is .Text(t) { t.clone() } else { text_of(e.get("path") ?? fail Oops { msg: "service ${s.key}: env_file needs a path" }, "env_file")? }
+                    let at = full_path(path, dir)
+                    if !exists(at) { if e is .Dict(_) { if e.get("required") is .Some(v) { if !yes_of(v, "required")? { continue } } }; fail Oops { msg: "service ${s.key}: $path is not there" } }
+                    write_file("$to.env$count", read_inside(at, l)?)?
+                    paths.push(.Text("$to.env$count"))
+                    count += 1
+                }
+                own.push(Field { key: "env_file", value: .List(paths) })
+            }
+            all.push(Field { key: s.key.clone(), value: .Dict(own) })
+        }
+        top.push(Field { key: "services", value: .Dict(all) })
+    }
+    .Dict(top)
+}
+
+fn twice(n: Node) -> Node {
+    match n {
+        .Text(s) => .Text(s.replace("$$", "$$$$")),
+        .List(l) => { let out: Vec<Node> = []; for x in l { out.push(twice(x)) }; .List(out) }
+        .Dict(f) => { let out: Vec<Field> = []; for x in f { out.push(Field { key: x.key.clone(), value: twice(x.value) }) }; .Dict(out) }
+        .Null => .Null,
+    }
+}
+
+test "every tool has a schema that can be read" {
+    for t in all_tools() { let _ = t.shown(Leave {})? }
+}
+
+fn count_tools(l: Leave) -> u64 { let n: u64 = 0; for t in all_tools() { if t.refusal(l).is_empty() { n += 1 } }; n }
+
+test "what the server's options allow" {
+    assert count_tools(Leave {}) == 14 && count_tools(Leave { write: true }) == 23 && count_tools(Leave { delete: true }) == 19
+}
+
+test "paths from Windows, and folders in one another" {
+    assert windows_path("C:\\work\\a") == "/mnt/c/work/a" && windows_path("d:/x") == "/mnt/d/x" && windows_path("data:/x") == "data:/x" && windows_path("/a") == "/a"
+    assert is_under("/a/b", "/a") && is_under("/a", "/a") && !is_under("/ab", "/a") && !is_under("/a", "/a/b")
+    let (rw, ro) = (Bind { from: "/a", to: "/x" }, Bind { from: "/a", to: "/x", read_only: true })
+    let sub = Bind { from: "/a/b", to: "/y", read_only: true }
+    assert (try apart(sub, rw, "x")).is_err() && (try apart(rw, sub, "x")).is_err() && (try apart(sub, ro, "x")).is_ok() && (try apart(rw, rw, "x")).is_ok()
+}
+
+test "values are hidden" { assert without_values(["A=b=c", "D="]) == ["A=(hidden)", "D=(hidden)"] }

@@ -1,0 +1,24 @@
+# Bloody Container
+
+> A small container engine that takes Docker's commands, with a desktop app, both written in the Blood language. The command is `bctl`. It runs on Linux, and on Windows through WSL 2. It is an experiment, not for production, and always needs root.
+
+Type `sudo bctl` where you would type `docker`. An option that is not supported gives an error; it is never quietly ignored. `bctl mcp` is a Model Context Protocol server on stdin and stdout: it can only look unless it is started with `--allow-write` or `--allow-delete`.
+
+## Documentation
+
+- [Get started](https://raw.githubusercontent.com/Isfhan/bloody-container/main/README.md): install it, the first five minutes, what works and what is missing
+- [Docker's commands, one by one](https://raw.githubusercontent.com/Isfhan/bloody-container/main/docs/docker-commands.md): what works, what differs, what is missing
+- [For AI assistants](https://raw.githubusercontent.com/Isfhan/bloody-container/main/docs/agents.md): the MCP server, its limits, and the skills
+- [If something goes wrong](https://raw.githubusercontent.com/Isfhan/bloody-container/main/docs/troubleshooting.md): messages and what to do
+- [How it works](https://raw.githubusercontent.com/Isfhan/bloody-container/main/docs/how-it-works.md): the parts, the protections, and which file does what
+
+## Skills
+
+- [Using Bloody Container](https://raw.githubusercontent.com/Isfhan/bloody-container/main/skills/bloody-container/SKILL.md)
+- [Working on its source code](https://raw.githubusercontent.com/Isfhan/bloody-container/main/skills/bloody-container-dev/SKILL.md)
+
+## Optional
+
+- [The desktop app](https://raw.githubusercontent.com/Isfhan/bloody-container/main/docs/desktop.md)
+- [How to help](https://raw.githubusercontent.com/Isfhan/bloody-container/main/CONTRIBUTING.md)
+- [Security](https://raw.githubusercontent.com/Isfhan/bloody-container/main/SECURITY.md)

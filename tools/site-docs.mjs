@@ -9,6 +9,7 @@ const pages = [
   ['commands', 'Commands', 'docs/docker-commands.md'],
   ['troubleshooting', 'If something goes wrong', 'docs/troubleshooting.md'],
   ['desktop', 'The desktop app', 'docs/desktop.md'],
+  ['agents', 'For AI assistants', 'docs/agents.md'],
   ['how-it-works', 'How it works', 'docs/how-it-works.md'],
   ['what-works', 'What works, and what is missing', '', '# What works, and what is missing\n\n' + part(readme, '## What works', '## Help out') + '\n' + part(readme, '## Size and memory', '## What works')],
   ['roadmap', 'Roadmap', 'ROADMAP.md'], ['changelog', 'Changelog', 'CHANGELOG.md'],
