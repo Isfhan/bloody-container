@@ -36,6 +36,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     volumes(s, k, mut v)
                 } else if s.page == .Cleanup {
                     cleanup(s, k, mut v)
+                } else if s.page == .Assistants {
+                    assistants(s, k, mut v)
                 } else if s.page == .Health {
                     health(s, k, mut v)
                 } else {
@@ -68,6 +70,7 @@ fn side_bar(s: State, k: Look, mut v: ui.View<Msg>) {
         place(s, k, mut v, "images", "Images", .Some(.Layers), .Images, if s.pictured { "${s.pictures.len()}" } else { "" })
         place(s, k, mut v, "volumes", "Volumes", .Some(.Drum), .Volumes, if s.volumed { "${s.volumes.len()}" } else { "" })
         place(s, k, mut v, "cleanup", "Clean up", .Some(.Broom), .Cleanup, "")
+        place(s, k, mut v, "assistants", "AI assistants", .Some(.Talk), .Assistants, "")
         v.spacer("rest", .Fill, .Fill)
         place(s, k, mut v, "health", "Settings and health", .None, .Health, "")
         v.spacer("above", .Fill, .Fixed { pt: 8.0 })
@@ -312,7 +315,7 @@ test "every page draws in a small window and in a large one, with and without an
     s.hear(.Volumes { list: [Volume { Name: long }] })
     for size in [(300.0f32, 200.0f32), (760.0, 460.0), (1180.0, 700.0), (3800.0, 2100.0)] {
         for link in [Link.Up, Link.Down] {
-            for page in [Page.Containers, Page.Images, Page.Volumes, Page.Cleanup, Page.Health] {
+            for page in [Page.Containers, Page.Images, Page.Volumes, Page.Cleanup, Page.Assistants, Page.Health] {
                 s.link = link
                 update(mut s, .Go { page }, mut c)
                 let w = ui.Scene.open<Msg>(2048, size.0, size.1)

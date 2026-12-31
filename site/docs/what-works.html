@@ -141,7 +141,58 @@
 <code>--net none</code> for the one without a network. Each is the middle one of 21 runs, half a second apart where there is a network, with the image already there.
 A container without <code>--rm</code> takes about 55 ms longer to end here, because Linux then writes its files to the disk. On Windows, WSL uses memory of its own on top.</p>
 </details>
-<p><strong>We have not compared it with Docker yet</strong>, so we do not say that it is faster.</p>
+<h3 id="next-to-docker-desktop">Next to Docker Desktop</h3>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table>
+<thead>
+<tr>
+<th>On the same laptop</th>
+<th>Bloody Container</th>
+<th>Docker Desktop</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Run a tiny container, from typing the command to the end</td>
+<td>124 ms</td>
+<td>879 ms</td>
+</tr>
+<tr>
+<td>The same, without a network</td>
+<td>121 ms</td>
+<td>395 ms</td>
+</tr>
+<tr>
+<td>Only the engines: create, start, wait, delete</td>
+<td>133 ms</td>
+<td>672 ms</td>
+</tr>
+<tr>
+<td>The same, without a network</td>
+<td>93 ms</td>
+<td>360 ms</td>
+</tr>
+<tr>
+<td>Memory of the engine at rest</td>
+<td>3 MB</td>
+<td>174 MB</td>
+</tr>
+<tr>
+<td>Memory of the app and its helpers on Windows</td>
+<td>142 MB</td>
+<td>752 MB</td>
+</tr>
+</tbody>
+</table></div>
+<p>So here, small containers start and end faster than with Docker Desktop. That is all it says. Docker can do much more, and it has been tested for years. We did not measure how fast
+a program runs inside, how fast images build, or Docker on plain Linux.</p>
+<details>
+<summary>How we compared</summary>
+<br>
+<p>On 31 December 2026, on the laptop above, with Docker Desktop (engine 29.10.1) and nothing else running in it. Both used the same image, a small Alpine, already there.
+The first two rows are <code>docker run --rm</code> and <code>bctl run --rm</code> typed in Windows, in turns: the middle one of 7. The next two are the same four calls to each engine's API, without <code>--rm</code>:
+the middle one of 21. Docker's calls went through its Windows pipe, which adds about 8 ms to each run. Memory is what the system reports for <code>dockerd</code> and <code>containerd</code>, and for the Windows programs of Docker Desktop.
+The Linux that each needs on Windows is not counted. The scripts are in <a href="https://github.com/Isfhan/bloody-container/blob/main/tools/compare"><code>tools/compare</code></a>. To try them, make the image with <code>bctl tag alpine bloody-bench:1</code>, and bring it to Docker with <code>bctl save</code> and <code>docker load</code>.</p>
+</details>
 
 <p class="edit"><a href="https://github.com/Isfhan/bloody-container/blob/main/README.md">See this text on GitHub</a></p>
   </main>

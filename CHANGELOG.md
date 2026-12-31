@@ -2,6 +2,12 @@
 
 What changed for people who use Bloody Container.
 
+## Unreleased
+
+- The desktop app has a page for AI assistants: choose what one may do, and copy the settings that connect it
+- `bctl rmi` takes one of several names from an image that a container uses
+- Compared with Docker Desktop for the first time, with the scripts to do it yourself
+
 ## 0.1.0 - 31 December 2026
 
 The first version, for trying out.

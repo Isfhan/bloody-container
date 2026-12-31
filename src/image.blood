@@ -283,8 +283,13 @@ pub fn remove_image(name: str) -> Vec<str> needs { Kernel, std.sys.Host } fails 
 /// With `nameless`, does nothing if the image has a name by now or somebody may be about to give it one.
 fn remove_image_if(name: str, nameless: bool) -> Vec<str> needs { Kernel, std.sys.Host } fails { Oops } {
     let img = need_image(name)?
+    // One name of several can go: the image stays, so a container that uses it does not mind.
+    let all = load_tags()?
+    let one_of_many = all.contains(full_name(name)) && names_of(img.id, all).len() > 1
+    let used = false
     for c in all_containers()? {
-        if c.spec.image_id == img.id { fail Oops { msg: "container ${c.spec.name} uses image $name; remove it first" } }
+        if c.spec.image_id == img.id { used = true }
+        if c.spec.image_id == img.id && !one_of_many { fail Oops { msg: "container ${c.spec.name} uses image $name; remove it first" } }
     }
     let said: Vec<str> = []
     let kept = false
@@ -299,7 +304,8 @@ fn remove_image_if(name: str, nameless: bool) -> Vec<str> needs { Kernel, std.sy
             for n in names_of(img.id, tags) { tags.remove(n); said.push("Untagged: $n") }
         }
         write_file("${root()}/tags.json", std.json.encode(tags))?
-        if names_of(img.id, tags).len() == 0 {
+        // Its other names may have gone in the meantime.
+        if names_of(img.id, tags).len() == 0 && !used {
             remove_tree("${root()}/images/${img.id}")
             said.push("Deleted: sha256:${img.id}")
             drop_layers()?

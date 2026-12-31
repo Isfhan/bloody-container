@@ -25,6 +25,7 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches && window.WebGL2Rend
     <a href="#inside">How it works</a>
     <a href="#commands">Commands</a>
     <a href="#app">The app</a>
+    <a href="#assistants">AI assistants</a>
     <a class="keep" href="docs/">Documentation</a>
     <a class="keep" href="https://github.com/Isfhan/bloody-container">GitHub</a>
   </nav>
@@ -138,9 +139,23 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches && window.WebGL2Rend
     <h2>Or just click</h2>
     <p>The desktop app for Windows shows the same containers in a window. Start, stop, look inside and clean up without typing a command.</p>
   </div>
-  <figure class="wide"><span class="lift"><img loading="lazy" src="img/containers-dark.webp" width="1196" height="739" alt="The Containers screen: seven containers with their status, ports, CPU and memory"></span><figcaption>What is running, and how much it uses, live</figcaption></figure>
+  <figure class="wide"><span class="lift"><img loading="lazy" src="img/containers-dark.webp" width="1196" height="739" alt="The Containers screen: six containers with their status, ports, CPU and memory"></span><figcaption>What is running, and how much it uses, live</figcaption></figure>
   <figure><img loading="lazy" src="img/terminal-dark.webp" width="1196" height="739" alt="A terminal inside an nginx container, in the app"><figcaption>Open a terminal in any running container</figcaption></figure>
-  <figure><img loading="lazy" src="img/pull-dark.webp" width="1196" height="739" alt="The Images screen while python:3.13 downloads and postgres:17 is being cancelled"><figcaption>Watch a download, and cancel it if you like</figcaption></figure>
+  <figure><img loading="lazy" src="img/pull-dark.webp" width="1196" height="739" alt="The Images screen while python:3.13 downloads"><figcaption>Watch a download, and cancel it if you like</figcaption></figure>
+</section>
+
+<section class="app asks" id="assistants">
+  <div class="app-words">
+    <h2>Let your AI assistant help</h2>
+    <p>Ask why a container stopped, or have one built and started for you. An MCP server is built into the engine, so any assistant that speaks MCP can use it. There is nothing more to install.</p>
+  </div>
+  <figure class="wide"><span class="lift"><img loading="lazy" src="img/assistants-dark.webp" width="1196" height="739" alt="The AI assistants screen: choose what an assistant may do, then copy the settings that connect it"></span><figcaption>Choose what it may do, copy the settings, done</figcaption></figure>
+  <dl>
+    <div><dt>You decide how far it goes</dt><dd>At first it can only look. Changing and deleting are switches of their own.</dd></div>
+    <div><dt>Your secrets stay hidden</dt><dd>It sees the names of environment variables, not their values. It opens no port.</dd></div>
+    <div><dt>Skills to teach it</dt><dd>Two ready-made <a href="https://github.com/Isfhan/bloody-container/tree/main/skills">skills</a> explain <code>bctl</code> to your assistant, with recipes that work.</dd></div>
+  </dl>
+  <p class="more"><a href="docs/agents.html">How to connect your assistant</a></p>
 </section>
 
 <section class="weigh" id="numbers">
@@ -152,7 +167,16 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches && window.WebGL2Rend
     <tr><td>6.3 <b>ms</b></td><th scope="row">To start, run and clean up a tiny container without a network<small>Middle of 21 runs of <code>bctl run --rm --net none alpine true</code></small></th></tr>
     <tr><td>23 <b>ms</b></td><th scope="row">The same, with a network<small>Middle of 21 runs, half a second apart. Without a pause between them it takes 76 ms.</small></th></tr>
   </table>
-  <p>Measured on one laptop (Intel i7-1165G7, Windows with WSL 2), with the image already downloaded. We have not compared it with Docker, so we do not say it is faster.</p>
+  <p>Measured on one laptop (Intel i7-1165G7, Windows with WSL 2), with the image already downloaded. </p>
+  <h3>Next to Docker Desktop</h3>
+  <div class="scroll"><table class="versus">
+    <thead><tr><td></td><th scope="col">Bloody Container</th><th scope="col">Docker Desktop</th></tr></thead>
+    <tr><th scope="row">Run a tiny container, from typing to done</th><td>124 ms</td><td>879 ms</td></tr>
+    <tr><th scope="row">The same, without a network</th><td>121 ms</td><td>395 ms</td></tr>
+    <tr><th scope="row">Memory of the engine at rest</th><td>3 MB</td><td>174 MB</td></tr>
+    <tr><th scope="row">Memory of the app and its helpers</th><td>142 MB</td><td>752 MB</td></tr>
+  </table></div>
+  <p>One laptop, 31 December 2026, Docker Desktop with engine 29.10.1, the same small image, typed in Windows. Docker can do much more than we can, and it has been tested for years. How fast your own program runs inside is not measured here. <a href="docs/what-works.html">How we measured</a></p>
 </section>
 
 <div class="dawn" aria-hidden="true"></div>
@@ -166,7 +190,7 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches && window.WebGL2Rend
       <li><b>Not for important work yet.</b> No outside expert has checked its security. Blood, the language it is written in, is also very new. Do not run images you do not trust.</li>
       <li><b>It needs admin rights.</b> You cannot run it as a normal user yet.</li>
       <li><b>The engine runs on Linux,</b> on Intel, AMD and ARM (64-bit). On Windows it runs inside WSL 2.</li>
-      <li><b>It leaves Docker alone.</b> It keeps its own images and containers, so you can have both.</li>
+      <li><b>You do not need Docker.</b> It has its own engine. If you have Docker, it stays as it is: both can live on one computer.</li>
     </ul>
   </div>
 </section>

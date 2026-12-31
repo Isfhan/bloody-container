@@ -9,7 +9,9 @@ There are two parts, and each works without the other:
 
 ## Connect it
 
-Most assistants have a settings file with a list called `mcpServers`. Add this to it.
+The desktop app makes these settings for you: open **AI assistants**, choose what an assistant may do, and press **Copy settings**.
+
+By hand: most assistants have a settings file with a list called `mcpServers`. Add this to it.
 
 On Linux:
 

@@ -18,6 +18,7 @@ foreach ($c in 'dark', 'light') {
     Invoke-Press 'Volumes*'; Start-Sleep 1; Save-Shot "$Out\volumes-$c.png"
     Invoke-Press 'Clean up*'; Start-Sleep 2; Save-Shot "$Out\cleanup-$c.png"
     Invoke-Press 'Delete stopped'; Start-Sleep 1; Save-Shot "$Out\cleanup-ask-$c.png"; Invoke-Press 'Cancel'
+    Invoke-Press 'AI assistants*'; Start-Sleep 1; Save-Shot "$Out\assistants-$c.png"
     Invoke-Press 'Settings and health*'; Start-Sleep 1; Save-Shot "$Out\health-$c.png"
 }
 Stop-App

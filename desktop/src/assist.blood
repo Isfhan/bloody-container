@@ -1,0 +1,102 @@
+/// The page for AI assistants: what one may do, and the settings that connect it to `bctl mcp`.
+namespace desk
+
+/// How far an assistant may go. Deleting is apart from changing in the engine too, but one that may delete and not start again is of little use.
+@derive(Copy, Eq) pub enum Reach { Look, Change, Delete }
+
+const GUIDE_URL: str = "https://isfhan.github.io/bloody-container/docs/agents.html"
+
+/// A folder as the engine's Linux knows it: `C:\work` is /mnt/c/work in WSL.
+fn as_linux(os: std.os.Os, folder: str) -> str {
+    let f = folder.trim().clone()
+    if os != .Windows || f.len() < 3 || f.byte(1) != ':' { return f }
+    let rest = f[2..f.len()].clone().replace("\\", "/")
+    "/mnt/${std.text.ascii_lower_str(f[0..1].clone())}${if rest.starts_with("/") { rest } else { "/$rest" }}"
+}
+
+/// The entry for an assistant's list of servers. Most assistants read this form.
+pub fn mcp_settings(p: Place, reach: Reach, folder: str) -> str {
+    // An assistant cannot type a password, so `-n` ends with a message where one is asked for.
+    let program: str = if p.os == .Linux { "sudo" } else { p.program.clone() }
+    let words: Vec<str> = if p.os == .Linux { ["-n", p.program.clone()] } else { p.words.clone() }
+    words.push("mcp")
+    if reach != .Look { words.push("--allow-write") }
+    if reach == .Delete { words.push("--allow-delete") }
+    let at = as_linux(p.os, folder)
+    if reach != .Look && !at.is_empty() { words.push("--allow-path"); words.push(at) }
+    let quoted: Vec<str> = []
+    for w in words { quoted.push(std.json.encode(w)) }
+    "{\n  \"mcpServers\": {\n    \"bloody-container\": {\n      \"command\": ${std.json.encode(program)},\n      \"args\": [${std.text.join(quoted, ", ")}]\n    }\n  }\n}"
+}
+
+fn assistants(s: State, k: Look, mut v: ui.View<Msg>) {
+    v.row("head", ui.Box { align: .Center, gap: 12.0, h: .Fixed { pt: 36.0 } }) { mut v =>
+        line(mut v, "title", "AI assistants", .Fill, 20.0, ui.FACE_SEMIBOLD, k.ink)
+        action(mut v, k, "guide", "Open the guide", .Quiet, .Guide)
+    }
+    if !s.error.is_empty() { trouble(s, k, mut v) }
+    let plain = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(k.soft) })
+    v.scroll("page", ui.Box { h: .Fill, gap: 20.0, pad: ui.Insets { top: 14.0, bottom: 24.0 } }) { mut v =>
+        v.text_box("what", "Ask an assistant why a container stopped, or let it build and start one for you. The engine has an MCP server built in, so any assistant that speaks MCP can use it. It opens no port, and ends with the assistant.", .Fill, .Hug, plain)
+        v.col("reach", ui.Box { gap: 8.0 }) { mut v =>
+            line(mut v, "title", "1. Choose what it may do", .Fill, 14.0, ui.FACE_SEMIBOLD, k.ink)
+            choose(mut v, k, "which", ["Only look", "Also change", "Also delete"], match s.reach { .Look => 0u64, .Change => 1, .Delete => 2 }, 330.0) { i => .Reach { reach: if i == 0 { .Look } else if i == 1 { .Change } else { .Delete } } }
+            let says: str = match s.reach {
+                .Look => "It can list and inspect things, and read logs and numbers. It can change nothing. The values of environment variables stay hidden."
+                .Change => "It can also start, stop and run containers, build and pull images, run commands in containers and use Compose. That is a lot: it can run any program from the internet in a container. It cannot delete."
+                .Delete => "It can do all of that, and also delete containers, images, volumes and networks. What it deletes is gone."
+            }
+            v.text_box("says", says, .Fill, .Hug, plain)
+            if s.reach != .Look { v.row("folder", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                line(mut v, "n", "A folder it may use", .Fixed { pt: 130.0 }, 13.0, ui.FACE_REGULAR, k.faint)
+                entry(mut v, k, "path", if s.engine.os == .Windows { "For building and Compose, such as C:\\work\\shop" } else { "For building and Compose, such as /home/me/shop" }, s.folder, .Fixed { pt: 380.0 }) { move change => .Type { field: .Folder, change } }
+            } }
+        }
+        v.col("settings", ui.Box { gap: 8.0 }) { mut v =>
+            v.row("top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                line(mut v, "title", "2. Add this to your assistant's MCP settings", .Fill, 14.0, ui.FACE_SEMIBOLD, k.ink)
+                if !s.note.is_empty() { line(mut v, "note", s.note, .Hug, 12.5, ui.FACE_REGULAR, k.live) }
+                action(mut v, k, "copy", "Copy settings", .Main, .CopySettings)
+            }
+            let well = v.style(ui.Style { bg: .Some(k.well), border_w: 1.0, border: .Some(k.rule), radius: 8.0 })
+            let mono = v.style(ui.Style { font: ui.Font { size_pt: 12.5, face: ui.FACE_MONO }, color: .Some(k.ink) })
+            v.col("well", ui.Box { pad: ui.Insets.xy(14.0, 12.0), style: well }) { mut v => v.text_box("text", mcp_settings(s.engine, s.reach, s.folder.value), .Fill, .Hug, mono) }
+            if s.engine.os == .Linux { v.text_box("sudo", "The engine needs root, and an assistant cannot type a password. The guide shows how to allow this one command.", .Fill, .Hug, plain) }
+        }
+        group(mut v, k, "skills", "3. Skills, if your assistant can use them", [
+            ("What they are", "Short texts that teach an assistant to use bctl well: what differs from Docker, recipes that work, and what to do when something fails."),
+            ("bloody-container", "For using containers"), ("bloody-container-dev", "For working on the source code of Bloody Container"),
+            ("Where", "In the folder \"skills\" of our source code. Copy one to where your assistant looks for skills."),
+        ])
+        group(mut v, k, "never", "What it can never do", [
+            ("More rights", "Make a container with --privileged, the host's network or extra capabilities"),
+            ("Other folders", "Mount or build from a folder that you did not allow"),
+            ("Still take care", "Text in a log can try to trick an assistant. What you do not allow here, it cannot do, however good the trick."),
+        ])
+    }
+}
+
+test "the settings fit the computer and hold no more than was allowed" {
+    let win = place_on(.Windows, { _ => "" }, { _ => false })
+    assert mcp_settings(win, .Look, "C:\\x").contains("\"command\": \"C:\\\\Windows\\\\System32\\\\wsl.exe\"") && !mcp_settings(win, .Look, "C:\\x").contains("--allow")
+    assert mcp_settings(win, .Change, "C:\\Work\\my shop\\").contains("\"mcp\", \"--allow-write\", \"--allow-path\", \"/mnt/c/Work/my shop/\"]") && !mcp_settings(win, .Change, "").contains("--allow-path")
+    assert mcp_settings(win, .Delete, "").contains("\"--allow-write\", \"--allow-delete\"]") && !mcp_settings(win, .Change, "").contains("delete")
+    let l = place_on(.Linux, { _ => "" }, { _ => false })
+    assert mcp_settings(l, .Look, "").contains("\"command\": \"sudo\"") && mcp_settings(l, .Look, "").contains("[\"-n\", \"/usr/local/bin/bctl\", \"mcp\"]")
+    assert mcp_settings(l, .Change, "/a \"b").contains("\"/a \\\"b\"")
+    assert mcp_settings(place_on(.MacOs, { _ => "" }, { p => p == "/opt/homebrew/bin/limactl" }), .Look, "").contains("\"sudo\", \"/usr/local/bin/bctl\", \"mcp\"]")
+}
+
+test "an assistant may only look until somebody says otherwise, and Copy copies what is shown" {
+    let s = State { link: .Up }
+    let c = ui.Cmds.new<Msg>()
+    update(mut s, .Go { page: .Assistants }, mut c)
+    let at = ui.key("root").child("all").child("main").child("page")
+    let sh = ui.FakeShell {}
+    let w = ui.Scene.open<Msg>(1024, 1180.0, 900.0)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: at.child("settings").child("top").child("copy") }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.copy == mcp_settings(s.engine, .Look, "") && !s.copy.contains("--allow") && s.note == "Copied"
+    w.input_with(mut s, .Activate { id: at.child("reach").child("which").child("Also change").child("press") }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.reach == .Change && s.note.is_empty()
+}

@@ -36,4 +36,10 @@ function Set-Field($label, $text) { $e = Get-All $label | Where-Object { $_.Curr
 # A click posted to the window. SetFocus would bring the window to the front, and what you type would go to it.
 function Send-Click($e) { $b = $e.Current.BoundingRectangle; $at = New-Object Drawing.Point ([int]($b.X + $b.Width / 2)), ([int]($b.Y + $b.Height / 2)); [void][Win.Do]::ScreenToClient($h, [ref]$at); $l = [IntPtr](($at.Y -shl 16) -bor $at.X); [void][Win.Do]::PostMessage($h, 0x200, [IntPtr]0, $l); [void][Win.Do]::PostMessage($h, 0x201, [IntPtr]1, $l); [void][Win.Do]::PostMessage($h, 0x202, [IntPtr]0, $l); Start-Sleep -Milliseconds 200 }
 function Set-Size($w, $t) { [void][Win.Do]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, $w, $t, 0x16); Start-Sleep -Milliseconds 400 }
-function Save-Shot($path) { Start-Sleep -Milliseconds 300; [Win.Do]::Shot($h, $path) }
+# A window that was minimized has no picture. It comes back without becoming the active one (4 is SW_SHOWNOACTIVATE).
+function Save-Shot($path) {
+    $r = New-Object Win.Do+R; [void][Win.Do]::GetWindowRect($h, [ref]$r)
+    if ($r.Right - $r.L -lt 300) { [void][Win.Do]::ShowWindow($h, 4); Start-Sleep -Milliseconds 700; [void][Win.Do]::GetWindowRect($h, [ref]$r) }
+    if ($r.Right - $r.L -lt 300) { "no picture, the window is minimized: $path"; return }
+    Start-Sleep -Milliseconds 300; [Win.Do]::Shot($h, $path)
+}

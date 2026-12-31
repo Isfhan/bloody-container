@@ -28,7 +28,7 @@ pub fn main() -> u8 {
         let t7 = std.sys.Thread.spawn(Desk { post: Post { out: news.sink(), bell, at: at.clone() }, jobs: rooms.with_receiver({ r => r.share() }), early: false }) { move d => { work(d); d.release() } }
         let t8 = std.sys.Thread.spawn(Typist { post: Post { out: news.sink(), bell, at: at.clone() }, todo: typed.with_receiver({ r => r.share() }) }) { move t => { hold_terminal(t); t.release() } }
 
-        let s = State { light: is_light(), place: at.text(), bell }
+        let s = State { light: is_light(), place: at.text(), engine: at.clone(), bell }
         let unseen = false
         let r = ui.app.Runner.open<Win1, Msg>()
         while r.next(mut s, shell, { _id, s, mut v => draw(s, mut v) }, update) {
@@ -64,6 +64,7 @@ pub fn main() -> u8 {
             s.jobs.clear()
             for p in s.open { let why = open_port(p); if !why.is_empty() { s.error = why; r.invalidate(.Main) } }
             s.open.clear()
+            if s.want_guide { s.want_guide = false; let why = open_page(GUIDE_URL); if !why.is_empty() { s.error = why; r.invalidate(.Main) } }
             if s.want_log is .Some(id) { let _ = logs.try_send(id.clone()); s.want_log = .None }
             if !s.copy.is_empty() { let text = s.copy.clone(); s.copy = ""; let _ = r.with_window(.Main) { mut w => let _ = w.clipboard_write(text) } }
             if s.mark.is_none() {

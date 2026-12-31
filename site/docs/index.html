@@ -197,7 +197,9 @@ sudo bctl load nginx.tar</pre></div>
 <p>Not everything Docker has is here. If an option is missing, you get an error; it is never quietly ignored.
 <a href="commands.html">Every Docker command, one by one</a> says what works.</p>
 <h2 id="let-an-assistant-help">Let an assistant help</h2>
-<p><code>bctl mcp</code> lets an AI assistant look at your containers: any assistant that speaks the Model Context Protocol (MCP). It can only look, unless you allow more.
+<p>In the app, open <strong>AI assistants</strong>, choose what an assistant may do, and copy the settings into it.</p>
+<p><img loading="lazy" src="images/assistants.png" alt="The AI assistants screen, with the settings to copy"></p>
+<p>Behind it is a command: <code>bctl mcp</code> lets an AI assistant look at your containers: any assistant that speaks the Model Context Protocol (MCP). It can only look, unless you allow more.
 It opens no port, and hides the values of environment variables.</p>
 <div><pre>{ <span class="pl-ent">"mcpServers"</span>: { <span class="pl-ent">"bloody-container"</span>: { <span class="pl-ent">"command"</span>: <span class="pl-s"><span class="pl-pds">"</span>sudo<span class="pl-pds">"</span></span>, <span class="pl-ent">"args"</span>: [<span class="pl-s"><span class="pl-pds">"</span>-n<span class="pl-pds">"</span></span>, <span class="pl-s"><span class="pl-pds">"</span>/usr/local/bin/bctl<span class="pl-pds">"</span></span>, <span class="pl-s"><span class="pl-pds">"</span>mcp<span class="pl-pds">"</span></span>] } } }</pre></div>
 <p><a href="agents.html">For AI assistants</a> says how to set it up on Linux and Windows, what it can do, and what it never does. The folder <a href="https://github.com/Isfhan/bloody-container/blob/main/skills"><code>skills</code></a> teaches an assistant how to

@@ -180,3 +180,11 @@ footer p { margin: 0; font-size: 1.05rem }
   .live .beat { min-height: 210vh } .live .hero { min-height: 100svh; padding-bottom: 3vh } .live .beat:last-child .words { max-width: 60vw }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto } .tag { transition: none } }
+
+/* What an assistant may do, and the table beside Docker. */
+.asks dl { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(24px, 3.4vw, 64px); margin: 0 } .asks dt { font-weight: 600; font-size: 1.4rem; line-height: 1.3 } .asks dd { margin: .5em 0 0; color: var(--dim) }
+.asks .more { grid-column: 1 / -1; margin: 0; font-size: 1.3rem } .asks a, .weigh > p a { color: var(--lit) }
+.weigh h3 { font-family: var(--display); font-weight: 800; font-stretch: 62%; font-size: clamp(2.2rem, 4.6vw, 4.6rem); line-height: 1; margin: 14vh 0 0 }
+.weigh .versus { margin: 5vh 0 4vh } .weigh .versus th, .weigh .versus td { display: table-cell; width: auto; font: 500 1.15rem/1.35 "Hanken Grotesk", sans-serif; padding: 1em 1em 1em 0; vertical-align: baseline }
+.weigh .versus thead th { color: var(--dim) } .weigh .versus tbody td:nth-child(2) { font-weight: 700 } .weigh .versus tbody td:last-child { color: var(--dim) }
+@media (max-width: 819px) { .asks dl { grid-template-columns: minmax(0, 1fr) } .weigh .versus th, .weigh .versus td { font-size: 1rem; white-space: normal } }

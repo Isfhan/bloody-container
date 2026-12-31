@@ -8,7 +8,7 @@ What we want to do, in this order. These are plans, not promises. The [README](R
 
 ## Next
 
-1. A fair comparison with Docker: start time, memory, disk use and building. We will publish the script too, so that you can check it
+1. More to compare with Docker: building images, disk use, and Docker on plain Linux
 2. Setting up WSL from the app, and a tray icon
 3. A look inside an image's layers, and importing an archive in the app
 4. A DNS server for container names

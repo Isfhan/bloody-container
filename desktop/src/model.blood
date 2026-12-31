@@ -65,9 +65,9 @@ pub struct LogRow { pub text: str, pub err: bool = false }
 /// Older lines than this many are let go.
 const LOG_KEPT: u64 = 100_000
 
-@derive(Copy, Eq) pub enum Page { Containers, Images, Volumes, Cleanup, Health }
+@derive(Copy, Eq) pub enum Page { Containers, Images, Volumes, Cleanup, Assistants, Health }
 @derive(Copy, Eq) pub enum Tab { Logs, Terminal, Stats, Details }
-@derive(Copy, Eq) pub enum Field { Find, LogFind, Pull, Name, Ports, Env, Volume, NewName }
+@derive(Copy, Eq) pub enum Field { Find, LogFind, Pull, Name, Ports, Env, Volume, NewName, Folder }
 
 /// What the background threads report.
 pub enum News {
@@ -105,6 +105,9 @@ pub enum Msg {
     Follow { on: bool }
     Copy { text: str }
     CopyLog
+    CopySettings
+    Reach { reach: Reach }
+    Guide
     Pull
     AskRun { image: str }
     Run
@@ -216,6 +219,11 @@ pub struct State {
     pub rename_why: str = ""
     /// Where the engine is, for the Health page.
     pub place: str = ""
+    pub engine: Place = Place { program: "/usr/local/bin/bctl" }
+    /// What an assistant may do, by the settings that the page shows.
+    pub reach: Reach = .Look
+    pub folder: ui.TextField = ui.TextField {}
+    pub want_guide: bool = false
 
     /// The terminal: `pane` holds its screen while `term_on`; `term_live` once the shell runs.
     pub pane: ui.terminal.PaneState = ui.terminal.PaneState.new(24, 80, .Dark)
@@ -571,6 +579,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             .Ports => { let _ = s.run_ports.apply_change(change); s.run_why = "" }
             .Env => { let _ = s.run_env.apply_change(change); s.run_why = "" }
             .Volume => { let _ = s.new_volume.apply_change(change) }
+            .Folder => { let _ = s.folder.apply_change(change); s.note = "" }
             .NewName => { let _ = s.new_name.apply_change(change); s.rename_why = "" }
         }
         .Go { page } => {
@@ -612,6 +621,9 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Follow { on } => { s.log_follow = on }
         .Copy { text } => { s.copy = text }
+        .CopySettings => { s.copy = mcp_settings(s.engine, s.reach, s.folder.value); s.note = "Copied" }
+        .Reach { reach } => { s.reach = reach; s.note = "" }
+        .Guide => { s.want_guide = true }
         .CopyLog => { for i in s.hits { s.copy.push(s.log[i].text); s.copy.push("\r\n") } }
         .Pull => {
             let name = s.pull.value.trim().clone()

@@ -69,8 +69,9 @@ pub fn is_minimised() -> bool needs { Win, Unix } {
 
 /// Opens a published port in the browser. Only the number varies, so the address cannot be
 /// anything but this computer. Returns why not, or "".
-pub fn open_port(port: u32) -> str needs { Win, Unix, std.sys.Process } {
-    let url = "http://localhost:$port/"
+pub fn open_port(port: u32) -> str needs { Win, Unix, std.sys.Process } { open_page("http://localhost:$port/") }
+
+pub fn open_page(url: str) -> str needs { Win, Unix, std.sys.Process } {
     match std.os.target() {
         .Windows => { let _ = Win.shell_open(0, wide("open"), wide(url), 0, 0, 1) }
         .MacOs => if !launch("/usr/bin/open", url) { return "No browser could be opened. Go to $url yourself." }

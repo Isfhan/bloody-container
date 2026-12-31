@@ -1,4 +1,4 @@
-<p align="center"><a href="https://isfhan.github.io/bloody-container/"><img src="docs/images/hero.png" alt="Bloody Container: run your apps in containers, with the commands you know from Docker. The desktop app shows seven containers."></a></p>
+<p align="center"><a href="https://isfhan.github.io/bloody-container/"><img src="docs/images/hero.png" alt="Bloody Container: run your apps in containers, with the commands you know from Docker. The desktop app shows six containers."></a></p>
 
 <h1 align="center">Bloody Container</h1>
 
@@ -48,7 +48,8 @@ If you know Docker, you know this already: type `bctl` where you would type `doc
 - **`bctl`** is the command you type.
 - **The desktop app** shows the same containers in a window, on Windows, Linux and macOS.
 
-It has its own images and containers, so you can keep Docker on the same computer. It leaves Docker alone.
+**You do not need Docker or Docker Desktop.** Bloody Container has its own engine. On Windows it needs WSL 2, a part of Windows, and the installer sets up a Linux in it for you.
+If you do have Docker, you can keep it: Bloody Container has its own images and containers, and leaves Docker alone.
 
 ## Install
 
@@ -203,7 +204,11 @@ Not everything Docker has is here. If an option is missing, you get an error; it
 
 ## Let an assistant help
 
-`bctl mcp` lets an AI assistant look at your containers: any assistant that speaks the Model Context Protocol (MCP). It can only look, unless you allow more.
+In the app, open **AI assistants**, choose what an assistant may do, and copy the settings into it.
+
+![The AI assistants screen, with the settings to copy](docs/images/assistants.png)
+
+Behind it is a command: `bctl mcp` lets an AI assistant look at your containers: any assistant that speaks the Model Context Protocol (MCP). It can only look, unless you allow more.
 It opens no port, and hides the values of environment variables.
 
 ```json
@@ -235,7 +240,30 @@ A container without `--rm` takes about 55 ms longer to end here, because Linux t
 
 </details>
 
-**We have not compared it with Docker yet**, so we do not say that it is faster.
+### Next to Docker Desktop
+
+| On the same laptop | Bloody Container | Docker Desktop |
+|---|---|---|
+| Run a tiny container, from typing the command to the end | 124 ms | 879 ms |
+| The same, without a network | 121 ms | 395 ms |
+| Only the engines: create, start, wait, delete | 133 ms | 672 ms |
+| The same, without a network | 93 ms | 360 ms |
+| Memory of the engine at rest | 3 MB | 174 MB |
+| Memory of the app and its helpers on Windows | 142 MB | 752 MB |
+
+So here, small containers start and end faster than with Docker Desktop. That is all it says. Docker can do much more, and it has been tested for years. We did not measure how fast
+a program runs inside, how fast images build, or Docker on plain Linux.
+
+<details>
+<summary>How we compared</summary>
+<br>
+
+On 31 December 2026, on the laptop above, with Docker Desktop (engine 29.10.1) and nothing else running in it. Both used the same image, a small Alpine, already there.
+The first two rows are `docker run --rm` and `bctl run --rm` typed in Windows, in turns: the middle one of 7. The next two are the same four calls to each engine's API, without `--rm`:
+the middle one of 21. Docker's calls went through its Windows pipe, which adds about 8 ms to each run. Memory is what the system reports for `dockerd` and `containerd`, and for the Windows programs of Docker Desktop.
+The Linux that each needs on Windows is not counted. The scripts are in [`tools/compare`](tools/compare). To try them, make the image with `bctl tag alpine bloody-bench:1`, and bring it to Docker with `bctl save` and `docker load`.
+
+</details>
 
 ## What works
 

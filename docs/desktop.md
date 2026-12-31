@@ -31,6 +31,10 @@ the `bctl` command that does the same, so you learn the commands as you go.
 
 ![The Clean up screen](images/cleanup.png)
 
+**AI assistants.** Choose what an assistant may do, and copy the settings that connect it. [More about it](agents.md).
+
+![The AI assistants screen](images/assistants.png)
+
 **Settings and health.** Light or dark, and facts about the engine. At first it follows your system's setting.
 
 The app asks before it deletes anything. If the engine refuses something, you see its reason.
