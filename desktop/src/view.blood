@@ -10,6 +10,11 @@ const ROW_H: f32 = 42.0
 /// Wide enough for the fonts of Linux, which are broader.
 const SIDE_W: f32 = 220.0
 const EDGE: f32 = 24.0
+/// What a line of trouble takes from the page.
+const TROUBLE_H: f32 = 52.0
+
+/// The width a page has. Columns that do not fit are left out, the least needed first.
+fn room_w(v: ui.View<Msg>) -> f32 { v.vp().w - SIDE_W - 2.0 * EDGE }
 
 pub fn FIND_FIELD() -> ui.Id { ui.key("root").child("all").child("main").child("head").child("find") }
 
@@ -51,6 +56,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 fn side_bar(s: State, k: Look, mut v: ui.View<Msg>) {
     let bar = v.style(ui.Style { bg: .Some(k.panel) })
+    let seam = v.style(ui.Style { bg: .Some(k.rule) })
     // On a Mac the window's buttons are in this corner.
     v.col("side", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fill, gap: 2.0, pad: ui.Insets { left: 12.0, right: 12.0, top: if std.os.target() is .MacOs { 44.0 } else { 18.0 }, bottom: 14.0 }, style: bar }) { mut v =>
         v.row("brand", ui.Box { gap: 10.0, align: .Center, h: .Fixed { pt: 36.0 }, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
@@ -58,12 +64,12 @@ fn side_bar(s: State, k: Look, mut v: ui.View<Msg>) {
             line(mut v, "name", "Bloody Container", .Fill, 14.0, ui.FACE_SEMIBOLD, k.ink)
         }
         v.spacer("gap", .Fill, .Fixed { pt: 14.0 })
-        place(s, k, mut v, "containers", "Containers", "list.bullet", .Containers, if s.listed { "${s.boxes.len()}" } else { "" })
-        place(s, k, mut v, "images", "Images", "tray", .Images, if s.pictured { "${s.pictures.len()}" } else { "" })
-        place(s, k, mut v, "volumes", "Volumes", "rectangle.stack", .Volumes, if s.volumed { "${s.volumes.len()}" } else { "" })
-        place(s, k, mut v, "cleanup", "Clean up", "sparkles", .Cleanup, "")
+        place(s, k, mut v, "containers", "Containers", .Some(.Crate), .Containers, if s.listed { "${s.boxes.len()}" } else { "" })
+        place(s, k, mut v, "images", "Images", .Some(.Layers), .Images, if s.pictured { "${s.pictures.len()}" } else { "" })
+        place(s, k, mut v, "volumes", "Volumes", .Some(.Drum), .Volumes, if s.volumed { "${s.volumes.len()}" } else { "" })
+        place(s, k, mut v, "cleanup", "Clean up", .Some(.Broom), .Cleanup, "")
         v.spacer("rest", .Fill, .Fill)
-        place(s, k, mut v, "health", "Settings and health", "gearshape", .Health, "")
+        place(s, k, mut v, "health", "Settings and health", .None, .Health, "")
         v.spacer("above", .Fill, .Fixed { pt: 8.0 })
         v.row("foot", ui.Box { align: .Center, gap: 9.0, pad: ui.Insets { left: 8.0 } }) { mut v =>
             dot(mut v, k, s.link == .Up)
@@ -72,6 +78,7 @@ fn side_bar(s: State, k: Look, mut v: ui.View<Msg>) {
             tool(mut v, k, "light", if s.light { "circle.lefthalf.filled" } else { "sun.max" }, if s.light { "Use dark colours" } else { "Use light colours" }, k.soft, .Light)
         }
     }
+    v.rect("seam", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: seam })
 }
 
 /// `ui` has no icons of its own on Linux and shows a letter or sign instead. These are the ones
@@ -81,12 +88,16 @@ fn drawn(symbol: str) -> str {
     match symbol { "list.bullet" => "line.3.horizontal", "rectangle.stack" => "folder", "books.vertical" => "rectangle.split.2x1.fill", "sun.max" => "star", "circle.lefthalf.filled" => "star.fill", _ => symbol.clone() }
 }
 
-fn place(s: State, k: Look, mut v: ui.View<Msg>, key: str, name: str, symbol: str, page: Page, count: str) {
+fn place(s: State, k: Look, mut v: ui.View<Msg>, key: str, name: str, sign: Option<Glyph>, page: Page, count: str) {
     let here = s.page == page
-    let st = v.style(ui.Style { bg: .Some(if here { ui.Color.over_srgb(k.panel, k.ink, 0.09) } else { k.panel }), hover_bg: .Some(ui.Color.over_srgb(k.panel, k.ink, if here { 0.12 } else { 0.05 })), radius: 6.0 })
-    v.row(key, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
+    let st = v.style(ui.Style { bg: .Some(if here { k.chosen } else { ui.Color.clear() }), hover_bg: .Some(ui.Color.over_srgb(if here { k.chosen } else { k.panel }, k.ink, 0.07)), radius: 6.0, focus_for: v.scope_id().child(key) })
+    let mark = v.style(ui.Style { bg: .Some(if here { k.red } else { ui.Color.clear() }), radius: 1.5 })
+    v.row(key, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 10.0, pad: ui.Insets { left: 0.0, right: 10.0, top: 0.0, bottom: 0.0 }, style: st }) { mut v =>
         v.on_click(.Go { page })
-        v.icon("i", drawn(symbol), ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 14.0, tint: .Color { color: if here { k.accent } else { k.faint } } })
+        if here { v.describe(ui.SELECTED, "") }
+        v.rect("mark", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 18.0 }, style: mark })
+        let tint = if here { k.red } else { k.faint }
+        if sign is .Some(g) { glyph(mut v, "i", g, tint) } else { v.icon("i", drawn("gearshape"), ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 15.0, tint: .Color { color: tint } }) }
         line(mut v, "t", name, .Fill, 13.0, ui.FACE_MEDIUM, if here { k.ink } else { k.soft })
         line(mut v, "n", count, .Hug, 12.0, ui.FACE_REGULAR, k.faint)
     }
@@ -94,31 +105,41 @@ fn place(s: State, k: Look, mut v: ui.View<Msg>, key: str, name: str, symbol: st
 
 /// Filled when alive, hollow when not, so that it does not rest on colour alone.
 fn dot(mut v: ui.View<Msg>, k: Look, alive: bool) {
-    let st = v.style(if alive { ui.Style { bg: .Some(k.live), radius: 4.0 } } else { ui.Style { border_w: 1.5, border: .Some(k.faint), radius: 4.0 } })
-    v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: st })
+    let st = v.style(if alive { ui.Style { bg: .Some(k.live), radius: 4.5 } } else { ui.Style { border_w: 1.5, border: .Some(k.faint), radius: 4.5 } })
+    v.row("dot", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center }) { mut v => v.rect("in", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 }, style: st }) }
+}
+
+/// Whether it ended by itself with an error. 137 and 143 are how one ends that was told to stop.
+pub fn failed(b: Box) -> bool {
+    if b.state != "exited" || !b.status.starts_with("Exited (") { return false }
+    let code = b.status[8..b.status.find(")") ?? 8].clone()
+    code != "0" && code != "137" && code != "143" && !code.is_empty()
 }
 
 /// How a container is, by shape as well as colour.
-fn sign(mut v: ui.View<Msg>, k: Look, state: str) {
-    if state != "paused" && state != "restarting" { dot(mut v, k, state == "running"); return }
-    v.icon("dot", if state == "paused" { "pause.fill" } else { "arrow.clockwise" }, ui.Size { w: 8.0, h: 8.0 }, ui.IconSpec { pt_size: 10.0, tint: .Color { color: k.wait } })
+fn sign(mut v: ui.View<Msg>, k: Look, b: Box) {
+    let bad = failed(b)
+    if b.state != "paused" && b.state != "restarting" && !bad { dot(mut v, k, b.state == "running"); return }
+    v.icon("dot", if bad { "exclamationmark.triangle" } else if b.state == "paused" { "pause.fill" } else { "arrow.clockwise" }, ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec { pt_size: 12.0, tint: .Color { color: k.wait } })
 }
 
 fn header(s: State, k: Look, mut v: ui.View<Msg>) {
+    let wide = room_w(v) >= 760.0
     v.row("head", ui.Box { align: .Center, gap: 12.0, h: .Fixed { pt: 36.0 } }) { mut v =>
         line(mut v, "title", "Containers", .Hug, 20.0, ui.FACE_SEMIBOLD, k.ink)
         let (up, held, again) = (s.running(), 0u64, 0u64)
         for b in s.boxes { if b.state == "paused" { held += 1 } else if b.state == "restarting" { again += 1 } }
-        line(mut v, "sum", if s.listed { "$up running, ${if held > 0 { "$held paused, " } else { "" }}${if again > 0 { "$again restarting, " } else { "" }}${s.boxes.len() - up - held - again} stopped" } else { "" }, .Fill, 12.5, ui.FACE_REGULAR, k.faint)
-        entry(mut v, k, "find", "Filter by name, image or port", s.find, .Fixed { pt: 240.0 }) { move change => .Type { field: .Find, change } }
-        ui.kit.segments(mut v, "which", ["All", "Running"], if s.only_running { 1 } else { 0 }, 150.0, k.kit) { which => .Show { which } }
+        line(mut v, "sum", if s.listed && wide { "$up running, ${if held > 0 { "$held paused, " } else { "" }}${if again > 0 { "$again restarting, " } else { "" }}${s.boxes.len() - up - held - again} stopped" } else { "" }, .Fill, 12.5, ui.FACE_REGULAR, k.faint)
+        entry(mut v, k, "find", "Filter by name, image or port", s.find, .Fixed { pt: if wide { 240.0 } else { 200.0 } }) { move change => .Type { field: .Find, change } }
+        choose(mut v, k, "which", ["All", "Running"], if s.only_running { 1 } else { 0 }, 150.0) { which => .Show { which } }
     }
 }
 
 fn trouble(s: State, k: Look, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { bg: .Some(k.accent.with_alpha(0.12)), radius: 6.0 })
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(k.ground, k.accent, 0.16)), border_w: 1.0, border: .Some(k.red), radius: 6.0 })
+    v.spacer("above-trouble", .Fill, .Fixed { pt: 12.0 })
     v.row("trouble", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets { left: 12.0, right: 6.0, top: 6.0, bottom: 6.0 }, style: st }) { mut v =>
-        v.icon("i", "exclamationmark.triangle", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 14.0, tint: .Color { color: k.accent } })
+        v.icon("i", "exclamationmark.triangle", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 14.0, tint: .Color { color: k.red } })
         let words = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(k.ink) })
         v.text_box("t", s.error, .Fill, .Hug, words)
         tool(mut v, k, "x", "xmark", "Dismiss", k.soft, .Clear)
@@ -135,8 +156,9 @@ fn body(s: State, k: Look, mut v: ui.View<Msg>) {
     let rows = s.shown()
     if rows.len() == 0 { nothing(mut v, k, "Nothing matches", if s.only_running { "Only running containers are shown." } else { "Press Esc to clear the filter." }); return }
     v.row("columns", ui.Box { align: .Center, gap: 14.0, h: .Fixed { pt: 34.0 }, pad: ui.Insets { left: 8.0, right: 10.0 } }) { mut v =>
-        v.row("name", ui.Box { pad: ui.Insets { left: 20.0 } }) { mut v => line(mut v, "t", "Name", .Fill, 11.5, ui.FACE_MEDIUM, k.faint) }
+        v.row("name", ui.Box { pad: ui.Insets { left: 24.0 } }) { mut v => line(mut v, "t", "Name", .Fill, 11.5, ui.FACE_MEDIUM, k.faint) }
         for c in [("Image", 0.0f32), ("Status", STATUS_W), ("Ports", PORTS_W), ("CPU", CPU_W), ("Memory", MEMORY_W), ("", TOOLS_W)] {
+            if !fits(v, c.0) { continue }
             line(mut v, c.0, c.0, if c.1 == 0.0 { .Fill } else { .Fixed { pt: c.1 } }, 11.5, ui.FACE_MEDIUM, k.faint)
         }
     }
@@ -145,6 +167,9 @@ fn body(s: State, k: Look, mut v: ui.View<Msg>) {
     v.scroll("rows", ui.Box { h: .Fill, pad: ui.Insets { bottom: 16.0 } }) { mut v => for i in rows { row(s, k, s.boxes[i], mut v) } }
 }
 
+/// Whether a column of the list has room.
+fn fits(v: ui.View<Msg>, column: str) -> bool { room_w(v) >= (match column { "Image" => 800.0f32, "CPU" => 690.0, "Ports" => 540.0, _ => 0.0 }) }
+
 /// What all containers together use, over the last two minutes.
 fn load_of_all(s: State, k: Look, mut v: ui.View<Msg>) {
     let each = (v.vp().w - SIDE_W - 2.0 * EDGE - 14.0) / 2.0
@@ -152,13 +177,13 @@ fn load_of_all(s: State, k: Look, mut v: ui.View<Msg>) {
         let whole = std.num.max(s.cpus, 1).to_f32() * 100.0
         gauge(mut v, k, "cpu", "CPU", percent(latest(s.all_cpu)), if s.cpus == 0 { "" } else { "${s.cpus * 100}% is all ${s.cpus} CPUs" }, each, s.all_cpu, std.num.min(highest(s.all_cpu, 10.0) * 1.15, whole), k.live)
         let mem = latest(s.all_mem)
-        gauge(mut v, k, "mem", "Memory", human(mem.to_u64()), if s.trends.len() == 1 { "in 1 container" } else { "in ${s.trends.len()} containers" }, each, s.all_mem, highest(s.all_mem, 1.0) * 1.15, k.steel)
+        gauge(mut v, k, "mem", "Memory", human(mem.to_u64()), if s.trends.len() == 1 { "in 1 container" } else { "in ${s.trends.len()} containers" }, each, s.all_mem, highest(s.all_mem, 1.0) * 1.25, k.steel)
     }
 }
 
 /// A reading in large figures beside its history.
 fn gauge(mut v: ui.View<Msg>, k: Look, key: str, name: str, now: str, of: str, w: f32, past: Vec<f32>, top: f32, ink: ui.Color) {
-    let st = v.style(ui.Style { bg: .Some(k.raised), radius: 8.0 })
+    let st = v.style(ui.Style { bg: .Some(k.raised), border_w: 1.0, border: .Some(k.rule), radius: 8.0 })
     v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 96.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 10.0), style: st }) { mut v =>
         v.col("words", ui.Box { w: .Fixed { pt: 130.0 }, gap: 1.0 }) { mut v =>
             line(mut v, "name", name, .Fill, 12.5, ui.FACE_REGULAR, k.soft)
@@ -181,24 +206,24 @@ fn nothing(mut v: ui.View<Msg>, k: Look, title: str, detail: str) {
 fn row(s: State, k: Look, b: Box, mut v: ui.View<Msg>) {
     let on = alive(b.state)
     let doing = s.busy.lookup(b.id)
-    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(wash(k, 0.045)) })
+    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(wash(k, 0.06)), focus_for: v.scope_id().child(b.id) })
     v.row(b.id, ui.Box { align: .Center, gap: 14.0, h: .Fixed { pt: ROW_H }, pad: ui.Insets { left: 8.0, right: 10.0 }, style: st }) { mut v =>
         v.on_click(.Enter { id: b.id.clone() })
         v.row("who", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
-            sign(mut v, k, b.state)
+            sign(mut v, k, b)
             line(mut v, "name", b.name, .Fill, 13.5, ui.FACE_MEDIUM, if on { k.ink } else { k.soft })
         }
-        line(mut v, "image", b.image, .Fill, 12.5, ui.FACE_REGULAR, k.soft)
+        if fits(v, "Image") { line(mut v, "image", b.image, .Fill, 12.5, ui.FACE_REGULAR, k.soft) }
         let status = status_of(s, b)
         line(mut v, "status", status, .Fixed { pt: STATUS_W }, 12.5, ui.FACE_REGULAR, if doing.is_some() { k.ink } else { k.soft })
-        v.row("ports", ui.Box { w: .Fixed { pt: PORTS_W }, align: .Center, gap: 4.0 }) { mut v => ports(k, b, b.state == "running", mut v) }
+        if fits(v, "Ports") { v.row("ports", ui.Box { w: .Fixed { pt: PORTS_W }, align: .Center, gap: 4.0 }) { mut v => ports(k, b, b.state == "running", mut v) } }
         let trend = s.trends.lookup(b.id)
-        v.row("cpu", ui.Box { w: .Fixed { pt: CPU_W }, align: .Center, gap: 8.0 }) { mut v =>
+        if fits(v, "CPU") { v.row("cpu", ui.Box { w: .Fixed { pt: CPU_W }, align: .Center, gap: 8.0 }) { mut v =>
             if trend is .Some(t) { if on && t.cpu.len() > 0 {
                 ribs(mut v, k, "past", 64.0, 20.0, 4.0, t.cpu, highest(t.cpu, 100.0), k.live)
                 line(mut v, "now", percent(t.cpu[t.cpu.len() - 1]), .Fill, 12.5, ui.FACE_REGULAR, k.ink)
             } }
-        }
+        } }
         line(mut v, "memory", if trend is .Some(t) { if on { human(t.memory) } else { "" } } else { "" }, .Fixed { pt: MEMORY_W }, 12.5, ui.FACE_REGULAR, k.ink)
         v.row("tools", ui.Box { w: .Fixed { pt: TOOLS_W }, align: .Center, justify: .End, gap: 2.0 }) { mut v =>
             if doing.is_some() { ui.kit.spinner(mut v, "wait", 14.0, k.soft); return }
@@ -227,7 +252,7 @@ fn ports(k: Look, b: Box, on: bool, mut v: ui.View<Msg>) {
         if n > 2 { continue }
         let text = "${p.PublicPort}"
         if on && p.Type == "tcp" {
-            let st = v.style(ui.Style { font: ui.Font { size_pt: 12.5, tabular_digits: true }, color: .Some(k.ink), bg: .Some(wash(k, 0.07)), hover_bg: .Some(wash(k, 0.14)), pressed_bg: .Some(wash(k, 0.2)), radius: 4.0, pad: ui.Insets.xy(7.0, 2.0) })
+            let st = v.style(ui.Style { font: ui.Font { size_pt: 12.5, tabular_digits: true }, color: .Some(k.ink), bg: .Some(k.button), border_w: 1.0, border: .Some(k.rule), hover_bg: .Some(ui.Color.over_srgb(k.button, k.ink, 0.1)), pressed_bg: .Some(ui.Color.over_srgb(k.button, k.ink, 0.2)), focus_for: v.scope_id().child(text), radius: 4.0, pad: ui.Insets.xy(7.0, 2.0) })
             v.button_box(text, text, .Hug, .Fixed { pt: 22.0 }, st, .Open { port: p.PublicPort })
         } else { line(mut v, "$text/${p.Type}", if p.Type == "tcp" { text } else { "$text/${p.Type}" }, .Hug, 12.5, ui.FACE_REGULAR, k.faint) }
     }
@@ -236,7 +261,7 @@ fn ports(k: Look, b: Box, on: bool, mut v: ui.View<Msg>) {
 
 fn ask_delete(s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(b) = s.box(s.doomed) else { return }
-    ui.kit.dialog(mut v, "delete", true, "Delete ${b.name}?", k.kit, .Keep) { mut v =>
+    question(mut v, k, "delete", "Delete ${b.name}?") { mut v =>
         let words = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(k.soft) })
         v.text_box("t", "${if alive(b.state) { "It is ${b.state} and will be stopped. " } else { "" }}Its logs and any files it wrote outside a volume will be lost. The image stays.", .Fill, .Hug, words)
         v.row("choice", ui.Box { gap: 8.0, justify: .End }) { mut v =>
@@ -269,4 +294,52 @@ test "Ctrl+F goes to the filter, and typing narrows the list" {
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     w.input_with(mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
     assert w.focused() == FIND_FIELD()
+}
+
+test "only a container that ended with an error of its own is marked" {
+    let b = Box { id: "a", name: "a", image: "x", state: "exited", status: "Exited (1) 2 minutes ago", ports: [] }
+    assert failed(b)
+    for ok in ["Exited (0) now", "Exited (137) now", "Exited (143) now", "Exited (", "Up 3 minutes"] { b.status = ok.clone(); assert !failed(b) }
+}
+
+test "every page draws in a small window and in a large one, with and without an engine" {
+    let s = State { listed: true }
+    let c = ui.Cmds.new<Msg>()
+    let long: str = "very-long-name-"
+    for _ in 0..180 { long.push("x") }
+    s.hear(.Boxes { list: [sample("a1", long, "running"), sample("b2", "db", "exited")] })
+    s.hear(.Pictures { list: [Picture { Id: "sha256:abc", RepoTags: ["$long:latest"], Size: 5 }] })
+    s.hear(.Volumes { list: [Volume { Name: long }] })
+    for size in [(300.0f32, 200.0f32), (760.0, 460.0), (1180.0, 700.0), (3800.0, 2100.0)] {
+        for link in [Link.Up, Link.Down] {
+            for page in [Page.Containers, Page.Images, Page.Volumes, Page.Cleanup, Page.Health] {
+                s.link = link
+                update(mut s, .Go { page }, mut c)
+                let w = ui.Scene.open<Msg>(2048, size.0, size.1)
+                let sh = ui.FakeShell {}
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            }
+            update(mut s, .Enter { id: "a1" }, mut c)
+            for tab in [Tab.Logs, Tab.Terminal, Tab.Stats, Tab.Details] {
+                s.tab = tab
+                let w = ui.Scene.open<Msg>(2048, size.0, size.1)
+                let sh = ui.FakeShell {}
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            }
+            update(mut s, .Leave, mut c)
+        }
+    }
+}
+
+test "Esc clears the filter while it is being typed in" {
+    let s = State { link: .Up }
+    s.hear(.Boxes { list: [sample("a1", "web", "running"), sample("b2", "db", "exited")] })
+    let w = ui.Scene.open<Msg>(512, 1180.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Focus { id: FIND_FIELD() }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    w.input_with(mut s, .Commit { text: "db" }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.shown() == [1]
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.shown().len() == 2
 }

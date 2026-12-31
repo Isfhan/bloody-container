@@ -16,7 +16,7 @@ const TERM_PT: f32 = 13.0
 pub fn TERM() -> ui.Id { ui.key("root").child("all").child("main").child("term") }
 fn TABS() -> ui.Id { ui.key("root").child("all").child("main").child("bar").child("tabs") }
 
-fn State.term_room(s: State) -> (f32, f32) { (std.num.max(s.win_w - SIDE_W - 2.0 * EDGE, 60.0), std.num.max(s.win_h - 18.0 - 36.0 - 56.0 - 34.0 - if s.error.is_empty() { 0.0 } else { 44.0 }, 40.0)) }
+fn State.term_room(s: State) -> (f32, f32) { (std.num.max(s.win_w - SIDE_W - 2.0 * EDGE, 60.0), std.num.max(s.win_h - 18.0 - 36.0 - 56.0 - 34.0 - if s.error.is_empty() && s.link == .Up { 0.0 } else { TROUBLE_H }, 40.0)) }
 
 fn hue(v: u32) -> vt.Rgb { vt.Rgb { r: (v >> 16).to_u8(), g: ((v >> 8) & 255).to_u8(), b: (v & 255).to_u8() } }
 fn mouse(b: ui.Button) -> vt.MouseButton { match b { .Left => .Left, .Right => .Right, .Middle => .Middle } }
@@ -24,9 +24,15 @@ fn mouse(b: ui.Button) -> vt.MouseButton { match b { .Left => .Left, .Right => .
 /// The terminal's colours: its own sixteen, on this app's ground.
 fn State.dress_term(mut s: State) {
     let t = if s.light { ui.terminal.Theme.light() } else { ui.terminal.Theme.dark() }
-    t.bg = hue(if s.light { 0xffffff } else { 0x11161b })
-    t.fg = hue(if s.light { 0x18212a } else { 0xe9eef2 })
-    t.cursor = hue(if s.light { 0xc4112c } else { 0xf0405a })
+    let c = tones(s.light)
+    t.bg = hue(c.well)
+    t.fg = hue(c.ink)
+    t.cursor = hue(c.red)
+    t.cursor_text = hue(c.well)
+    t.selection_bg = hue(c.edge)
+    let own = sixteen(s.light)
+    for i in 0..16 { t.ansi[i] = hue(own[i]) }
+    t.link_color = hue(own[4])
     s.pane.set_custom_theme(t, if s.light { .Light } else { .Dark })
 }
 

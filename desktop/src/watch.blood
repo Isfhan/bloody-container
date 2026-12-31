@@ -164,7 +164,12 @@ fn carry_out(mut line: Line, j: Job) -> str fails { Trouble } {
         .Unload => line.call("DELETE", "/images/${j.id}")?,
         .Create => {
             let made: Made = std.json.decode(line.call("POST", "/containers/create${if j.name.is_empty() { "" } else { "?name=${j.name}" }}", j.body)?) catch { _ => fail Trouble { msg: "The engine's answer makes no sense." } }
-            line.call("POST", "/containers/${made.Id}/start")?
+            let begun: Result<str, Trouble> = try line.call("POST", "/containers/${made.Id}/start")
+            match move begun {
+                .Ok(text) => text
+                // One that never ran would only hold on to its name.
+                .Err(e) => { let _ = try line.call("DELETE", "/containers/${made.Id}?force=1"); fail e }
+            }
         }
     }
 }
@@ -180,9 +185,7 @@ pub fn pull_images(p: Puller) needs { Win, Unix, std.sys.Process, std.sys.Clock 
     let stopped: Vec<str> = []
     while true {
         let j = p.jobs.recv() catch { _ => return }
-        while p.stops.try_recv() is .Ok(id) { stopped.push(id.clone()) }
-        let r: Result<(), Trouble> = if stopped.contains(j.id) { .Ok(()) } else { try pull_one(p, j.id) }
-        stopped = []
+        let r: Result<(), Trouble> = if given_up(p, mut stopped, j.body) { .Ok(()) } else { try pull_one(p, j.id, j.body, mut stopped) }
         let error: Option<str> = if r is .Err(e) { .Some(e.msg.clone()) } else { .None }
         let listed: Result<(), Trouble> = try {
             let l = dial(p.post.at)?
@@ -194,13 +197,19 @@ pub fn pull_images(p: Puller) needs { Win, Unix, std.sys.Process, std.sys.Clock 
     }
 }
 
-fn pull_one(p: Puller, id: str) needs { Win, Unix, std.sys.Process, std.sys.Clock } fails { Trouble } {
+/// Whether this pull is no longer wanted. What is said of the pulls that wait behind it is kept for them.
+fn given_up(p: Puller, mut stopped: Vec<str>, ticket: str) -> bool {
+    while p.stops.try_recv() is .Ok(n) { stopped.push(n.clone()) }
+    stopped.contains(ticket)
+}
+
+fn pull_one(p: Puller, id: str, ticket: str, mut stopped: Vec<str>) needs { Win, Unix, std.sys.Process, std.sys.Clock } fails { Trouble } {
     let l = dial(p.post.at)?
     defer l.hang_up()
     l.follow("/images/create?fromImage=$id", "POST")?
     let whole = false
     while true {
-        while p.stops.try_recv() is .Ok(other) { if other == id { return } }
+        if given_up(p, mut stopped, ticket) { return }
         let more = l.wait(200) catch { e => if whole { return } else { fail Trouble { msg: "The connection closed before the whole image had arrived." } } }
         if !more { continue }
         let step: Step = std.json.decode(l.next()?) catch { _ => continue }

@@ -34,7 +34,7 @@ const KEPT: u64 = 120
 @derive(std.Json) pub struct StepSize { current: u64 = 0, total: u64 = 0 }
 
 /// An image on its way: its layers, by ID.
-pub struct Fetch { pub parts: Map<str, Part> = Map.new() }
+pub struct Fetch { pub parts: Map<str, Part> = Map.new(), pub ending: bool = false }
 @derive(Copy) pub struct Part { pub now: u64 = 0, pub total: u64 = 0, pub stage: Stage = .Waiting }
 @derive(Copy, Eq) pub enum Stage { Waiting, Arriving, Unpacking, Done }
 
@@ -173,6 +173,8 @@ pub struct State {
     pub hits: Vec<u64> = []
     pub log_find: ui.TextField = ui.TextField {}
     pub log_live: bool = false
+    /// Whether the engine has answered about this log yet: an empty log and none yet differ.
+    pub log_seen: bool = false
     pub log_top: f32 = 0.0
     pub log_follow: bool = true
 
@@ -193,7 +195,10 @@ pub struct State {
 
     /// The images on their way, and those to give up.
     pub fetches: Map<str, Fetch> = Map.new()
+    /// Those to give up, by ticket. Each pull has its own, so that a late "cancel" cannot hit the next one of the same name.
     pub stops: Vec<str> = []
+    pub tickets: Map<str, u64> = Map.new()
+    pub pulled: u64 = 0
 
     pub volumes: Vec<Volume> = []
     pub volumed: bool = false
@@ -296,6 +301,14 @@ pub fn State.log_first(s: State, fit: u64) -> u64 {
 /// Whether a question lies over the page.
 fn State.asking(s: State) -> bool { !s.doomed.is_empty() || !s.doomed_image.is_empty() || !s.doomed_volume.is_empty() || !s.renaming.is_empty() || !s.run.is_empty() || s.sweep.is_some() }
 
+const AWAY: str = "The engine is not reachable, so nothing was done."
+
+/// Whether there is no engine to ask, and says so: a button that does nothing looks broken.
+fn State.away(mut s: State) -> bool { if s.link == .Up { return false }; s.error = AWAY; true }
+
+/// Where the fields of a form are.
+fn FORM(key: str) -> ui.Id { ui.key("root").child(key).child("center").child("middle").child("panel") }
+
 fn State.keep(mut s: State) { s.doomed = ""; s.doomed_image = ""; s.doomed_volume = ""; s.renaming = ""; s.run = ""; s.sweep = .None }
 
 /// The names of the containers that have this volume.
@@ -341,9 +354,10 @@ pub fn Fetch.share(f: Fetch) -> f32 {
 }
 
 pub fn Fetch.text(f: Fetch) -> str {
+    if f.ending { return "Cancelling" }
     let (done, bytes, opening) = (0u64, 0u64, false)
     for id in f.parts.keys_view() { if f.parts.lookup(id) is .Some(p) { bytes += p.now; if p.stage == .Done { done += 1 }; if p.stage == .Unpacking { opening = true } } }
-    if f.parts.len() == 0 { return "Asking the registry" }
+    if f.parts.len() == 0 { return "Waiting for the registry" }
     let of = "$done of ${f.parts.len()} layers"
     if bytes == 0 { of } else if opening { "$of, ${human(bytes)} here, unpacking" } else { "$of, ${human(bytes)} so far" }
 }
@@ -359,7 +373,11 @@ fn ports_of(text: str) -> Result<Map<str, Vec<NewPort>>, str> {
         let kind: str = if end.len() == 2 { end[1].clone() } else { "tcp" }
         let ok = cut.len() == 2 && is_port(cut[0]) && end.len() >= 1 && end.len() <= 2 && is_port(end[0]) && (kind == "tcp" || kind == "udp")
         if !ok { return .Err("\"$w\" is not a port pair. Write the port on this computer, a colon, then the port in the container: 8080:80") }
-        out.insert("${end[0]}/$kind", [NewPort { HostPort: cut[0].clone() }])
+        // One port of the container may be reached through several of this computer.
+        let to = "${end[0]}/$kind"
+        let hosts = out.lookup(to) ?? []
+        hosts.push(NewPort { HostPort: cut[0].clone() })
+        out.insert(to, hosts)
     }
     .Ok(out)
 }
@@ -380,12 +398,21 @@ fn is_safe(s: str) -> bool {
 fn is_name(s: str) -> bool { is_safe(s) && !s.contains("/") && !s.contains(":") && !s.contains("@") }
 const NAME_RULE: str = "A name can have letters, digits, dots, dashes and underscores."
 
+/// A word as a shell takes it: in quotes where something in it would mean more than itself.
+fn quoted(s: str) -> str {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b >= 128 || "-_./:@=,+%".contains(s[i..i + 1])) { return "'${s.replace("'", "'\\''")}'" }
+    }
+    s.clone()
+}
+
 /// The command that does what the form does.
 pub fn State.run_command(s: State) -> str {
     let out: str = "bctl run -d"
-    if !s.run_name.value.trim().is_empty() { out.push(" --name ${s.run_name.value.trim()}") }
-    for p in words(s.run_ports.value) { out.push(" -p $p") }
-    for e in words(s.run_env.value) { out.push(" -e $e") }
+    if !s.run_name.value.trim().is_empty() { out.push(" --name ${quoted(s.run_name.value.trim())}") }
+    for p in words(s.run_ports.value) { out.push(" -p ${quoted(p)}") }
+    for e in words(s.run_env.value) { out.push(" -e ${quoted(e)}") }
     if s.run_again != 0 { out.push(" --restart ${AGAIN[s.run_again]}") }
     out.push(" ${s.run}")
     out
@@ -395,7 +422,13 @@ pub fn State.run_command(s: State) -> str {
 pub fn State.hear(mut s: State, move n: News) {
     match move n {
         .Joining { why } => { s.link = .Joining; s.why = why }
-        .Up => { s.link = .Up; s.why = "" }
+        .Up => {
+            s.link = .Up
+            s.why = ""
+            // What was asked while nobody answered has to be asked again.
+            if s.page == .Health { s.ask(.Info, "", "") }
+            if s.page == .Volumes || s.page == .Cleanup { s.ask(.Room, "", "") }
+        }
         .Down { why } => { s.link = .Down; s.why = tame(why); s.trends = Map.new(); s.busy = Map.new(); s.fetches = Map.new() }
         .Boxes { list } => {
             s.listed = true
@@ -410,6 +443,7 @@ pub fn State.hear(mut s: State, move n: News) {
             }
             s.boxes = boxes
             if !s.doomed.is_empty() && s.box(s.doomed).is_none() { s.doomed = "" }
+            if !s.renaming.is_empty() && s.box(s.renaming).is_none() { s.renaming = "" }
             // Something has happened, so what else is on screen may have changed too.
             if s.page == .Images { s.ask(.Pictures, "", "") }
             if s.page == .Volumes { s.ask(.Volumes, "", "") }
@@ -448,9 +482,18 @@ pub fn State.hear(mut s: State, move n: News) {
             s.trends = next
             if seen || now.containers.len() == 0 { s.all_cpu.push(cpu); s.all_mem.push(mem); trim(mut s.all_cpu); trim(mut s.all_mem) }
         }
-        .Pictures { list } => { s.pictures = list; s.pictured = true }
+        .Pictures { list } => {
+            s.pictures = list
+            s.pictured = true
+            // A question about something that has gone would stay on screen with nothing to answer.
+            if !s.doomed_image.is_empty() && s.pictures.find({ p => bare(p.Id) == s.doomed_image }).is_none() { s.doomed_image = "" }
+        }
         .Step { id, step } => if s.busy.contains(id) { let f = s.fetches.remove(id) ?? Fetch {}; f.note(step); s.fetches.insert(id, f) }
-        .Volumes { list } => { s.volumes = list; s.volumed = true }
+        .Volumes { list } => {
+            s.volumes = list
+            s.volumed = true
+            if !s.doomed_volume.is_empty() && s.volumes.find({ x => x.Name == s.doomed_volume }).is_none() { s.doomed_volume = "" }
+        }
         .Room { room } => { s.room = .Some(room) }
         .Info { info } => { s.info = .Some(info) }
         .Freed { bytes } => { s.note = if bytes == 0 { "Done. It took no room on the disk." } else { "Done. ${human(bytes)} given back." } }
@@ -458,25 +501,37 @@ pub fn State.hear(mut s: State, move n: News) {
         .TermBytes { n, bytes } => if n == s.term_n && s.term_on { s.term_feed(bytes.view_of()) }
         .TermEnd { n, why } => if n == s.term_n { s.term_live = false; s.term_end = tame(why) }
         .Facts { id, text } => if id == s.at { if (try std.json.decode<Facts>(text)) is .Ok(f) { s.facts = .Some(f.clone()) }; s.facts_text = text }
-        .LogStart { id } => if id == s.at { s.log = []; s.hits = []; s.log_live = true }
+        .LogStart { id } => if id == s.at { s.log = []; s.hits = []; s.log_live = true; s.log_seen = true }
         .LogRows { id, rows } => if id == s.at {
             let from = s.log.len()
             for r in rows { s.log.push(LogRow { text: r.text.clone(), err: r.err }) }
             if s.log.len() > LOG_KEPT {
-                s.log = s.log.slice(s.log.len() - LOG_KEPT * 9 / 10, s.log.len())
+                let gone = s.log.len() - LOG_KEPT * 9 / 10
+                // Whoever is reading further up keeps the lines they are reading.
+                let above: u64 = 0
+                for i in s.hits { if i < gone { above += 1 } }
+                s.log_top = std.num.max(s.log_top - above.to_f32(), 0.0)
+                s.log = s.log.slice(gone, s.log.len())
                 s.hits = []
                 from = 0
             }
             s.note_hits(from)
         }
-        .LogEnd { id } => if id == s.at { s.log_live = false }
+        .LogEnd { id } => if id == s.at { s.log_live = false; s.log_seen = true }
         .Done { id, name, act, error } => {
+            // These the app asks by itself. One may cross with the container going away or the engine stopping,
+            // which the page shows already; and none of them ends what the user has asked for.
+            if act == .Look { return }
+            if s.link != .Up && (act == .Pictures || act == .Volumes || act == .Room || act == .Info) { return }
             let _ = s.busy.remove(id)
             let _ = s.fetches.remove(id)
             if act == .Create && error.is_none() { s.page = .Containers }
             // What was deleted or made takes a different amount of room now.
             if act == .MakeVolume || act == .DropVolume || act == .PruneBoxes || act == .PruneUnnamed || act == .PruneImages || act == .PruneVolumes { s.ask(.Room, "", "") }
+            if act == .Pull { let _ = s.tickets.remove(id) }
             if error is .Some(e) {
+                // The form comes back as it was, so that a port in use costs one change and not all the typing.
+                if act == .Create && !s.asking() { s.run = id; s.run_why = tame(e); return }
                 let what: str = match act {
                     .Start => "start", .Stop => "stop", .Restart => "restart", .Pause => "pause", .Resume => "resume", .Rename => "rename", .Remove | .Unload | .DropVolume => "delete"
                     .Pull => "get", .Create => "run", .Look => "inspect", .MakeVolume => "create", .Pictures => "list the images", .Volumes => "list the volumes", .Room => "measure the disk"
@@ -501,6 +556,7 @@ fn State.leave(mut s: State) {
     s.hits = []
     s.log_live = false
     s.want_log = .Some("")
+    s.log_seen = false
     s.close_term()
 }
 
@@ -521,6 +577,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             if !s.at.is_empty() { s.leave() }
             s.page = page
             s.note = ""
+            s.error = ""
             if page == .Images { s.ask(.Pictures, "", "") }
             if page == .Volumes { s.ask(.Volumes, "", "") }
             if page == .Volumes || page == .Cleanup { s.ask(.Room, "", "") }
@@ -528,6 +585,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Enter { id } => {
             s.leave()
+            s.error = ""
             s.at = id.clone()
             s.tab = .Logs
             s.log_follow = true
@@ -557,16 +615,18 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .CopyLog => { for i in s.hits { s.copy.push(s.log[i].text); s.copy.push("\r\n") } }
         .Pull => {
             let name = s.pull.value.trim().clone()
-            if name.is_empty() || s.busy.contains(name) { return }
+            if name.is_empty() || s.busy.contains(name) || s.link != .Up { return }
             if !is_safe(name) { s.error = "\"${tame(name)}\" is not an image name. Try nginx or postgres:17"; return }
             s.error = ""
             s.busy.insert(name.clone(), .Pull)
-            s.ask(.Pull, name, name)
+            s.pulled += 1
+            s.tickets.insert(name.clone(), s.pulled)
+            s.jobs.push(Job { act: .Pull, id: name.clone(), name: name, body: "${s.pulled}" })
             s.pull.set("")
         }
-        .AskRun { image } => { s.run = image; s.run_why = ""; s.run_name.set(""); s.run_ports.set(""); s.run_env.set(""); s.run_again = 0 }
+        .AskRun { image } => { s.run = image; s.run_why = ""; s.run_name.set(""); s.run_ports.set(""); s.run_env.set(""); s.run_again = 0; cmds.focus(FORM("run").child("name").child("f")) }
         .Again { which } => { s.run_again = which }
-        .StopPull { id } => s.stops.push(id)
+        .StopPull { id } => if s.tickets.lookup(id) is .Some(n) { s.stops.push("$n"); let f = s.fetches.remove(id) ?? Fetch {}; f.ending = true; s.fetches.insert(id, f) }
         .MakeVolume => {
             let name = s.new_volume.value.trim().clone()
             if name.is_empty() { return }
@@ -575,7 +635,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.jobs.push(Job { act: .MakeVolume, id: "", name: name.clone(), body: std.json.encode(NewVolume { Name: name }) })
             s.new_volume.set("")
         }
-        .AskRename { id } => if s.box(id) is .Some(b) { s.new_name.set(b.name); s.renaming = id; s.rename_why = "" }
+        .AskRename { id } => if s.box(id) is .Some(b) { s.new_name.set(b.name); s.renaming = id; s.rename_why = ""; cmds.focus(FORM("rename").child("name")) }
         .Rename => {
             let name = s.new_name.value.trim().clone()
             if !is_name(name) { s.rename_why = NAME_RULE; return }
@@ -590,12 +650,15 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .AskSweep { act } => { s.sweep = .Some(act); s.note = "" }
         .Sweep { act } => {
             s.sweep = .None
-            if s.link != .Up || s.busy.contains("sweep") { return }
+            if s.away() || s.busy.contains("sweep") { return }
             s.error = ""
             s.busy.insert("sweep", act)
             s.ask(act, "sweep", match act { .PruneBoxes => "the stopped containers", .PruneUnnamed => "the unnamed images", .PruneImages => "the unused images", _ => "the unused volumes" })
         }
         .Run => {
+            // A second Enter arrives after the form has gone.
+            if s.run.is_empty() { return }
+            if s.link != .Up { s.run_why = AWAY; return }
             let name = s.run_name.value.trim().clone()
             if !name.is_empty() && !is_name(name) { s.run_why = NAME_RULE; return }
             for e in words(s.run_env.value) { if !e.contains("=") { s.run_why = "\"$e\" is not a variable. Write KEY=value"; return } }
@@ -609,10 +672,10 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 }
             }
         }
-        .Seek => cmds.focus(if s.at.is_empty() { FIND_FIELD() } else { LOG_FIND() })
+        .Seek => if s.at.is_empty() { if s.page == .Containers { cmds.focus(FIND_FIELD()) } } else if s.tab == .Logs { cmds.focus(LOG_FIND()) }
         .Clear => {
             if s.asking() { s.keep() } else if !s.error.is_empty() { s.error = "" } else if !s.at.is_empty() {
-                if s.log_find.value.is_empty() { s.leave() } else { s.log_find.set(""); s.hits = []; s.note_hits(0) }
+                if s.log_find.value.is_empty() || s.tab != .Logs { s.leave() } else { s.log_find.set(""); s.hits = []; s.note_hits(0) }
             } else { s.find.set("") }
         }
         .Show { which } => { s.only_running = which == 1 }
@@ -622,11 +685,11 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 let name: str = "this image"
                 for p in s.pictures { if bare(p.Id) == id { name = name_of(p) } }
                 s.doomed_image = ""
-                if s.link == .Up && !s.busy.contains(id) { s.error = ""; s.busy.insert(id.clone(), act); s.ask(act, id, name) }
+                if !s.away() && !s.busy.contains(id) { s.error = ""; s.busy.insert(id.clone(), act); s.ask(act, id, name) }
                 return
             }
             s.doomed_volume = ""
-            if s.link != .Up || s.busy.contains(id) { return }
+            if s.away() || s.busy.contains(id) { return }
             if act == .DropVolume { if is_name(id) { s.error = ""; s.busy.insert(id.clone(), act); s.ask(act, id, id) }; return }
             if s.box(id) is .Some(b) {
                 s.error = ""
@@ -744,4 +807,106 @@ test "the run form becomes a request, or says what is wrong" {
 
 test "an image name cannot change the request" {
     assert is_safe("ghcr.io/a/b:1.2") && is_safe("a@sha256:0f") && !is_safe("a&tag=b") && !is_safe("a b") && !is_safe("")
+}
+
+test "one port of a container can be reached through two of this computer" {
+    let .Ok(ports) = ports_of("8080:80 8081:80") else { assert false; return }
+    assert std.json.encode(ports) == "{\"80/tcp\":[{\"HostPort\":\"8080\"},{\"HostPort\":\"8081\"}]}"
+}
+
+test "the shown command means the same in a shell" {
+    let s = State { run: "nginx" }
+    s.run_env.set("A=$$HOME;ls B=it's C=1")
+    assert s.run_command() == "bctl run -d -e 'A=$$HOME;ls' -e 'B=it'\\''s' -e C=1 nginx"
+}
+
+test "someone reading further up stays there when old lines are let go" {
+    let s = State { at: "a1" }
+    s.hear(.LogStart { id: "a1" })
+    let rows: Vec<LogRow> = []
+    for i in 0..LOG_KEPT { rows.push(LogRow { text: "$i" }) }
+    s.hear(.LogRows { id: "a1", rows })
+    s.log_follow = false
+    s.log_top = 50000.0
+    assert s.log[s.log_first(30)].text == "50000"
+    s.hear(.LogRows { id: "a1", rows: [LogRow { text: "new" }] })
+    assert s.log.len() < LOG_KEPT && s.log[s.log_first(30)].text == "50000"
+}
+
+test "a run that fails gives its form back, and a second Enter does nothing" {
+    let s = State { link: .Up }
+    let c = ui.Cmds.new<Msg>()
+    update(mut s, .AskRun { image: "nginx" }, mut c)
+    s.run_ports.set("80:80")
+    update(mut s, .Run, mut c)
+    update(mut s, .Run, mut c)
+    assert s.jobs.len() == 1
+    s.hear(.Done { id: "nginx", name: "", act: .Create, error: .Some("port 80 is in use") })
+    assert s.run == "nginx" && s.run_why == "port 80 is in use" && s.run_ports.value == "80:80" && s.error.is_empty()
+}
+
+test "what the app asks by itself does not end or blame what the user asked for" {
+    let s = State { link: .Up }
+    let c = ui.Cmds.new<Msg>()
+    s.hear(.Boxes { list: [sample("a1", "web", "running")] })
+    update(mut s, .Enter { id: "a1" }, mut c)
+    update(mut s, .Do { act: .Remove, id: "a1" }, mut c)
+    s.hear(.Done { id: "a1", name: "", act: .Look, error: .Some("no such container") })
+    assert s.busy.contains("a1") && s.error.is_empty()
+    s.hear(.Down { why: "gone" })
+    s.hear(.Done { id: "", name: "", act: .Room, error: .Some("closed") })
+    assert s.error.is_empty()
+}
+
+test "when the engine is back, the page asks again for what it lacks" {
+    let c = ui.Cmds.new<Msg>()
+    let s = State { link: .Down }
+    update(mut s, .Go { page: .Cleanup }, mut c)
+    s.jobs.clear()
+    s.hear(.Up)
+    assert s.jobs.len() == 1 && s.jobs[0].act == .Room
+}
+
+test "a question goes away with the thing it was about" {
+    let s = State { link: .Up }
+    s.hear(.Boxes { list: [sample("a1", "web", "running")] })
+    s.doomed_image = "abc"
+    s.hear(.Pictures { list: [] })
+    s.doomed_volume = "data"
+    s.hear(.Volumes { list: [] })
+    s.renaming = "a1"
+    s.hear(.Boxes { list: [] })
+    assert !s.asking()
+}
+
+test "a button pressed while the engine is away says why nothing happens" {
+    let s = State { link: .Up }
+    let c = ui.Cmds.new<Msg>()
+    s.hear(.Boxes { list: [sample("a1", "web", "running")] })
+    s.hear(.Down { why: "gone" })
+    update(mut s, .Do { act: .Stop, id: "a1" }, mut c)
+    assert s.error == AWAY && s.jobs.len() == 0
+    // Trouble on one page is not carried to the next.
+    update(mut s, .Go { page: .Health }, mut c)
+    assert s.error.is_empty()
+}
+
+test "cancelling a pull late does not cancel the next one of that name" {
+    let s = State { link: .Up }
+    let c = ui.Cmds.new<Msg>()
+    s.pull.set("nginx")
+    update(mut s, .Pull, mut c)
+    update(mut s, .StopPull { id: "nginx" }, mut c)
+    s.hear(.Done { id: "nginx", name: "nginx", act: .Pull, error: .None })
+    s.pull.set("nginx")
+    update(mut s, .Pull, mut c)
+    assert s.stops.len() == 1 && !s.stops.contains(s.jobs[1].body)
+}
+
+test "Esc leaves a page whose search is out of sight" {
+    let s = State { link: .Up, at: "a1", tab: .Stats }
+    let c = ui.Cmds.new<Msg>()
+    s.log_find.set("x")
+    update(mut s, .Clear, mut c)
+    assert s.at.is_empty()
 }

@@ -73,13 +73,22 @@ pub fn open_port(port: u32) -> str needs { Win, Unix, std.sys.Process } {
     let url = "http://localhost:$port/"
     match std.os.target() {
         .Windows => { let _ = Win.shell_open(0, wide("open"), wide(url), 0, 0, 1) }
-        .MacOs => { let _ = answer("/usr/bin/open", [url]) }
+        .MacOs => if !launch("/usr/bin/open", url) { return "No browser could be opened. Go to $url yourself." }
         _ => {
             if is_root() { return "A browser should not run as root, so open $url in yours." }
-            let _ = answer("xdg-open", [url])
+            if !launch("xdg-open", url) { return "No browser could be opened. Go to $url yourself." }
         }
     }
     ""
+}
+
+/// Starts a program and lets it be. `xdg-open` can become the browser itself, so nothing may wait for it or end it.
+fn launch(program: str, word: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command(program)
+    std.sys.arg(mut c, word)
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }) catch { _ => return false }
+    if child.detach() is .Err(e) { let std.sys.IoDetachError { child, error } = move e; let _ = error; child.abort(); return false }
+    true
 }
 
 pub fn is_root() -> bool { std.os.current_euid() == .Some(0) }

@@ -103,7 +103,8 @@ pub fn main() -> u8 {
 }
 
 fn shell(s: State, mut sh: ui.app.Shell<Win1, Msg>) {
-    let w = ui.app.WindowSpec.standard(1180.0, 700.0)
+    // Any smaller and the buttons of a container would no longer fit.
+    let w = ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: 1180.0, h: 700.0 }, min: .Some(ui.Size { w: 760.0, h: 460.0 }) } }
     w.theme = if s.light { .Light } else { .Dark }
     sh.window_with(.Main, "Bloody Container", w)
     if s.term_on && s.tab == .Terminal { if s.pane.next_tick_deadline_ns(s.now_ns) is .Some(at) { sh.at("term", at, .Heard) } }

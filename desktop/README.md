@@ -60,10 +60,26 @@ This needs Blood 0.0.28 and what its `ui` package needs:
 [release.yml](../.github/workflows/release.yml) has the exact steps for each.
 
 ```sh
-blood test
 blood build --release -o "Bloody Container.exe"
 ```
 
 On Windows the app looks for the engine in the distribution `bloody-ubuntu`; set `BLOODY_DISTRO` for another.
 On macOS, `BLOODY_LIMACTL` says where `limactl` is if it is in no usual place. To try the app on a second
 engine, set `BLOODY_SOCKET` to its socket and `BLOODY_BCTL` to its program; the app never starts that one itself.
+
+## Test it
+
+`blood test` runs every test without a window or an engine. One of them measures the contrast of every pair of
+colours in use: 4.5 to 1 for words and 3 to 1 for signs and the edges of fields. Another checks that running, waiting
+and red stay apart for people who do not see red or green. To change a colour, change `tones` in `look.blood`
+and run it.
+
+[tests](tests) holds what needs the real window, on Windows. These scripts press buttons through UI Automation
+and never use your mouse or keyboard. They want an engine and a store of their own, so yours stay as they are:
+
+| File | What it does |
+|---|---|
+| `crowd.sh` | fills a store with 300 containers, long and odd names, and a log of 100,000 lines |
+| `hard.ps1` | works that crowd: small and huge windows, quick clicks, a port in use, an engine that dies and returns |
+| `measure.ps1` | start time, and the cost of doing nothing |
+| `tour.ps1` | a picture of every page, dark and light |
