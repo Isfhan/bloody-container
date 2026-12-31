@@ -362,7 +362,7 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
     let nets = state.nets.clone()
     if (try read_container(id)) is .Ok(now) { nets = now.state.nets.clone() }
     for p in nets { unplug(id, p.number) }
-    if lease >= 0 { unplug(id, 0); shut(lease) }
+    if lease >= 0 { if s.auto_remove { unplug_for_good(id, lease) } else { unplug(id, 0); shut(lease) } }
     let oom = was_oom_killed(id)
     drop_cgroup(id)
     shut(log)

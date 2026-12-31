@@ -92,6 +92,75 @@ fn iptables(args: Vec<str>) -> bool needs { std.sys.Host } {
     r.is_some()
 }
 
+/// The rules there are now, each as "table chain rest". One program tells them all, where asking for each takes one
+/// apiece. Empty if it cannot be told, and then each rule is asked for by itself.
+fn rules_now() -> Vec<str> needs { std.sys.Host } {
+    let r: Option<std.sys.Output> = try std.sys.Process.run(std.sys.command("iptables-save"))
+    if r is .Some(o) { rules_in(o.stdout) } else { [] }
+}
+
+fn rules_in(saved: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let table = ""
+    for l in saved.lines() {
+        if l.starts_with("*") { table = l[1..l.len()].clone() }
+        if l.starts_with("-A ") { out.push(plain_rule("$table ${l[3..l.len()]}")) }
+    }
+    out
+}
+
+/// `iptables-save` puts the parts of a rule in an order of its own and adds some that say nothing new. This gives
+/// each rule one form, whoever wrote it: its parts sorted, without those.
+fn plain_rule(r: str) -> str {
+    let parts: Vec<str> = []
+    let last = ""
+    for w in r.split(" ") {
+        if w.is_empty() { continue }
+        if (w.starts_with("-") || w == "!") && last != "!" && !last.is_empty() { parts.push(last.clone()); last = "" }
+        let word: str = if w.ends_with("/32") { w[0..w.len() - 3].clone() } else if w == "ESTABLISHED,RELATED" { "RELATED,ESTABLISHED" } else { w.clone() }
+        last = if last.is_empty() { word } else { "$last $word" }
+    }
+    parts.push(last)
+    parts.retain { p => p != "-m tcp" && p != "-m udp" }
+    parts.sort()
+    std.text.join(parts, " ")
+}
+
+fn is_there(now: Vec<str>, r: (str, str, str)) -> bool { now.contains(plain_rule("${r.0} ${r.1} ${r.2}")) }
+
+/// Adds those of `rules` that are not there already, in this order, after the ones that are.
+fn add_rules(rules: Vec<(str, str, str)>) needs { Kernel, std.sys.Host } fails { Oops } {
+    let now = rules_now()
+    let new: Vec<(str, str, str)> = []
+    for r in rules { if !is_there(now, r) { new.push(r.clone()) } }
+    if new.len() == 0 || all_at_once("-A", new) { return }
+    for r in new { rule(r.0, r.1, r.2)? }
+}
+
+fn remove_rules(rules: Vec<(str, str, str)>) needs { Kernel, std.sys.Host } {
+    // If one is missing, none goes; then each goes by itself.
+    if rules.len() > 0 && !all_at_once("-D", rules) { for r in rules { unrule(r.0, r.1, r.2) } }
+}
+
+/// Adds ("-A") or removes ("-D") rules with one program. Of the rules of one table, all are done or none.
+fn all_at_once(what: str, rules: Vec<(str, str, str)>) -> bool needs { Kernel, std.sys.Host } {
+    // With rules in two tables, the second could fail after the first was done, and the caller would do that again.
+    // Adding looks first and removing what is gone does nothing, so that is harmless.
+    let text = ""
+    for table in ["filter", "nat"] {
+        let lines = ""
+        for r in rules { if r.0 == table { lines.push("$what ${r.1} ${r.2}\n") } }
+        if !lines.is_empty() { text.push("*$table\n${lines}COMMIT\n") }
+    }
+    let path = "$NET_LOCKS/rules-${Kernel.getpid()}"
+    if (try mkdirs(NET_LOCKS, 448)).is_err() || (try write_file(path, text)).is_err() { return false }
+    let cmd = std.sys.command("iptables-restore")
+    for a in ["-w".clone(), "--noflush".clone(), path.clone()] { std.sys.arg(mut cmd, a) }
+    let r: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let _ = try Kernel.unlink(z(path))
+    r.is_some()
+}
+
 /// Adds a rule unless it is there already.
 fn rule(table: str, chain: str, args: str) needs { std.sys.Host } fails { Oops } {
     let check: Vec<str> = ["-t", table.clone(), "-C", chain.clone()]
@@ -136,23 +205,56 @@ fn bridge_rules(bridge: str, subnet: str) needs { Kernel, std.sys.Host } fails {
     set_sysctl("/proc/sys/net/ipv4/ip_forward", "1")
     // Lets a port published on this machine be reached through 127.0.0.1.
     set_sysctl("/proc/sys/net/ipv4/conf/$bridge/route_localnet", "1")
-    rule("nat", "POSTROUTING", "-s $subnet ! -o $bridge -j MASQUERADE")?
-    rule("nat", "POSTROUTING", "-s 127.0.0.0/8 -o $bridge -j MASQUERADE")?
-    rule("filter", "FORWARD", "-i $bridge -j ACCEPT")?
-    rule("filter", "FORWARD", "-o $bridge -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")?
-    // route_localnet would also let a container reach services on the host's loopback
-    // (CVE-2020-8558), so drop what did not come through a published port.
-    rule("filter", "INPUT", "-i $bridge -d 127.0.0.0/8 -m conntrack ! --ctstate RELATED,ESTABLISHED,DNAT -j DROP")?
+    add_rules([
+        ("nat", "POSTROUTING", "-s $subnet ! -o $bridge -j MASQUERADE"),
+        ("nat", "POSTROUTING", "-s 127.0.0.0/8 -o $bridge -j MASQUERADE"),
+        ("filter", "FORWARD", "-i $bridge -j ACCEPT"),
+        ("filter", "FORWARD", "-o $bridge -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"),
+        // route_localnet would also let a container reach services on the host's loopback
+        // (CVE-2020-8558), so drop what did not come through a published port.
+        ("filter", "INPUT", "-i $bridge -d 127.0.0.0/8 -m conntrack ! --ctstate RELATED,ESTABLISHED,DNAT -j DROP"),
+    ])?
 }
 
 /// The host's end of container `id`'s cable number `n`. Interface names hold 15 bytes at most.
 fn host_end(id: str, n: u64) -> str { if n == 0 { "ve${id[0..10]}" } else { "ve${id[0..10]}-$n" } }
 
-/// Takes container `id`'s cable number `n` away, if there is one. The kernel does so too once the container's
-/// namespace is gone, but in its own time, and until then the name is taken.
-pub fn unplug(id: str, n: u64) needs { Kernel } {
-    let index = index_of(host_end(id, n))
+/// Takes container `id`'s cable number `n` away, if there is one, and returns once its name is free. The kernel does
+/// so too once the container's namespace is gone, but in its own time.
+pub fn unplug(id: str, n: u64) needs { Kernel, std.sys.Host } {
+    let name = host_end(id, n)
+    let index = index_of(name)
     if index == 0 { return }
+    if cut_aside(index, -1) { for _ in 0..2000u64 { if index_of(name) != index { return }; std.time.sleep(std.time.millis(1)) } }
+    cut(index)
+}
+
+/// Takes away the first cable of a container that will not start again, and gives its address back once that is
+/// done, without waiting for it: `lease` is what `lease_ip` returned.
+pub fn unplug_for_good(id: str, lease: i32) needs { Kernel, std.sys.Host } {
+    let index = index_of(host_end(id, 0))
+    if index != 0 && !cut_aside(index, lease) { cut(index) }
+    shut(lease)
+}
+
+/// The kernel answers only when it has let go of all it knew about a cable, which can take a few hundred
+/// milliseconds. So this leaves the wait to a process of its own, which keeps `keep` open until then.
+fn cut_aside(index: u32, keep: i32) -> bool needs { Kernel } {
+    let first = do_fork() ?? return false
+    if first == 0 {
+        // Forked twice, so that nobody has to collect it, and with nothing else of the caller's open.
+        if (do_fork() ?? 0) != 0 { Kernel.exit_now(0) }
+        let _ = try Kernel.setsid()
+        if keep > 0 { let _ = try Kernel.close_range(CLOSE_RANGE, 0, (keep - 1).to_u64(), 0) }
+        let _ = try Kernel.close_range(CLOSE_RANGE, (keep + 1).to_u64(), 0xffff_ffff, 0)
+        cut(index)
+        Kernel.exit_now(0)
+    }
+    let _ = try wait_for(first)
+    true
+}
+
+fn cut(index: u32) needs { Kernel } {
     let m = Msg.new(RTM_DELLINK, 0)
     m.link(index, false)
     // It may go by itself in the meantime, which is as good.
@@ -169,7 +271,7 @@ fn mac_of(ip: str) -> Vec<u8> fails { Oops } {
 }
 
 /// Runs a cable from `bridge` into process `pid`'s network namespace, where it is `eth` and `n`.
-pub fn plug_in(id: str, pid: i32, ip: str, bridge: str, n: u64) needs { Kernel } fails { Oops } {
+pub fn plug_in(id: str, pid: i32, ip: str, bridge: str, n: u64) needs { Kernel, std.sys.Host } fails { Oops } {
     // Left over if this container's last shim was killed.
     unplug(id, n)
     let m = Msg.new(RTM_NEWLINK, 0x600)
@@ -210,7 +312,7 @@ pub fn configure_inside(name: str, ip: str, prefix: u8, gateway: str) needs { Ke
 pub struct Port { pub host_ip: str = "", pub host: u16, pub inside: u16, pub proto: str = "tcp" }
 
 pub fn parse_port(s: str) -> Port fails { Oops } {
-    let bad = Oops { msg: "bad port mapping: $s (want HOST:CONTAINER)" }
+    let bad = Oops { msg: "bad port mapping: $s (want HOST:CONTAINER, such as 8080:80; ports go from 1 to 65535)" }
     let proto = "tcp"
     let rest = s.clone()
     if s.ends_with("/udp") { proto = "udp"; rest = s[0..s.len() - 4].clone() }
@@ -235,8 +337,10 @@ fn port_rules(p: Port, ip: str, bridge: str) -> Vec<(str, str, str)> {
     ]
 }
 
-fn publish(ports: Vec<Port>, ip: str, bridge: str) needs { std.sys.Host } fails { Oops } {
-    for p in ports { for r in port_rules(p, ip, bridge) { rule(r.0, r.1, r.2)? } }
+fn publish(ports: Vec<Port>, ip: str, bridge: str) needs { Kernel, std.sys.Host } fails { Oops } {
+    let rules: Vec<(str, str, str)> = []
+    for p in ports { for r in port_rules(p, ip, bridge) { rules.push(r.clone()) } }
+    if rules.len() > 0 { add_rules(rules)? }
 }
 
 /// Holds a published port open on the host for as long as the container runs. The firewall rules
@@ -267,8 +371,12 @@ pub fn open_ports(ports: Vec<Port>, ip: str, bridge: str) needs { Kernel, std.sy
     }
 }
 
-pub fn unpublish(ports: Vec<Port>, ip: str, bridge: str) needs { std.sys.Host } {
-    for p in ports { for r in port_rules(p, ip, bridge) { unrule(r.0, r.1, r.2) } }
+pub fn unpublish(ports: Vec<Port>, ip: str, bridge: str) needs { Kernel, std.sys.Host } {
+    // Without an address it never got as far as having rules.
+    if ip.is_empty() { return }
+    let rules: Vec<(str, str, str)> = []
+    for p in ports { for r in port_rules(p, ip, bridge) { rules.push(r.clone()) } }
+    remove_rules(rules)
 }
 
 /// The lowest free address on the bridge. Call it inside `locked`.
@@ -319,6 +427,15 @@ test "port mappings" {
     assert parse_port("8080:80")? == Port { host: 8080, inside: 80 }
     assert parse_port("127.0.0.1:53:53/udp")? == Port { host_ip: "127.0.0.1", host: 53, inside: 53, proto: "udp" }
     assert (try parse_port("80")).is_err() && (try parse_port("0:80")).is_err() && (try parse_port("1:70000")).is_err()
+}
+
+test "a rule is known again in the words of iptables-save" {
+    let saved = "*filter\n:FORWARD ACCEPT [0:0]\n-A INPUT -d 127.0.0.0/8 -i b0 -m conntrack ! --ctstate RELATED,ESTABLISHED,DNAT -j DROP\n-A FORWARD -d 10.83.0.2/32 -o b0 -p tcp -m tcp --dport 80 -j ACCEPT\n-A FORWARD -o b0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\nCOMMIT\n*nat\n-A POSTROUTING -s 10.83.0.0/16 ! -o b0 -j MASQUERADE\n-A OUTPUT -p tcp -m addrtype --dst-type LOCAL -m tcp --dport 81 -j DNAT --to-destination 10.83.0.2:80\nCOMMIT\n"
+    let now = rules_in(saved)
+    assert now.len() == 5 && is_there(now, ("filter", "INPUT", "-i b0 -d 127.0.0.0/8 -m conntrack ! --ctstate RELATED,ESTABLISHED,DNAT -j DROP"))
+    assert is_there(now, ("filter", "FORWARD", "-o b0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")) && is_there(now, ("nat", "POSTROUTING", "-s 10.83.0.0/16 ! -o b0 -j MASQUERADE"))
+    for r in port_rules(Port { host: 81, inside: 80 }, "10.83.0.2", "b0") { assert is_there(now, r) == (r.1 != "PREROUTING") }
+    assert !is_there(now, ("nat", "POSTROUTING", "-s 10.83.0.0/16 -o b0 -j MASQUERADE")) && !is_there(now, ("nat", "INPUT", "-i b0 -d 127.0.0.0/8 -m conntrack ! --ctstate RELATED,ESTABLISHED,DNAT -j DROP"))
 }
 
 test "one address, one hardware address" {
