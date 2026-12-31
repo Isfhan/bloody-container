@@ -1,7 +1,7 @@
 /// Bloody Container: a container engine written in Blood.
 Package {
     name: "bloody"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "bloody.main"
     src: "src"
     deps: [

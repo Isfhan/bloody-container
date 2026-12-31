@@ -1,7 +1,7 @@
 /// The Bloody Container desktop app: native windows, drawn by Blood's own `ui` package.
 Package {
     name: "desk"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "desk.main"
     src: "src"
     deps: [

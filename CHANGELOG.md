@@ -2,7 +2,7 @@
 
 What changed for people who use Bloody Container.
 
-## Unreleased
+## 0.1.1 - 31 December 2026
 
 - The desktop app has a page for AI assistants: choose what one may do, and copy the settings that connect it
 - Stop, start and restart the engine from the app. `bctl daemon stop` does it from a terminal: the containers stop first, and those that start by themselves come back with the engine
