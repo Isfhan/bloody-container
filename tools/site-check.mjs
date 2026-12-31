@@ -20,7 +20,7 @@ const check = (name, ok, seen = '') => { ok ? good++ : (bad++, console.log('FAIL
 
 async function browser(flags = []) {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'site-check-'))
-    const child = spawn(app, ['--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + home, '--hide-scrollbars', '--no-first-run', ...flags, 'about:blank'], { stdio: 'ignore' })
+    const child = spawn(app, ['--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + home, '--hide-scrollbars', '--no-first-run', '--disable-features=CalculateNativeWinOcclusion', '--disable-backgrounding-occluded-windows', ...flags, 'about:blank'], { stdio: 'ignore' })
     const file = path.join(home, 'DevToolsActivePort'); for (let i = 0; i < 150 && !fs.existsSync(file); i++) await wait(100)
     await wait(200); const port = fs.readFileSync(file, 'utf8').split('\n')[0]
     let page; for (let i = 0; i < 50 && !page; i++) { page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(t => t.type === 'page'); await wait(50) }
@@ -37,7 +37,8 @@ async function browser(flags = []) {
     b.send = (method, params = {}) => new Promise(r => { open[++n] = r; ws.send(JSON.stringify({ id: n, method, params })) })
     b.run = async code => { const r = await b.send('Runtime.evaluate', { expression: code, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text); return r.result.value }
     b.size = (width, height) => b.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: Math.min(width, height) < 500 })
-    b.go = async (to = '', ms = 1200) => { await b.send('Page.navigate', { url: site + to }); await wait(ms) }
+    // After half a minute Edge can put another page in front. A page that is hidden draws nothing and does not scroll.
+    b.go = async (to = '', ms = 1200) => { await b.send('Page.bringToFront'); await b.send('Page.navigate', { url: site + to }); await wait(ms) }
     b.picture = async name => { if (!pics) return; fs.mkdirSync(pics, { recursive: true }); fs.writeFileSync(path.join(pics, name + '.png'), Buffer.from((await b.send('Page.captureScreenshot')).data, 'base64')) }
     b.end = async () => { b.send('Browser.close'); await new Promise(r => { child.on('exit', r); setTimeout(r, 4000) }); try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }) } catch {} }
     for (const d of ['Page', 'Runtime', 'Log', 'Network']) await b.send(d + '.enable')
@@ -114,6 +115,7 @@ check('a clock that jumps back does not spoil the scene', usual[3] > 5 && usual.
 await b.run(`document.querySelector('nav a[href="#app"]').click()`)
 // Both scroll there smoothly, and start late on a busy machine: up to 6 seconds to get there, and then it has to stay.
 const arrives = async (code, at) => { let now; for (let i = 0; i < 20; i++) { await wait(300); now = await b.run(code); if (Math.abs(now - at) < 3) { await wait(500); return b.run(code) } } return now }
+check('the page is in front', await b.run('document.visibilityState') === 'visible')
 const stop = await arrives(`document.querySelector('#app').getBoundingClientRect().top`, 0), place = await b.run('scrollY')
 check('a jump link arrives', Math.abs(stop) < 3, String(stop))
 await b.go('docs/', 500); await b.run('history.back()'); const again = await arrives('scrollY', place)

@@ -91,6 +91,6 @@ L=a-name-much-longer-than-the-column/for-it:latest; $V tag t $L; $V create --nam
 is "columns stay in line" "$($V ps -a | awk 'NR==1{at=index($0,"STATUS")} NR>1{print substr($0,at,7)}' | sort | uniq -c | tr -s ' ')" " 2 Created"
 onscreen() { script -qec "$1" /dev/null </dev/null | grep -c $'\x1b\\['; }
 is "colours only on a terminal, and not with NO_COLOR" "$($V ps -a | grep -c $'\x1b'; $V help | grep -c $'\x1b'; NO_COLOR=1 onscreen "$V ps -a"; TERM=xterm onscreen "$V ps -a")" $'0\n0\n0\n1'
-$V tag t spare; $V create --name user t true >/dev/null; is "one of two names goes though a container uses the image" "$($V rmi spare 2>&1; $V rmi t 2>&1 | grep -c 'uses image'; $V images | grep -c '^spare')" $'Untagged: spare:latest\n1\n0'; $V rm user >/dev/null
 $V rm long short >/dev/null; $V rmi $L >/dev/null
+$V tag t spare; $V create --name user t true >/dev/null; is "one of two names goes though a container uses the image" "$($V rmi spare 2>&1; $V rmi t 2>&1 | grep -c 'uses image'; $V images | grep -c '^spare')" $'Untagged: spare:latest\n1\n0'; $V rm user >/dev/null
 echo "$ok passed, $bad failed"; [ $bad -eq 0 ]
