@@ -1,4 +1,4 @@
-<p align="center"><a href="https://isfhan.github.io/bloody-container/"><img src="docs/images/hero.png" alt="Bloody Container: a container engine and desktop app, written from scratch in Blood"></a></p>
+<p align="center"><a href="https://isfhan.github.io/bloody-container/"><img src="docs/images/hero.png" alt="Bloody Container: run your apps in containers, with the commands you know from Docker. The desktop app shows seven containers."></a></p>
 
 <h1 align="center">Bloody Container</h1>
 
