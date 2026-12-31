@@ -101,6 +101,16 @@ await jump(b, 1); await wait(1800); check('and day again on the way back', await
 for (let i = 0; i < 24; i++) { await b.size(500 + i * 53 % 900, 420 + i * 37 % 500); await b.run(`scrollTo({ top: ${i * 977 % 9000}, behavior: 'instant' })`); await wait(35) }
 await b.size(1440, 900); await wait(500)
 check('resizing while scrolling', await b.run(`(() => { const c = document.querySelector('canvas'); return Math.abs(c.width / c.height - 1440 / 900) < .01 })()`) && await b.run(drawn))
+// The mean colour of the scene, taken right after it is drawn.
+const colour = `(async () => { const x = document.createElement('canvas').getContext('2d', { willReadFrequently: true }); x.canvas.width = x.canvas.height = 40
+    for (let tries = 0; tries < 90; tries++) {
+        dispatchEvent(new PointerEvent('pointermove', { clientX: innerWidth / 2, clientY: innerHeight / 2 })); await new Promise(requestAnimationFrame); x.clearRect(0, 0, 40, 40); x.drawImage(document.querySelector('canvas'), 0, 0, 40, 40)
+        const d = x.getImageData(0, 0, 40, 40).data, s = [0, 0, 0, 0]; for (let i = 0; i < d.length; i++) s[i % 4] += d[i] / 1600; if (s[3] > 0) return s.map(Math.round)
+    } return [0, 0, 0, 0] })()`
+await b.go('', 3500); const usual = await b.run(colour)
+const { identifier } = await b.send('Page.addScriptToEvaluateOnNewDocument', { source: 'const ask = requestAnimationFrame.bind(window); let n = 0; window.requestAnimationFrame = f => ask(t => f(++n > 2 && n < 7 ? t - 4000 * n : t))' })
+await b.go('', 4500); const after = await b.run(colour); await b.send('Page.removeScriptToEvaluateOnNewDocument', { identifier })
+check('a clock that jumps back does not spoil the scene', usual[3] > 5 && usual.every((v, i) => Math.abs(v - after[i]) < 6), { usual, after }); await b.go()
 await b.run(`document.querySelector('nav a[href="#app"]').click()`); await wait(1500); check('a jump link arrives', Math.abs(await b.run(`document.querySelector('#app').getBoundingClientRect().top`)) < 3)
 await b.go('docs/', 500); await b.run('history.back()'); await wait(1600)
 check('going back finds the scene and the place', await b.run(`document.documentElement.classList.contains('ready') && scrollY > 5000`) && await b.run(drawn), await b.run('scrollY'))

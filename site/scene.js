@@ -326,7 +326,7 @@ export function start(canvas, story, beats, tags) {
         // Nobody is moving anything: half the pictures, and after a while none.
         const rest = now - touched, calm = rest > 2500 && Math.abs(want - at) < .001 && arrive >= 1
         if (calm && now - last < 30) { running = requestAnimationFrame(frame); return }
-        const gap = now - last, dt = Math.min(.05, gap / 1000 || .016); last = now
+        const gap = now - last, dt = Math.min(.05, Math.max(.001, gap / 1000 || .016)); last = now
         // A slow machine gets a less sharp picture before it gets a jerky one.
         if (!calm && arrive >= 1) { slow = slow * .95 + (gap > 24 ? .05 : 0); if (slow > .5 && ratio > .75) { slow = 0; sharp(Math.max(.75, ratio * .8)) } }
         const k = 1 - Math.exp(-dt * 6)
