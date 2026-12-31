@@ -6,7 +6,8 @@ Have an idea? Add a line here, or [open an issue](https://github.com/Isfhan/bloo
 
 ## Next, in this order
 
-- [ ] **Set up WSL from the app.** On a new PC the app does it all, with one button. Needs a try on a PC that never had WSL
+- [ ] **Sign the Windows files**, so that Windows no longer warns. [SignPath](https://signpath.org) does it for free for open source, after they accept the project
+- [ ] **Install with `winget`**, the command that Windows has for it
 - [ ] **Compose projects.** A page that shows each project, its parts and their logs, and starts or stops all of it at once
 - [ ] **MCP catalogue.** A short list of MCP servers that we have looked at. One click runs one in a container and gives your assistant the settings
 - [ ] **Tray icon.** See whether the engine runs, and stop or start it, without the window
@@ -41,6 +42,7 @@ Have an idea? Add a line here, or [open an issue](https://github.com/Isfhan/bloo
 
 ## Done
 
+- [x] An installer for Windows that you double-click, which also sets up WSL
 - [x] Stop, start and restart the engine from the app
 - [x] A page for AI assistants, with an MCP server and skills
 - [x] A first comparison with Docker Desktop

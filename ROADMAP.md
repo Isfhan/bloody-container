@@ -8,7 +8,7 @@ What we want to do, in this order. These are plans, not promises. The [README](R
 
 ## Next
 
-1. Setting up WSL from the app
+1. Signing the Windows files, so that Windows no longer warns, and installing with `winget`
 2. A page for Compose projects
 3. A catalogue of MCP servers that run in containers
 4. A tray icon, and a page for networks

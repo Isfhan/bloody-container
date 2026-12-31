@@ -70,7 +70,14 @@ fn start_machine(at: Place) needs { std.sys.Process } {
 
 /// Runs the engine. On Windows its `wsl.exe` also keeps WSL from shutting down. It outlives
 /// this app, and so do the containers.
-fn start_engine(at: Place) needs { std.sys.Process, std.sys.Clock } {
+fn start_engine(at: Place) needs { Win, std.sys.Process, std.sys.Clock } {
+    if std.os.target() is .Windows {
+        let words = at.words.clone()
+        words.push("daemon")
+        if !at.socket.is_empty() { words.push("-H"); words.push(at.socket.clone()) }
+        let _ = launch_unseen(at.program, words)
+        return
+    }
     let o = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: false, detached: true }
     let c = std.sys.spawn_io(bloody_command(at, ["daemon"]), o) catch { _ => return }
     if c.detach() is .Err(e) { let std.sys.IoDetachError { child, error } = move e; let _ = error; child.abort() }

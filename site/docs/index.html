@@ -36,8 +36,10 @@
 <h2 id="install">Install</h2>
 <p>There are two ways: download it, or build it yourself. <strong>It is a first version, for trying out.</strong></p>
 <h3 id="download">Download</h3>
-<p>Take the file for your computer from <a href="https://github.com/Isfhan/bloody-container/releases">Releases</a> and unpack it.
-Open a terminal in the unpacked folder and type the command. On Windows and macOS, it asks before each thing it does.</p>
+<p><strong>On Windows</strong>, get <code>bloody-container-setup.exe</code> from <a href="https://github.com/Isfhan/bloody-container/releases">Releases</a>, double-click it and press <strong>Install</strong>.
+It sets up everything, also WSL if your PC has none. Then Windows may have to restart once, and Setup goes on by itself.
+Windows may warn you about an unknown publisher, because the file is not signed yet: choose <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+<p><strong>On Linux and Mac</strong>, take the file for your computer and unpack it. Open a terminal in the unpacked folder and type the command. On a Mac, it asks before each thing it does.</p>
 <div class="scroll" tabindex="0" role="region" aria-label="Table"><table>
 <thead>
 <tr>
@@ -48,9 +50,9 @@ Open a terminal in the unpacked folder and type the command. On Windows and macO
 </thead>
 <tbody>
 <tr>
-<td>Windows</td>
-<td><code>bloody-container-windows-x86_64.zip</code></td>
-<td><code>powershell -ExecutionPolicy Bypass -File install.ps1</code></td>
+<td>Windows 10 or 11</td>
+<td><code>bloody-container-setup.exe</code></td>
+<td>none, double-click it</td>
 </tr>
 <tr>
 <td>Linux, normal PC</td>
@@ -75,6 +77,8 @@ Open a terminal in the unpacked folder and type the command. On Windows and macO
 </tbody>
 </table></div>
 <p>Each has the app and the <code>bctl</code> command. The file <code>SHA256SUMS</code> beside them lets you check that a download is the real one.</p>
+<p>To take it off Windows again, open <strong>Settings &gt; Apps &gt; Installed apps</strong>. It asks whether your containers should go too, and keeps them unless you say so.
+Would you rather have the plain files on Windows? They are in <code>bloody-container-windows-x86_64.zip</code>.</p>
 <blockquote>
 <p><strong>On a Mac this is very new.</strong> You need macOS 15 or newer. The app opens, but nobody has run containers on a real Mac with it yet, and in our one test of the
 same setup on Linux, a published port did not answer. <a href="desktop.html#on-a-mac-containers-are-untested">More about the Mac</a>.</p>

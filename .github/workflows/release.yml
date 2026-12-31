@@ -113,7 +113,10 @@ jobs:
           d=bloody-container-windows-x86_64; mkdir -p out $d
           cp launcher/bctl.exe "desktop/Bloody Container.exe" LICENSE NOTICE $d/
           cp linux/bctl-linux-x86_64 $d/bctl-linux && cp install/windows.ps1 $d/install.ps1
-          7z a -tzip out/$d.zip $d > /dev/null; ls -la $d out
+          7z a -tzip out/$d.zip $d > /dev/null
+          version="$(sed -n 's/^ *version: "\(.*\)"/\1/p' desktop/package.blood)"
+          MSYS_NO_PATHCONV=1 "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" /Q "/DVersion=$version" "/DFiles=$(cygpath -w "$PWD/$d")" "/O$(cygpath -w "$PWD/out")" 'install\setup.iss'
+          ls -la $d out
       - name: Install the app and the command
         shell: powershell
         run: |
@@ -125,6 +128,31 @@ jobs:
           $global:LASTEXITCODE = 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with: { name: windows-x86_64, path: out, if-no-files-found: error }
+
+  setup:
+    name: setup (${{ matrix.case }})
+    needs: windows
+    strategy:
+      fail-fast: false
+      matrix: { case: [life, nowsl, restart, window] }
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: windows-x86_64, path: got }
+      - name: Install it as people do, WSL and containers included
+        shell: powershell
+        run: .\tests\setup.ps1 -Setup "$PWD\got\bloody-container-setup.exe" -Case ${{ matrix.case }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: setup-${{ matrix.case }}-log
+          path: |
+            shots
+            setup-*.log
 
   macos:
     needs: linux
@@ -187,7 +215,7 @@ jobs:
         with: { name: macos-screenshots, path: shots }
 
   release:
-    needs: [linux, windows, macos]
+    needs: [linux, windows, setup, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

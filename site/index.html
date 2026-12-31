@@ -208,12 +208,12 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches && window.WebGL2Rend
 <section class="build" id="build">
   <div>
     <h2>Get it</h2>
-    <p>Download the file for your computer, unpack it, open a terminal in that folder and type the command. You do not need Docker.</p>
+    <p>On Windows, double-click Setup and it does the rest. On Linux and Mac, unpack the file, open a terminal in that folder and type the command. You do not need Docker.</p>
     <p><a class="button" href="https://github.com/Isfhan/bloody-container/releases">Download</a></p>
     <p>Something broke? <a href="docs/contributing.html">Tell us</a>. That helps more than anything else.</p>
   </div>
   <div class="ways">
-    <div class="code"><h3>Windows</h3><p>Needs WSL 2. The installer asks, and then sets it up.</p><button type="button" data-copy="win" aria-label="Copy the command for Windows" hidden>Copy</button><pre tabindex="0" aria-label="Command for Windows"><code id="win">powershell -ExecutionPolicy Bypass -File install.ps1</code></pre></div>
+    <div class="code"><h3>Windows</h3><p>Get bloody-container-setup.exe and double-click it. It adds WSL if your PC has none. Then try this:</p><button type="button" data-copy="win" aria-label="Copy the command for Windows" hidden>Copy</button><pre tabindex="0" aria-label="Command for Windows"><code id="win">bctl run -d -p 8080:80 nginx</code></pre></div>
     <div class="code"><h3>Linux</h3><p>Ubuntu 22.04 or newer, or one like it.</p><button type="button" data-copy="lin" aria-label="Copy the command for Linux" hidden>Copy</button><pre tabindex="0" aria-label="Command for Linux"><code id="lin">sudo sh install.sh</code></pre></div>
     <div class="code"><h3>Mac</h3><p>Very new. Nobody has run containers on a real Mac with it yet.</p><button type="button" data-copy="mac" aria-label="Copy the command for Mac" hidden>Copy</button><pre tabindex="0" aria-label="Command for Mac"><code id="mac">sh install.sh</code></pre></div>
   </div>

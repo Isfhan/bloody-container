@@ -2,6 +2,11 @@
 
 What changed for people who use Bloody Container.
 
+## Unreleased
+
+- **An installer for Windows that you double-click.** It sets up everything, also WSL if the PC has none, and goes on by itself if Windows must restart. It is in the list of installed apps, where you can take it off again and keep your containers
+- Fixed: with new versions of WSL, the engine that the app starts had a black window of its own, and closing it stopped the engine
+
 ## 0.1.1 - 31 December 2026
 
 - The desktop app has a page for AI assistants: choose what one may do, and copy the settings that connect it

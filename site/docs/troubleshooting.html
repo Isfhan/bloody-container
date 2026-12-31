@@ -19,7 +19,7 @@
     <nav aria-label="Documentation"><ul>
       <li><a href="./">Get started</a></li>
       <li><a href="commands.html">Commands</a></li>
-      <li><a href="troubleshooting.html" aria-current="page">If something goes wrong</a><ul><li><a href="#commands">Commands</a></li><li><a href="#containers">Containers</a></li><li><a href="#the-desktop-app">The desktop app</a></li></ul></li>
+      <li><a href="troubleshooting.html" aria-current="page">If something goes wrong</a><ul><li><a href="#commands">Commands</a></li><li><a href="#containers">Containers</a></li><li><a href="#setup-on-windows">Setup on Windows</a></li><li><a href="#the-desktop-app">The desktop app</a></li></ul></li>
       <li><a href="desktop.html">The desktop app</a></li>
       <li><a href="agents.html">For AI assistants</a></li>
       <li><a href="how-it-works.html">How it works</a></li>
@@ -70,6 +70,13 @@ sudo bctl run --rm --network shop redis redis-cli -h db ping</pre></div>
 <h3 id="after-a-restart-of-the-computer-my-containers-are-not-running">After a restart of the computer, my containers are not running</h3>
 <p>Those with <code>--restart always</code> or <code>--restart unless-stopped</code> start again when <code>sudo bctl daemon</code> starts, or when you open the desktop app. Nothing
 starts the engine for you when the computer starts.</p>
+<h2 id="setup-on-windows">Setup on Windows</h2>
+<h3 id="windows-cannot-start-a-virtual-machine">"Windows cannot start a virtual machine"</h3>
+<p>WSL needs virtualization, and it is turned off in your PC. Turn on <strong>Intel VT-x</strong> or <strong>AMD-V</strong> (also called SVM) in the BIOS or UEFI settings, then run Setup again.
+In Task Manager, <strong>Performance &gt; CPU</strong> shows whether virtualization is on.</p>
+<h3 id="setup-stopped">Setup stopped</h3>
+<p>It has not installed half of anything, so you can simply run it again. Its log is in your temporary folder: press <strong>Windows + R</strong>, type <code>%TEMP%</code> and look for the newest <code>Setup Log</code> file.
+Add it when you <a href="https://github.com/Isfhan/bloody-container/issues">tell us</a>, after a look at whether it holds anything private, such as your user name.</p>
 <h2 id="the-desktop-app">The desktop app</h2>
 <h3 id="it-cannot-find-the-engine">It cannot find the engine</h3>
 <p>On Windows, the app looks in a WSL system called <code>bloody-ubuntu</code>. The installer makes one with that name, but if you made your own, it has another name. See the names with <code>wsl --list</code>, then start the app like this, in PowerShell:</p>

@@ -72,6 +72,18 @@ A few programs still will not find the name. Names are in the file `/etc/hosts` 
 Those with `--restart always` or `--restart unless-stopped` start again when `sudo bctl daemon` starts, or when you open the desktop app. Nothing
 starts the engine for you when the computer starts.
 
+## Setup on Windows
+
+### "Windows cannot start a virtual machine"
+
+WSL needs virtualization, and it is turned off in your PC. Turn on **Intel VT-x** or **AMD-V** (also called SVM) in the BIOS or UEFI settings, then run Setup again.
+In Task Manager, **Performance > CPU** shows whether virtualization is on.
+
+### Setup stopped
+
+It has not installed half of anything, so you can simply run it again. Its log is in your temporary folder: press **Windows + R**, type `%TEMP%` and look for the newest `Setup Log` file.
+Add it when you [tell us](https://github.com/Isfhan/bloody-container/issues), after a look at whether it holds anything private, such as your user name.
+
 ## The desktop app
 
 ### It cannot find the engine

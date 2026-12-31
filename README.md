@@ -57,18 +57,24 @@ There are two ways: download it, or build it yourself. **It is a first version, 
 
 ### Download
 
-Take the file for your computer from [Releases](https://github.com/Isfhan/bloody-container/releases) and unpack it.
-Open a terminal in the unpacked folder and type the command. On Windows and macOS, it asks before each thing it does.
+**On Windows**, get `bloody-container-setup.exe` from [Releases](https://github.com/Isfhan/bloody-container/releases), double-click it and press **Install**.
+It sets up everything, also WSL if your PC has none. Then Windows may have to restart once, and Setup goes on by itself.
+Windows may warn you about an unknown publisher, because the file is not signed yet: choose **More info**, then **Run anyway**.
+
+**On Linux and Mac**, take the file for your computer and unpack it. Open a terminal in the unpacked folder and type the command. On a Mac, it asks before each thing it does.
 
 | Your computer | File | Command |
 |---|---|---|
-| Windows | `bloody-container-windows-x86_64.zip` | `powershell -ExecutionPolicy Bypass -File install.ps1` |
+| Windows 10 or 11 | `bloody-container-setup.exe` | none, double-click it |
 | Linux, normal PC | `bloody-container-linux-x86_64.tar.gz` | `sudo sh install.sh` |
 | Linux, ARM | `bloody-container-linux-arm64.tar.gz` | `sudo sh install.sh` |
 | Mac with an Apple chip (M1 or newer) | `bloody-container-macos-arm64.tar.gz` | `sh install.sh` |
 | Mac with an Intel chip | `bloody-container-macos-x86_64.tar.gz` | `sh install.sh` |
 
 Each has the app and the `bctl` command. The file `SHA256SUMS` beside them lets you check that a download is the real one.
+
+To take it off Windows again, open **Settings > Apps > Installed apps**. It asks whether your containers should go too, and keeps them unless you say so.
+Would you rather have the plain files on Windows? They are in `bloody-container-windows-x86_64.zip`.
 
 > **On a Mac this is very new.** You need macOS 15 or newer. The app opens, but nobody has run containers on a real Mac with it yet, and in our one test of the
 > same setup on Linux, a published port did not answer. [More about the Mac](docs/desktop.md#on-a-mac-containers-are-untested).

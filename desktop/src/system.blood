@@ -6,7 +6,7 @@ namespace desk
 pub shareable extern service Win {
     fn thread_id() -> u32 = "GetCurrentThreadId"
     fn post_thread(id: u32, msg: u32, w: u64, l: i64) -> i32 = "PostThreadMessageW"
-    fn shell_open(window: u64, @ptr verb: [u16], @ptr file: [u16], args: u64, dir: u64, show: i32) -> u64 = "ShellExecuteW"
+    fn shell_open(window: u64, @ptr verb: [u16], @ptr file: [u16], @ptr args: Option<[u16]>, dir: u64, show: i32) -> u64 = "ShellExecuteW"
     /// The next top window of this title after `after`; 0 when there is none.
     fn find_window(parent: u64, after: u64, class: u64, @ptr title: [u16]) -> u64 = "FindWindowExW"
     fn window_thread(window: u64, process_out: u64) -> u32 = "GetWindowThreadProcessId"
@@ -73,7 +73,7 @@ pub fn open_port(port: u32) -> str needs { Win, Unix, std.sys.Process } { open_p
 
 pub fn open_page(url: str) -> str needs { Win, Unix, std.sys.Process } {
     match std.os.target() {
-        .Windows => { let _ = Win.shell_open(0, wide("open"), wide(url), 0, 0, 1) }
+        .Windows => { let _ = Win.shell_open(0, wide("open"), wide(url), .None, 0, 1) }
         .MacOs => if !launch("/usr/bin/open", url) { return "No browser could be opened. Go to $url yourself." }
         _ => {
             if is_root() { return "A browser should not run as root, so open $url in yours." }
@@ -82,6 +82,19 @@ pub fn open_page(url: str) -> str needs { Win, Unix, std.sys.Process } {
     }
     ""
 }
+
+/// Starts a console program with no window, and lets it be. Windows gives one that has no console a window of
+/// its own, and whoever closed that would end the program. False if it did not start.
+pub fn launch_unseen(program: str, words: Vec<str>) -> bool needs { Win } { Win.shell_open(0, wide("open"), wide(program), .Some(wide(one_line(words))), 0, 0) > 32 }
+
+/// Words as one command line. Only those with a space get quotes: `wsl.exe` takes none round the name after `-d`.
+fn one_line(words: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for w in words { out.push(if w.contains(" ") { "\"$w\"" } else { w.clone() }) }
+    std.text.join(out, " ")
+}
+
+test "words become one command line" { assert one_line(["-d", "bloody-ubuntu", "--exec", "/my bctl", "daemon"]) == "-d bloody-ubuntu --exec \"/my bctl\" daemon" }
 
 /// Starts a program and lets it be. `xdg-open` can become the browser itself, so nothing may wait for it or end it.
 fn launch(program: str, word: str) -> bool needs { std.sys.Process } {
