@@ -4,47 +4,158 @@ namespace bloody
 const USAGE: str = """
 Bloody Container, a container engine written in Blood
 
-  bctl pull NAME                            get an image from a registry
-  bctl push NAME                            send an image to a registry
-  bctl login [-u USER] [--password-stdin] [REGISTRY] | logout [REGISTRY]
-  bctl load FILE.tar | save -o FILE NAME    read or write a docker save archive
-  bctl compose up | down | ps | logs ...    run a compose file (bctl compose help)
-  bctl build [-t NAME] [-f FILE] [--build-arg K=V] [--target STAGE] [--label K=V] [--no-cache] DIR
-  bctl images | rmi NAME...                 list or remove images
-  bctl tag NAME NEW | history NAME
-  bctl volume ls | create | inspect | rm | prune
-  bctl network ls | create | inspect | rm | prune | connect | disconnect
-  bctl system df | system prune [-a] [--volumes]
-  bctl run [OPTIONS] IMAGE [CMD...]         create and start a container
-  bctl create [OPTIONS] IMAGE [CMD...]      create one without starting it
-  bctl start | stop | restart | rm [-f] NAME...
-  bctl kill [-s SIGNAL] NAME...
-  bctl ps [-a] | logs [-f] [-n LINES] NAME | inspect NAME | stats
-  bctl attach | pause | unpause | top | port | diff NAME
-  bctl rename NAME NEW | commit [-m NOTE] NAME [IMAGE]
-  bctl cp NAME:PATH PATH | cp PATH NAME:PATH
-  bctl exec [-i] [-t] [-u USER] [-w DIR] [-e K=V] NAME CMD...
-  bctl wait NAME...
-  bctl info | events
-  bctl daemon [-H SOCKET]                   serve the Docker API
-  bctl dial-stdio [-H SOCKET]               join stdin and stdout to that API
+Usage: bctl COMMAND [OPTIONS]
+
+Run containers:
+  run [OPTIONS] IMAGE [CMD...]              create and start a container
+  create [OPTIONS] IMAGE [CMD...]           create one without starting it
+  exec [-i] [-t] [-u USER] [-w DIR] [-e K=V] NAME CMD...
+                                            run a program in a running container
+  start | restart NAME...                   start or restart containers
+  stop [-t SECONDS] NAME...                 ask containers to stop, then make them
+  kill [-s SIGNAL] NAME...                  end containers at once, or send a signal
+  pause | unpause NAME...                   freeze containers, or let them go on
+  rm [-f] NAME...                           delete containers; -f stops them first
+
+Look at containers:
+  ps [-a] [-q]                              list running containers; -a lists all
+  logs [-f] [-n LINES] NAME                 show the output; -f goes on showing it
+  inspect NAME...                           show all there is to know, as JSON
+  stats | top NAME | port NAME              memory in use, processes, published ports
+  attach NAME                               join a container's terminal
+  wait NAME...                              wait for the end and print the exit code
+  events                                    show what happens, as it happens
+
+Change containers:
+  cp NAME:PATH PATH | cp PATH NAME:PATH     copy files out or in
+  diff NAME                                 list the files that changed
+  commit [-m NOTE] NAME [IMAGE]             make an image from a container
+  rename NAME NEW                           give a container another name
+
+Images:
+  pull NAME | push NAME                     get an image from a registry, or send one
+  images | history NAME | rmi NAME...       list images, show their layers, delete them
+  tag NAME NEW                              give an image one more name
+  build [-t NAME] [-f FILE] [--build-arg K=V] [--target STAGE] [--label K=V] [--no-cache] DIR
+                                            build an image from a Dockerfile
+  load FILE.tar | save -o FILE NAME         read or write a docker save archive
+  login [-u USER] [--password-stdin] [REGISTRY] | logout [REGISTRY]
+
+Volumes, networks and groups of containers:
+  volume ls | create | inspect | rm | prune
+  network ls | create | inspect | rm | prune | connect | disconnect
+  compose up | down | ps | logs ...         run a compose file (bctl compose help)
+
+The engine:
+  info | version                            about this machine and this program
+  system df | system prune [-a] [--volumes]
+                                            show the disk space in use, or free some
+  daemon [-H SOCKET]                        serve the Docker API
+  dial-stdio [-H SOCKET]                    join stdin and stdout to that API
 
 Options for run and create:
-  -d  --rm  -i  -t  --name N  -e K=V  -v /HOST:/IN[:ro]  -p HOST:IN[/udp]  -w DIR  -u USER
-  -m 512m  --cpus 1.5  --pids-limit N  --net bridge|none|host|NAME  --hostname H  --entrypoint CMD
-  --read-only  --privileged  --cap-add C  --cap-drop C  --security-opt no-new-privileges
-  -l K=V  --restart no|always|unless-stopped|on-failure[:N]  --mount type=...,source=...,target=...
-  --network-alias A  --ip A.B.C.D  --add-host NAME:ADDRESS  --stop-signal S
+  -d  --rm  -i  -t  --name N                in the background, delete at the end, input, terminal
+  -e K=V  -w DIR  -u USER  -h, --hostname H  --entrypoint CMD  -l K=V
+  -v /HOST:/IN[:ro]  --mount type=...,source=...,target=...  --read-only
+  -p HOST:IN[/udp]  --net bridge|none|host|NAME  --network-alias A  --ip A.B.C.D  --add-host NAME:ADDRESS
+  -m 512m  --cpus 1.5  --pids-limit N
+  --restart no|always|unless-stopped|on-failure[:N]  --stop-signal S
   --health-cmd CMD  --health-interval 30s  --health-timeout 30s  --health-retries 3
   --health-start-period 0s  --no-healthcheck
+  --privileged  --cap-add C  --cap-drop C  --security-opt no-new-privileges
+
+Try this first:
+  bctl run --rm -it alpine sh
 """
+
+/// What can be meant by a mistyped word.
+const COMMANDS: str = "run create exec start stop restart kill pause unpause rm ps logs inspect stats top port attach wait events cp diff commit rename pull push images history rmi tag build load save login logout volume network compose system info version daemon dial-stdio help"
+const OPTIONS: str = "--all --quiet --force --detach --rm --interactive --tty --restart --mount --name --env --volume --volumes --publish --workdir --user --memory --cpus --pids-limit --net --network --network-alias --ip --add-host --stop-signal --health-cmd --health-interval --health-timeout --health-start-period --health-start-interval --health-retries --no-healthcheck --hostname --entrypoint --read-only --privileged --cap-add --cap-drop --security-opt --label --tag --file --build-arg --target --no-cache --output --input --message --time --timeout --signal --follow --tail --host --username --password-stdin"
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, Kernel, std.sys.ProcSys, http.DnsLookup, tls.Unaudited, http.tls.Live } {
         try { command(std.os.args())?.to_u8() } catch {
-            Oops { msg, code } => { std.sys.Stdio.eprintln("bctl: $msg"); code }
+            Oops { msg, code } => { if !msg.is_empty() { complain(msg) }; code }
         }
     }
+}
+
+/// Whether to colour what goes to `fd`: only on a terminal, and not for who asked for none (https://no-color.org).
+fn coloured(fd: i32) -> bool needs { Kernel, std.sys.Host } {
+    Kernel.isatty(fd) == 1 && (std.sys.Env.var("NO_COLOR") ?? "").is_empty() && (std.sys.Env.var("TERM") ?? "") != "dumb"
+}
+
+const RED: str = "31"
+const GREEN: str = "32"
+const YELLOW: str = "33"
+const FAINT: str = "2"
+const BOLD: str = "1"
+
+fn paint(s: str, colour: str) -> str { if colour.is_empty() { s.clone() } else { "\x1b[${colour}m$s\x1b[0m" } }
+
+/// Reports a failure. On a terminal it also says what to do next, if that is known.
+fn complain(msg: str) needs { Kernel, std.sys.Host } {
+    let on = coloured(2)
+    std.sys.Stdio.eprintln("${if on { paint("bctl:", RED) } else { "bctl:" }} $msg")
+    if Kernel.isatty(2) != 1 { return }
+    let next = next_step(msg)
+    if !next.is_empty() { std.sys.Stdio.eprintln(if on { paint("      $next", FAINT) } else { "      $next" }) }
+}
+
+fn next_step(msg: str) -> str {
+    if msg.starts_with("no such container") { "bctl ps -a lists all containers" }
+    else if msg.starts_with("no such network") { "bctl network ls lists all networks" }
+    else if msg.starts_with("no such volume") { "bctl volume ls lists all volumes" }
+    else if msg.starts_with("no such image") { "bctl images lists the images that are here" }
+    else if msg.starts_with("publish port") && msg.ends_with("address in use") { "another program or container has that port; choose another, such as -p 8081:80" }
+    else if msg.starts_with("must run as root") { "put sudo in front of the command" }
+    else if msg.starts_with("the name ") { "choose another --name, or delete the old container with bctl rm" }
+    else { "" }
+}
+
+/// Prints rows in columns as wide as `least`, or wider where something longer needs it, so that they stay in line.
+/// Column `shaded` gets the colour of what it says.
+fn table(least: Vec<u64>, rows: Vec<Vec<str>>, shaded: u64) needs { Kernel, std.sys.Host } fails { Oops } {
+    let on = coloured(1)
+    let wide = least.clone()
+    for r in rows { for i in 0..wide.len() { wide[i] = std.num.max(wide[i], r[i].len() + 1) } }
+    for n in 0..rows.len() {
+        let line = ""
+        for i in 0..rows[n].len() {
+            let cell: str = if i < wide.len() { pad(rows[n][i], wide[i]) } else { rows[n][i].clone() }
+            line.push(if !on { cell } else if n == 0 { paint(cell, BOLD) } else if i == shaded { paint(cell, colour_of(cell)) } else { cell })
+        }
+        say(line)?
+    }
+}
+
+/// The colour of a container's status.
+fn colour_of(status: str) -> str {
+    if status.contains("(unhealthy)") { RED.clone() }
+    else if status.contains("(Paused)") || status.contains("(health: starting)") || status.starts_with("Restarting") { YELLOW.clone() }
+    else if status.starts_with("Up ") { GREEN.clone() }
+    else if status.starts_with("Exited") && !status.starts_with("Exited (0)") { RED.clone() }
+    else { "" }
+}
+
+/// The help, with its headings in bold on a terminal.
+fn say_usage() needs { Kernel, std.sys.Host } fails { Oops } {
+    if !coloured(1) { say(USAGE)?; return }
+    for l in USAGE.lines() { say(if l.ends_with(":") && !l.starts_with(" ") { paint(l, BOLD) } else { l.clone() })? }
+}
+
+/// Does `one` for each name. As in Docker, one that fails does not keep the others from their turn, and the
+/// command then ends with 1.
+fn each(names: Vec<str>, one: str -> Result<(), Oops> from { one }) needs { Kernel, std.sys.Host } fails { Oops } {
+    let failed = false
+    for n in names {
+        if one(n) is .Err(e) {
+            if names.len() == 1 { fail Oops { msg: e.msg.clone(), code: e.code } }
+            complain(e.msg)
+            failed = true
+        }
+    }
+    if failed { fail Oops { msg: "", code: 1 } }
 }
 
 fn say(line: str) needs { std.sys.Host } fails { Oops } {
@@ -52,12 +163,24 @@ fn say(line: str) needs { std.sys.Host } fails { Oops } {
 }
 
 /// Walks the words of a command line.
-struct Args { words: Vec<str>, at: u64 }
+struct Args {
+    words: Vec<str>, at: u64
+    /// The option whose "=value" has not been asked for yet.
+    glued: str = ""
+}
 
 fn Args.new(words: Vec<str>) -> Args { Args { words: words.clone(), at: 1 } }
 
 /// The next option, with `--name=x` split in two; `None` at the first word that is not one.
 fn Args.option(mut a: Args) -> Option<str> {
+    if !a.glued.is_empty() {
+        // "--rm=true" is "--rm"; any other value for an option that takes none is a mistake.
+        let wrong = "${a.glued}=${a.words[a.at]}"
+        let fine = a.words[a.at] == "true"
+        a.glued = ""
+        a.at += 1
+        if !fine { return .Some(wrong) }
+    }
     if a.at >= a.words.len() { return .None }
     let w = a.words[a.at].clone()
     if w == "--" { a.at += 1; return .None }
@@ -66,6 +189,7 @@ fn Args.option(mut a: Args) -> Option<str> {
         let cut = w.find("=") ?? w.len()
         if cut < w.len() {
             a.words[a.at] = w[cut + 1..w.len()].clone()
+            a.glued = w[0..cut].clone()
             return .Some(w[0..cut].clone())
         }
     } else if w.len() > 2 {
@@ -81,6 +205,7 @@ fn Args.option(mut a: Args) -> Option<str> {
 
 fn Args.value(mut a: Args, name: str) -> str fails { Oops } {
     if a.at >= a.words.len() { fail Oops { msg: "$name needs a value" } }
+    a.glued = ""
     a.at += 1
     a.words[a.at - 1].clone()
 }
@@ -93,13 +218,41 @@ fn Args.some(a: Args, what: str) -> Vec<str> fails { Oops } {
     r
 }
 
-fn unknown(opt: str) -> Oops { Oops { msg: "unknown option: $opt" } }
+fn unknown(opt: str) -> Oops {
+    if (try opt.find("=")) is .Ok(cut) { return Oops { msg: "${opt[0..cut]} takes no value: $opt" } }
+    Oops { msg: "unknown option: $opt${meant(opt, OPTIONS)}" }
+}
+
+/// " (did you mean X?)" if one of `words` is almost what was typed.
+fn meant(typed: str, words: str) -> str {
+    let (best, how) = (3u64, "")
+    if typed.len() < 3 || typed.len() > 40 { return "" }
+    for w in words.split(" ") { let d = apart(typed, w); if d < best && d * 3 <= typed.len() { best = d; how = w.clone() } }
+    if how.is_empty() { "" } else { " (did you mean $how?)" }
+}
+
+/// How many letters to add, drop, change or swap with their neighbour to get from `a` to `b`.
+fn apart(a: str, b: str) -> u64 {
+    let rows: Vec<Vec<u64>> = []
+    for i in 0..a.len() + 1 {
+        let row: Vec<u64> = []
+        for j in 0..b.len() + 1 {
+            if i == 0 || j == 0 { row.push(i + j); continue }
+            let same = a.byte(i - 1) == b.byte(j - 1)
+            let n = std.num.min(std.num.min(rows[i - 1][j], row[j - 1]) + 1, rows[i - 1][j - 1] + (if same { 0 } else { 1 }))
+            if i > 1 && j > 1 && a.byte(i - 1) == b.byte(j - 2) && a.byte(i - 2) == b.byte(j - 1) { n = std.num.min(n, rows[i - 2][j - 2] + 1) }
+            row.push(n)
+        }
+        rows.push(row)
+    }
+    rows[a.len()][b.len()]
+}
 
 fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Oops } {
     if argv.len() == 0 { std.sys.Stdio.eprintln(USAGE); return 0 }
     let a = Args.new(argv)
     match argv[0] {
-        "help" | "-h" | "--help" => { say(USAGE)?; return 0 }
+        "help" | "-h" | "--help" => { say_usage()?; return 0 }
         "version" | "--version" => { say("bctl 0.1.0")?; return 0 }
         _ => {}
     }
@@ -181,7 +334,7 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
             go_back(old)
             r?
         }
-        "pause" | "unpause" => for n in a.some("container")? { freeze(find_container(n)?, argv[0] == "pause")?; say(n)? },
+        "pause" | "unpause" => each(a.some("container")?) { n => try { freeze(find_container(n)?, argv[0] == "pause")?; say(n)? } }?,
         "rename" => { let w = a.some("container")?; if w.len() != 2 { fail Oops { msg: "rename needs a container and its new name" } }; rename_container(w[0], w[1])? }
         "top" => {
             let c = find_container(a.some("container")?[0])?
@@ -219,32 +372,32 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
                 freed("images", prune_images(all)?)?
             }
         }
-        "rmi" => for n in a.some("image")? { for l in remove_image(n)? { say(l)? } },
+        "rmi" => each(a.some("image")?) { n => try { for l in remove_image(n)? { say(l)? } } }?,
         "ps" => {
             let all = false
             let quiet = false
             while a.option() is .Some(o) { match o { "-a" | "--all" => { all = true }, "-q" | "--quiet" => { quiet = true }, _ => fail unknown(o) } }
             if quiet { for c in all_containers()? { if all || c.state.is_up() { say(c.spec.id[0..12])? } } } else { cmd_ps(all)? }
         }
-        "start" => for n in a.some("container")? { start_detached(find_container(n)?.spec.id)?; say(n)? },
+        "start" => each(a.some("container")?) { n => try { start_detached(find_container(n)?.spec.id)?; say(n)? } }?,
         "stop" | "restart" => {
             let secs: u64 = 10
-            while a.option() is .Some(o) { match o { "-t" | "--time" | "--timeout" => { secs = std.num.parse_u64(a.value(o)?) ?? 10 }, _ => fail unknown(o) } }
-            for n in a.some("container")? {
+            while a.option() is .Some(o) { match o { "-t" | "--time" | "--timeout" => { let v = a.value(o)?; secs = std.num.parse_u64(v) ?? fail Oops { msg: "$o needs a number of seconds, not $v" } }, _ => fail unknown(o) } }
+            each(a.some("container")?) { n => try {
                 let id = stop_container(n, secs)?
                 if argv[0] == "restart" { start_detached(id)? }
                 say(n)?
-            }
+            } }?
         }
         "kill" => {
             let sig = SIGKILL
             while a.option() is .Some(o) { match o { "-s" | "--signal" => { sig = parse_signal(a.value(o)?)? }, _ => fail unknown(o) } }
-            for n in a.some("container")? { kill_container(find_container(n)?, sig)?; say(n)? }
+            each(a.some("container")?) { n => try { kill_container(find_container(n)?, sig)?; say(n)? } }?
         }
         "rm" => {
             let force = false
             while a.option() is .Some(o) { match o { "-f" | "--force" => { force = true }, _ => fail unknown(o) } }
-            for n in a.some("container")? { let _ = remove_container(n, force)?; say(n)? }
+            each(a.some("container")?) { n => try { let _ = remove_container(n, force)?; say(n)? } }?
         }
         "logs" => {
             let want = Wanted {}
@@ -282,7 +435,7 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
             while a.option() is .Some(o) { match o { "-H" | "--host" => { at = a.value(o)? }, _ => fail unknown(o) } }
             dial_stdio(if at.starts_with("unix://") { at[7..at.len()].clone() } else { at })?
         }
-        _ => fail Oops { msg: "unknown command: ${argv[0]} (try bctl help)" },
+        _ => fail Oops { msg: "unknown command: ${argv[0]}${meant(argv[0], COMMANDS)} (try bctl help)" },
     }
     0
 }
@@ -313,7 +466,7 @@ fn cmd_volume(mut a: Args) needs { Kernel, std.sys.Host } fails { Oops } {
             for v in all_volumes()? { say("${pad(v.name, 32)}${pad("${ago(v.note.created)} ago", 18)}${std.text.join(volume_users(v.name, all), ", ")}")? }
         }
         "create" => { let name: str = if names.len() > 0 { names[0].clone() } else { random_hex(32)? }; let _ = make_volume(name, Map.new())?; say(name)? }
-        "rm" => for n in names { remove_volume(n)?; say(n)? },
+        "rm" => each(names) { n => try { remove_volume(n)?; say(n)? } }?,
         "inspect" => for n in names { say(pretty(std.json.encode(volume_info(find_volume(n)?))))? },
         "prune" => { if !names.contains("-f") && !names.contains("--force") { ask("all volumes that no container uses, with what is in them")? }; freed("volumes", prune_volumes()?)? }
         _ => fail Oops { msg: "try: bctl volume ls | create | inspect | rm | prune" },
@@ -535,26 +688,46 @@ pub fn status_text(c: Container) -> str needs { std.sys.Host } {
 }
 
 fn cmd_images() needs { Kernel, std.sys.Host } fails { Oops } {
-    say("${pad("NAME", 36)}${pad("IMAGE ID", 14)}${pad("LAYERS", 8)}SIZE")?
+    let rows: Vec<Vec<str>> = [["NAME", "IMAGE ID", "LAYERS", "SIZE"]]
     let tags = load_tags()?
     for id in image_ids()? {
         let img = image_by_id(id)?
         let names = names_of(id, tags)
         if names.len() == 0 { names.push("<none>") }
-        for n in names { say("${pad(n, 36)}${pad(id[0..12].clone(), 14)}${pad("${img.config.rootfs.diff_ids.len()}", 8)}${human(image_size(img))}")? }
+        for n in names { rows.push([n.clone(), id[0..12].clone(), "${img.config.rootfs.diff_ids.len()}", human(image_size(img))]) }
     }
+    table([36, 14, 8], rows, 9)?
 }
 
 fn cmd_ps(all: bool) needs { Kernel, std.sys.Host } fails { Oops } {
-    say("${pad("CONTAINER ID", 14)}${pad("IMAGE", 20)}${pad("COMMAND", 24)}${pad("STATUS", 28)}${pad("PORTS", 18)}NAME")?
+    let rows: Vec<Vec<str>> = [["CONTAINER ID", "IMAGE", "COMMAND", "STATUS", "PORTS", "NAME"]]
     for c in all_containers()? {
         if !all && !c.state.is_up() { continue }
         let cmd = std.text.join(c.spec.argv, " ").replace("\n", " ")
         if cmd.len() > 22 { cmd = "${cmd[0..cmd.floor_char_boundary(19)].clone()}..." }
         let ports: Vec<str> = []
         for p in c.spec.ports { ports.push("${p.host}->${p.inside}/${p.proto}") }
-        say("${pad(c.spec.id[0..12].clone(), 14)}${pad(c.spec.image, 20)}${pad(cmd, 24)}${pad(status_text(c), 28)}${pad(std.text.join(ports, ", "), 18)}${c.spec.name}")?
+        rows.push([c.spec.id[0..12].clone(), c.spec.image.clone(), cmd, status_text(c), std.text.join(ports, ", "), c.spec.name.clone()])
     }
+    table([14, 20, 24, 28, 18], rows, 3)?
+}
+
+test "mistyped words" {
+    assert apart("--nmae", "--name") == 1 && apart("stpo", "stop") == 1 && apart("", "abc") == 3 && apart("same", "same") == 0
+    assert unknown("--nmae").msg == "unknown option: --nmae (did you mean --name?)" && unknown("--zzzzzz").msg == "unknown option: --zzzzzz"
+    assert meant("rnu", COMMANDS) == " (did you mean run?)" && meant("frobnicate", COMMANDS).is_empty()
+}
+
+test "a value for an option that takes none" {
+    let a = Args.new(["run", "--rm=true", "--tty=false", "img"])
+    assert a.option() == .Some("--rm") && a.option() == .Some("--tty")
+    assert a.option() == .Some("--tty=false") && unknown("--tty=false").msg == "--tty takes no value: --tty=false"
+    assert a.option() == .None && a.rest() == ["img"]
+}
+
+test "the colour of a status" {
+    assert colour_of("Up 3 seconds") == GREEN && colour_of("Up 3 seconds (unhealthy)") == RED && colour_of("Exited (0) 1 day ago").is_empty() && colour_of("Exited (3) 1 day ago") == RED
+    assert paint("x", "") == "x"
 }
 
 test "options" {

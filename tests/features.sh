@@ -45,4 +45,47 @@ is "signals start at their default" "$(trap '' INT PIPE; run t grep -E 'Sig(Ign|
 is "gone" "$($V volume ls -q)" ""
 is "unknown filter refused" "$(api -o /dev/null -w '%{http_code}' -X POST 'http://x/containers/prune?filters=%7B%22until%22%3A%5B%221h%22%5D%7D')" 501
 has "terminals over the API" "$(python3 "$HERE/terminal.py" "$W/s" 2>&1)" "all well"
+# Starting, stopping and removing close together
+for c in $($V ps -aq); do $V rm -f $c >/dev/null; done
+lines() { $V logs "$1" 2>/dev/null | wc -l; }; state() { $V inspect "$1" 2>&1 | grep -o '"Status": "[a-z]*"' | cut -d'"' -f4; }
+$V create --name s1 t sh -c 'echo up; exec sleep 60' >/dev/null; for _ in 1 2 3 4 5; do $V start s1 >/dev/null 2>&1 & W1="$W1 $!"; done; wait $W1
+sleep 0.3; is "five starts at once start it once" "$(lines s1)" 1; $V rm -f s1 >/dev/null
+$V run -d --name s2 --restart always t sh -c 'echo up; exec sleep 60' >/dev/null; until_ok eval '[ "$(lines s2)" = 1 ]'
+for i in $(seq 10); do $V stop -t 0 s2; $V start s2; done >/dev/null 2>&1; until_ok eval '[ "$(lines s2)" -ge 11 ]'; sleep 0.5; is "its old shim does not start it too" "$(lines s2)" 11
+$V stop -t 0 s2 >/dev/null; sleep 0.5; is "and it stays stopped" "$(state s2)" exited; $V rm -f s2 >/dev/null
+# Holding the network lock stops a container halfway through its start.
+halfway() { exec 8>/run/bloody/net.lock; flock 8; ( exec 8>&-; $V start $1 >/dev/null 2>&1 ) & S=$!; until_ok grep -e '-> FLOCK' /proc/locks; ( exec 8>&-; shift; $V "$@" >/dev/null 2>&1 ) & R=$!; sleep 0.3; exec 8>&-; wait $S $R; }
+$V create --name s3 t sleep 60 >/dev/null; halfway s3 stop -t 0 s3; is "stopped while it starts" "$(state s3)" exited
+halfway s3 rm -f s3; is "removed while it starts" "$($V ps -a | grep -c ' s3$'; pgrep -fc "start s3")" $'0\n0'
+$V run -d --name s4 --restart on-failure:2 t sh -c 'echo x; exit 1' >/dev/null; until_ok eval '[ "$(lines s4)" = 3 ]'; until_ok eval '[ "$(state s4)" = exited ]'
+$V start s4 >/dev/null; until_ok eval '[ "$(lines s4)" = 6 ]'; is "started by hand, it may restart as often once more" "$(lines s4)" 6; until_ok $V rm s4
+for i in $(seq 20); do $V run -d --name n$i t sleep 60 >/dev/null & W2="$W2 $!"; done; wait $W2
+is "20 at once all run, each with its own address" "$($V ps | grep -c ' Up .* n[0-9]*$'; for i in $(seq 20); do $V inspect n$i; done | grep '"IPAddress": "1' | sort -u | wc -l)" $'20\n20'
+for i in $(seq 20); do $V rm -f n$i >/dev/null & W3="$W3 $!"; done; wait $W3
+
+# What runs leave behind
+left() { ls -A $BLOODY_ROOT/containers $BLOODY_ROOT/tmp 2>/dev/null | grep -vc -e : -e '^$'; grep -c $W /proc/mounts; ls -d /sys/fs/cgroup/{,*/}bloody/*/ 2>/dev/null | grep -E '/[0-9a-f]{64}/' | grep -c -f $W/ids; ip -o link | grep -c -f $W/ends; iptables-save | grep -c 18093; pgrep -fc "^$V run"; ls /proc/$D/fd | wc -l; }
+F=$(ls /proc/$D/fd | wc -l); for i in $(seq 30); do C=$($V run -d --rm -p 18093:80 t sleep 60); echo $C; $V rm -f $C >/dev/null; $V run --rm t true; api http://x/containers/json >/dev/null; done > $W/ids; cut -c1-10 $W/ids | sed 's/^/ve/' > $W/ends
+until_ok eval '[ "$(left | tr "\n" " ")" = "0 0 0 0 0 0 $F " ]'; is "nothing is left after 60 runs" "$(left | tr '\n' ' ')" "0 0 0 0 0 0 $F "
+C=$($V run -d --name k1 -p 18094:80 t sleep 60); kill -9 $(sed 's/.*"shim":\([0-9]*\).*/\1/' $BLOODY_ROOT/containers/$C/state.json); until_ok eval '[ "$(state k1)" = exited ]'
+$V run -d --name k2 -p 18094:80 t sh -c 'mkdir /w; echo second > /w/index.html; exec httpd -f -h /w' >/dev/null; until_ok curl -sf -m1 --noproxy '*' http://127.0.0.1:18094/
+is "a killed shim's port rules give way" "$(curl -s -m2 --noproxy '*' http://127.0.0.1:18094/; iptables-save | grep -c 'dport 18094')" $'second\n2'
+kill -9 $(sed 's/.*"shim":\([0-9]*\).*/\1/' $BLOODY_ROOT/containers/$($V inspect k2 | grep -oE '"Id": "[0-9a-f]{64}' | cut -c8-)/state.json); until_ok eval '[ "$(state k2)" = exited ]'
+$V rm k1 k2 >/dev/null; is "and go with the container" "$(iptables-save | grep -c 'dport 18094')" 0
+
+# Exit codes as Docker documents them, and mistakes on the command line
+code() { "$@" >/dev/null 2>&1; echo $?; }
+is "125 for the engine, 126 for what cannot run, 127 for what is not there" "$(code $V run --rm --nosuch t; code $V run --rm --net nosuch t; code $V run --rm t /etc/passwd; code $V run -d --name e1 t /etc/passwd; code $V run --rm t nosuch; code $V run -d --name e2 t /no/such | tr '\n' ' ')" $'125\n125\n126\n126\n127\n127 '
+$V rm e1 e2 >/dev/null; $V run -d --name e3 t sleep 60 >/dev/null; is "the same for exec" "$(code $V exec e3 nosuch; code $V exec e3 /etc/passwd)" $'127\n126'
+$V create --name e4 t >/dev/null; is "one bad name does not stop the others" "$($V rm -f e3 nosuch e4 2>&1; echo $?; $V ps -aq)" $'e3\nbctl: no such container: nosuch\ne4\n1'
+has "a mistyped option" "$($V run --nmae x t 2>&1)" "unknown option: --nmae (did you mean --name?)"; has "a mistyped command" "$($V stpo x 2>&1)" "did you mean stop?"
+is "--rm=true is --rm" "$($V run --rm=true t echo hi 2>&1; $V ps -aq)" hi; has "--rm=no" "$($V run --rm=no t echo hi 2>&1)" "--rm takes no value: --rm=no"
+has "a bad time to stop" "$($V stop -t soon x 2>&1)" "-t needs a number of seconds, not soon"; has "a bad port" "$($V run --rm -p 80:99999 t 2>&1)" "ports go from 1 to 65535"
+
+# Tables and colours
+L=a-name-much-longer-than-the-column/for-it:latest; $V tag t $L; $V create --name long $L >/dev/null; $V create --name short t >/dev/null
+is "columns stay in line" "$($V ps -a | awk 'NR==1{at=index($0,"STATUS")} NR>1{print substr($0,at,7)}' | sort | uniq -c | tr -s ' ')" " 2 Created"
+onscreen() { script -qec "$1" /dev/null </dev/null | grep -c $'\x1b\\['; }
+is "colours only on a terminal, and not with NO_COLOR" "$($V ps -a | grep -c $'\x1b'; $V help | grep -c $'\x1b'; NO_COLOR=1 onscreen "$V ps -a"; TERM=xterm onscreen "$V ps -a")" $'0\n0\n0\n1'
+$V rm long short >/dev/null; $V rmi $L >/dev/null
 echo "$ok passed, $bad failed"; [ $bad -eq 0 ]
