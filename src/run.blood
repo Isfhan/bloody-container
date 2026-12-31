@@ -55,6 +55,15 @@ fn mount_tree(s: Spec, top: str) needs { Kernel, std.sys.Host } fails { Oops } {
     if lower.len() == 0 { mkdirs("${home_of(s.id)}/empty", 493)?; lower.push("${home_of(s.id)}/empty") }
     let opts = "lowerdir=${std.text.join(lower, ":")},upperdir=${home_of(s.id)}/upper,workdir=${home_of(s.id)}/work"
     if opts.len() > 4000 { fail Oops { msg: "the image has too many layers (${s.layers.len()})" } }
+    // At the end the kernel writes all of the disk's changes out, which takes far longer than a short program does. Files
+    // that are deleted then need not wait for that. The kernel marks such a tree and does not mount it a second time.
+    if s.auto_remove {
+        if exists("${home_of(s.id)}/work/work/incompat/volatile") {
+            fail Oops { msg: "container ${s.name} was to be deleted when it ended, so it cannot start again; delete it with: bctl rm ${s.name}" }
+        }
+        // Not known before Linux 5.10.
+        if (try do_mount("overlay", top, "overlay", MS_NODEV, "$opts,volatile")).is_ok() { return }
+    }
     do_mount("overlay", top, "overlay", MS_NODEV, opts)?
 }
 

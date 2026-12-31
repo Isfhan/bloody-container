@@ -4,8 +4,7 @@ What we want to do, in this order. These are plans, not promises. The [README](R
 
 ## Now
 
-1. The first release to download, for Windows, Linux and macOS
-2. Containers on a real Mac: trying them, and making published ports answer
+1. Containers on a real Mac: trying them, and making published ports answer
 
 ## Next
 

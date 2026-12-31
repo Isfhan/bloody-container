@@ -112,7 +112,8 @@
 <tr>
 <td><code>cp</code></td>
 <td>works</td>
-<td>no <code>-</code> for a tar on stdin or stdout; for a path in a volume the container must be running</td>
+<td>
+<code>-</code> stands for a tar on stdin or stdout; for a path in a volume the container must be running</td>
 </tr>
 <tr>
 <td><code>inspect</code></td>
@@ -362,7 +363,8 @@ that only ask a DNS server do not find them.</p>
 <code>RUN --mount</code> takes <code>type=cache</code> and <code>type=bind</code>, not secrets or SSH keys.</li>
 <li>
 <code>VOLUME</code> is remembered in the image, but running that image does not make a volume.</li>
-<li>Not supported: <code>ONBUILD</code>.</li>
+<li>
+<code>ONBUILD</code> is not supported. One in the image you start <code>FROM</code> is passed over without a word.</li>
 </ul>
 <h2 id="the-docker-command-itself">The docker command itself</h2>
 <p>You can also keep the real <code>docker</code> command and point it at this engine:</p>

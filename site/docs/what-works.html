@@ -106,15 +106,15 @@
 <tbody>
 <tr>
 <td>The engine and <code>bctl</code>, together in one file</td>
-<td>4.5 MB</td>
+<td>5.1 MB</td>
 </tr>
 <tr>
 <td>The desktop app, one file</td>
-<td>4.1 MB</td>
+<td>4.3 MB</td>
 </tr>
 <tr>
 <td>Memory the engine's background service uses when idle</td>
-<td>2.8 MB</td>
+<td>3.0 MB</td>
 </tr>
 <tr>
 <td>Memory each running container adds, besides your program</td>
@@ -126,15 +126,20 @@
 </tr>
 <tr>
 <td>The same, with a network</td>
-<td>189 ms</td>
+<td>23 ms</td>
+</tr>
+<tr>
+<td>The same, when 21 start one right after the other</td>
+<td>76 ms</td>
 </tr>
 </tbody>
 </table></div>
 <details>
 <summary>How we measured</summary>
 <br>
-<p>On 30 December 2026, on one laptop: Core i7-1165G7, WSL 2, kernel 5.15. Yours will differ. The times are for <code>bctl run --rm alpine true</code>, with
-<code>--net none</code> for the one without a network. Each is the middle one of 21 runs, with the image already there. On Windows, WSL uses memory of its own on top.</p>
+<p>On 31 December 2026, on one laptop, from its disk: Core i7-1165G7, WSL 2, kernel 5.15. Yours will differ. The times are for <code>bctl run --rm alpine true</code>, with
+<code>--net none</code> for the one without a network. Each is the middle one of 21 runs, half a second apart where there is a network, with the image already there.
+A container without <code>--rm</code> takes about 55 ms longer to end here, because Linux then writes its files to the disk. On Windows, WSL uses memory of its own on top.</p>
 </details>
 <p><strong>We have not compared it with Docker yet</strong>, so we do not say that it is faster.</p>
 

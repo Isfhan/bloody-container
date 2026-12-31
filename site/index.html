@@ -56,7 +56,7 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches && window.WebGL2Rend
     <div class="words">
       <p class="lead">Run your apps in containers, with the commands you know from Docker. Free, open source, and written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
       <p class="go"><a class="button" href="docs/">Get started</a><a class="quiet" href="#inside">See how it works</a></p>
-      <p class="small">It is early. Do not use it for important work yet. There is nothing to download so far: you build it yourself.</p>
+      <p class="small">It is early. Do not use it for important work yet. <a href="https://github.com/Isfhan/bloody-container/releases">Download the first version</a> for Windows, Linux or Mac.</p>
     </div>
   </section>
 
@@ -146,11 +146,11 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches && window.WebGL2Rend
 <section class="weigh" id="numbers">
   <h2>Small and light</h2>
   <table>
-    <tr><td>4.5 <b>MB</b></td><th scope="row">The whole engine<small>One file. The command is in it too.</small></th></tr>
-    <tr><td>2.8 <b>MB</b></td><th scope="row">Memory when it waits<small>The background service, with nothing to do.</small></th></tr>
+    <tr><td>5.1 <b>MB</b></td><th scope="row">The whole engine<small>One file. The command is in it too.</small></th></tr>
+    <tr><td>3.0 <b>MB</b></td><th scope="row">Memory when it waits<small>The background service, with nothing to do.</small></th></tr>
     <tr><td>0.65 <b>MB</b></td><th scope="row">Extra memory for each container<small>One small helper next to your program.</small></th></tr>
     <tr><td>6.3 <b>ms</b></td><th scope="row">To start, run and clean up a tiny container without a network<small>Middle of 21 runs of <code>bctl run --rm --net none alpine true</code></small></th></tr>
-    <tr><td>189 <b>ms</b></td><th scope="row">The same, with a network<small>Middle of 21 runs. Setting up the network takes longer.</small></th></tr>
+    <tr><td>23 <b>ms</b></td><th scope="row">The same, with a network<small>Middle of 21 runs, half a second apart. Without a pause between them it takes 76 ms.</small></th></tr>
   </table>
   <p>Measured on one laptop (Intel i7-1165G7, Windows with WSL 2), with the image already downloaded. We have not compared it with Docker, so we do not say it is faster.</p>
 </section>

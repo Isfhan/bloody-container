@@ -64,9 +64,13 @@ is "20 at once all run, each with its own address" "$($V ps | grep -c ' Up .* n[
 for i in $(seq 20); do $V rm -f n$i >/dev/null & W3="$W3 $!"; done; wait $W3
 
 # What runs leave behind
-left() { ls -A $BLOODY_ROOT/containers $BLOODY_ROOT/tmp 2>/dev/null | grep -vc -e : -e '^$'; grep -c $W /proc/mounts; ls -d /sys/fs/cgroup/{,*/}bloody/*/ 2>/dev/null | grep -E '/[0-9a-f]{64}/' | grep -c -f $W/ids; ip -o link | grep -c -f $W/ends; iptables-save | grep -c 18093; pgrep -fc "^$V run"; ls /proc/$D/fd | wc -l; }
+left() { ls -A $BLOODY_ROOT/containers $BLOODY_ROOT/tmp 2>/dev/null | grep -vc -e : -e '^$'; grep -c $W /proc/mounts; ls -d /sys/fs/cgroup/{,*/}bloody/*/ 2>/dev/null | grep -E '/[0-9a-f]{64}/' | grep -c -f $W/ids; ip -o link | grep -c -f $W/ends; iptables-save | grep -c 18093; for p in $(pgrep -f "^$V run"); do grep -qsz "^BLOODY_ROOT=$BLOODY_ROOT\$" /proc/$p/environ && echo $p; done | wc -l; ls /proc/$D/fd | wc -l; }
 F=$(ls /proc/$D/fd | wc -l); for i in $(seq 30); do C=$($V run -d --rm -p 18093:80 t sleep 60); echo $C; $V rm -f $C >/dev/null; $V run --rm t true; api http://x/containers/json >/dev/null; done > $W/ids; cut -c1-10 $W/ids | sed 's/^/ve/' > $W/ends
 until_ok eval '[ "$(left | tr "\n" " ")" = "0 0 0 0 0 0 $F " ]'; is "nothing is left after 60 runs" "$(left | tr '\n' ' ')" "0 0 0 0 0 0 $F "
+quick() { $V run "$@" t grep -c ' / overlay .*volatile' /proc/mounts; }
+is "only files that go at the end are not written out" "$(quick --rm; quick --name kept)" $'1\n0'; $V rm kept >/dev/null
+C=$($V run -d --rm --name gone t sleep 60); kill -9 $(sed 's/.*"shim":\([0-9]*\).*/\1/' $BLOODY_ROOT/containers/$C/state.json); until_ok eval '[ "$(state gone)" = exited ]'
+has "and such a container does not start twice" "$($V start gone 2>&1)" "delete it with: bctl rm gone"; $V rm -f gone >/dev/null
 C=$($V run -d --name k1 -p 18094:80 t sleep 60); kill -9 $(sed 's/.*"shim":\([0-9]*\).*/\1/' $BLOODY_ROOT/containers/$C/state.json); until_ok eval '[ "$(state k1)" = exited ]'
 $V run -d --name k2 -p 18094:80 t sh -c 'mkdir /w; echo second > /w/index.html; exec httpd -f -h /w' >/dev/null; until_ok curl -sf -m1 --noproxy '*' http://127.0.0.1:18094/
 is "a killed shim's port rules give way" "$(curl -s -m2 --noproxy '*' http://127.0.0.1:18094/; iptables-save | grep -c 'dport 18094')" $'second\n2'

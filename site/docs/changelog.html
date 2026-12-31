@@ -25,15 +25,16 @@
       <li><a href="how-it-works.html">How it works</a></li>
       <li><a href="what-works.html">What works, and what is missing</a></li>
       <li><a href="roadmap.html">Roadmap</a></li>
-      <li><a href="changelog.html" aria-current="page">Changelog</a><ul><li><a href="#unreleased">Unreleased</a></li></ul></li>
+      <li><a href="changelog.html" aria-current="page">Changelog</a><ul><li><a href="#010---31-december-2026">0.1.0 - 31 December 2026</a></li></ul></li>
       <li><a href="contributing.html">Help out</a></li>
       <li><a href="security.html">Security</a></li>
     </ul></nav>
   </details>
   <main id="main">
 <h1 id="changelog">Changelog</h1>
-<p>What changed for people who use Bloody Container. Nothing has been released yet, so all of it is under one heading.</p>
-<h2 id="unreleased">Unreleased</h2>
+<p>What changed for people who use Bloody Container.</p>
+<h2 id="010---31-december-2026">0.1.0 - 31 December 2026</h2>
+<p>The first version, for trying out.</p>
 <h3 id="engine">Engine</h3>
 <ul>
 <li>Runs, builds, pulls, loads and saves images; publishes ports; limits memory, CPU and processes</li>
@@ -65,6 +66,19 @@
 <code>.dockerignore</code>, heredocs, <code>RUN --mount</code>, <code>HEALTHCHECK</code>, <code>--target</code> and <code>--label</code> in builds</li>
 <li>Layers compressed with zstd</li>
 <li>Closing a terminal ends the program in it</li>
+<li>Pulls try again when the connection breaks or the registry is busy</li>
+<li>Dockerfiles are read as Docker reads them in more places: quotes, <code>${NAME:+x}</code>, several names in one <code>ARG</code>, <code>*</code> anywhere in a path, <code>FROM --platform</code>
+</li>
+<li>
+<code>docker.io/library/nginx</code> and <code>nginx</code> are one name, and <code>NAME:TAG@sha256:...</code> works</li>
+<li>
+<code>bctl cp</code> goes into a folder behind a link, and <code>-</code> stands for a tar on stdin or stdout</li>
+<li>Stopping a build with Ctrl-C ends it at once, and what an interrupted build or pull left is cleaned up</li>
+<li>Short programs with <code>--rm</code> run about ten times faster than before: Linux no longer writes files to the disk that are about to be deleted, and setting up the network takes less time</li>
+<li>Starting, stopping and removing the same container close together no longer starts it twice, loses a start or leaves a port taken</li>
+<li>Exit codes 125, 126 and 127 mean what they mean in Docker</li>
+<li>Help in groups, columns that stay in line, colours in a terminal, and "did you mean" for mistyped words</li>
+<li>An image archive can no longer make <code>bctl load</code> read files of your machine through a link</li>
 <li>The command is now called <code>bctl</code>; it was <code>bloody</code>
 </li>
 </ul>
@@ -77,6 +91,10 @@
 <code>bctl</code> works in a normal Windows or Mac terminal</li>
 <li>Install scripts for Windows, Linux and macOS</li>
 <li>"Clean up" also clears what a cancelled download left behind</li>
+<li>New colours in dark and light, with text that is easy to read in both</li>
+<li>A container that cannot start gives you the form back, with what you typed</li>
+<li>Cancelling a download that is waiting its turn works</li>
+<li>Buttons say so when the engine is away, and pages fill again when it is back</li>
 </ul>
 <h3 id="project">Project</h3>
 <ul>

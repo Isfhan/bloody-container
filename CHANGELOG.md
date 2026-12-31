@@ -1,8 +1,10 @@
 # Changelog
 
-What changed for people who use Bloody Container. Nothing has been released yet, so all of it is under one heading.
+What changed for people who use Bloody Container.
 
-## Unreleased
+## 0.1.0 - 31 December 2026
+
+The first version, for trying out.
 
 ### Engine
 
@@ -29,7 +31,7 @@ What changed for people who use Bloody Container. Nothing has been released yet,
 - `docker.io/library/nginx` and `nginx` are one name, and `NAME:TAG@sha256:...` works
 - `bctl cp` goes into a folder behind a link, and `-` stands for a tar on stdin or stdout
 - Stopping a build with Ctrl-C ends it at once, and what an interrupted build or pull left is cleaned up
-- Containers with a network start about ten times faster than before, unless many start in a row
+- Short programs with `--rm` run about ten times faster than before: Linux no longer writes files to the disk that are about to be deleted, and setting up the network takes less time
 - Starting, stopping and removing the same container close together no longer starts it twice, loses a start or leaves a port taken
 - Exit codes 125, 126 and 127 mean what they mean in Docker
 - Help in groups, columns that stay in line, colours in a terminal, and "did you mean" for mistyped words

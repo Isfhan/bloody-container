@@ -11,7 +11,7 @@ maintainers see it. Say what you did, what happened, and on which version (`bctl
 This is a small project, so we cannot promise how fast we answer, and we do not pay rewards. We will tell you what we find, and thank you by
 name in the fix if you like.
 
-Only the newest code on `main` gets fixes. There are no releases yet.
+Only the newest release and the newest code on `main` get fixes.
 
 ## What counts
 

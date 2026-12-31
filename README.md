@@ -52,11 +52,11 @@ It has its own images and containers, so you can keep Docker on the same compute
 
 ## Install
 
-There are two ways: download it, or build it yourself. **There is no release yet, so for now you need to [build it](#on-linux).**
+There are two ways: download it, or build it yourself. **It is a first version, for trying out.**
 
 ### Download
 
-Once there is a release, take the file for your computer from [Releases](https://github.com/Isfhan/bloody-container/releases) and unpack it.
+Take the file for your computer from [Releases](https://github.com/Isfhan/bloody-container/releases) and unpack it.
 Open a terminal in the unpacked folder and type the command. On Windows and macOS, it asks before each thing it does.
 
 | Your computer | File | Command |
@@ -217,19 +217,21 @@ use `bctl`.
 
 | What | Measured |
 |---|---|
-| The engine and `bctl`, together in one file | 4.5 MB |
-| The desktop app, one file | 4.1 MB |
-| Memory the engine's background service uses when idle | 2.8 MB |
+| The engine and `bctl`, together in one file | 5.1 MB |
+| The desktop app, one file | 4.3 MB |
+| Memory the engine's background service uses when idle | 3.0 MB |
 | Memory each running container adds, besides your program | about 0.65 MB |
 | Time to start, run and clean up a tiny container, without a network | 6.3 ms |
-| The same, with a network | 189 ms |
+| The same, with a network | 23 ms |
+| The same, when 21 start one right after the other | 76 ms |
 
 <details>
 <summary>How we measured</summary>
 <br>
 
-On 30 December 2026, on one laptop: Core i7-1165G7, WSL 2, kernel 5.15. Yours will differ. The times are for `bctl run --rm alpine true`, with
-`--net none` for the one without a network. Each is the middle one of 21 runs, with the image already there. On Windows, WSL uses memory of its own on top.
+On 31 December 2026, on one laptop, from its disk: Core i7-1165G7, WSL 2, kernel 5.15. Yours will differ. The times are for `bctl run --rm alpine true`, with
+`--net none` for the one without a network. Each is the middle one of 21 runs, half a second apart where there is a network, with the image already there.
+A container without `--rm` takes about 55 ms longer to end here, because Linux then writes its files to the disk. On Windows, WSL uses memory of its own on top.
 
 </details>
 
