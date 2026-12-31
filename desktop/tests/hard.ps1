@@ -10,7 +10,7 @@ function Use-Linux { wsl.exe -d $Distro -u root --exec env "BLOODY_ROOT=$Store" 
 function Start-Engine { Start-Process wsl.exe -WindowStyle Hidden -ArgumentList "-d $Distro -u root --exec env BLOODY_ROOT=$Store sh -c `"echo `$`$ > $Store/hard.pid; exec $Bctl daemon -H $Socket`"" }
 function Stop-Engine { Use-Linux sh -c 'kill $(cat "$BLOODY_ROOT/hard.pid")' }
 function Cpu { $p.Refresh(); $p.TotalProcessorTime.TotalMilliseconds }
-function Find-Only($text) { Send-Key 27; Set-Field 'Filter by name*' $text }
+function Find-Only($text) { [void](Wait-Text 'Filter by name*'); Start-Sleep -Milliseconds 300; Send-Key 27; Set-Field 'Filter by name*' $text }
 
 Start-Engine; Start-Sleep 2
 Start-App
@@ -37,13 +37,14 @@ Send-Key 0x21; Test-That 'Page Up goes up and stops following' (Wait-Text 'Go to
 Invoke-Press 'Go to newest'; Test-That 'and Go to newest comes back' (Wait-Text 'Following'); Invoke-Press 'Back to all containers'
 
 Find-Only 'flood'; Invoke-Press 'flood *'; Start-Sleep 3; $c = Cpu; Start-Sleep 5; "      a log of 2,000 lines a second: $([int]((Cpu) - $c)) ms of CPU in 5 s"
-Invoke-Press 'Terminal'; Start-Sleep 2; Send-Text 'seq 1 30000; echo the-end-$((40+2))'; Send-Key 13; $t = [Diagnostics.Stopwatch]::StartNew(); Start-Sleep 3
-Save-Shot "$Out\full-terminal.png"; Invoke-Press 'Back to all containers'
+Invoke-Press 'Terminal'; Start-Sleep 2; Send-Text 'seq 1 30000; echo the-end-$((40+2))'; Send-Key 13; Start-Sleep 3
+Save-Shot "$Out\full-terminal.png"; "      private with a full terminal: $($p.Refresh(); [int]($p.PrivateMemorySize64/1MB)) MB"; Invoke-Press 'Back to all containers'
 
 Find-Only 'many-1'; foreach ($i in 1..6) { Invoke-Press 'Start many-1' }; Start-Sleep 2
 Test-That 'six quick clicks are one start and no trouble' (-not (Get-All 'Could not*' | Select-Object -First 1))
 
-Find-Only 'many-2'; Invoke-Press 'many-2 *'; [void](Wait-Text 'Details'); Use-Linux $Bctl rm -f many-2 | Out-Null
+Use-Linux $Bctl run -d --name goner alpine sleep 1000 | Out-Null; Find-Only 'goner'; [void](Wait-Text 'goner *'); Invoke-Press 'goner *'
+Test-That 'the page of a new container opens' (Wait-Text 'Delete' 5000); Use-Linux $Bctl rm -f goner | Out-Null
 Test-That 'a container deleted elsewhere closes its page' (Wait-Text 'Filter by name*')
 Start-Sleep 1; Test-That 'without an error' (-not (Get-All 'Could not*' | Select-Object -First 1)); Send-Key 27
 

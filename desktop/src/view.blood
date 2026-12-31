@@ -330,3 +330,16 @@ test "every page draws in a small window and in a large one, with and without an
         }
     }
 }
+
+test "Esc clears the filter while it is being typed in" {
+    let s = State { link: .Up }
+    s.hear(.Boxes { list: [sample("a1", "web", "running"), sample("b2", "db", "exited")] })
+    let w = ui.Scene.open<Msg>(512, 1180.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Focus { id: FIND_FIELD() }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    w.input_with(mut s, .Commit { text: "db" }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.shown() == [1]
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.shown().len() == 2
+}
