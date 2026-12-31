@@ -172,7 +172,7 @@ fn find_program(name: str, env: Vec<str>) -> str needs { Kernel } fails { Oops }
         let .Ok(real) = try resolve_inside(p) else { continue }
         if lstat(real) is .Some(m) { if m.is_file() && (m.mode & 73) != 0 { return p } }
     }
-    fail Oops { msg: "exec: \"$name\": executable file not found in $$PATH" }
+    fail Oops { msg: "exec: \"$name\": executable file not found in $$PATH", code: 127 }
 }
 
 /// Gives up every power the container should not have, then becomes its program.
@@ -199,7 +199,7 @@ fn become_program(s: Spec, user: str, cwd: str, argv: Vec<str>, move env: Vec<st
     for sig in 1..65i32 { let _ = Kernel.signal(sig, 0) }
     let none: Vec<u64> = Vec.filled(16, 0)
     let _ = try Kernel.sigprocmask(2, none.view_of(), 0)
-    let _ = std.sys.ProcSys.execve(path, argv, env) catch { e => fail sys_oops("run ${argv[0]}", e) }
+    let _ = std.sys.ProcSys.execve(path, argv, env) catch { e => fail Oops { msg: "run ${argv[0]}: ${errno_text(e.code)}", code: if e.code == 2 { 127 } else { 126 } } }
 }
 
 fn log_piece(log: i32, stream: str, bytes: [u8]) needs { Kernel, std.sys.Host } {
@@ -288,8 +288,8 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
             }
             become_program(s, s.user, s.cwd, s.argv, s.env.clone())?
         }
-        if r is .Err(e) { let _ = try write_all(bad_w, std.bytes.of_str(e.msg)) }
-        Kernel.exit_now(127)
+        if r is .Err(e) { let _ = try write_all(bad_w, std.bytes.of_str(e.msg)); Kernel.exit_now(e.code.to_i32()) }
+        Kernel.exit_now(125)
     }
     for fd in [go_r, bad_w, out_w, err_w, in_r] { if fd >= 0 { shut(fd) } }
     state.pid = pid
@@ -304,10 +304,12 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
             locked() {
                 let net = lock_network()?
                 defer shut(net)
+                let all = all_containers()?
+                for o in all { let _ = try sweep_ports(o) }
                 if s.net == "bridge" {
                 ensure_bridge()?
                 let used: Vec<str> = []
-                for o in all_containers()? { if o.state.status == "running" { used.push(o.state.ip.clone()) } }
+                for o in all { if o.state.status == "running" { used.push(o.state.ip.clone()) } }
                 let (free, held) = lease_ip(used)?
                 ip = free
                 lease = held
@@ -362,11 +364,12 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
     let nets = state.nets.clone()
     if (try read_container(id)) is .Ok(now) { nets = now.state.nets.clone() }
     for p in nets { unplug(id, p.number) }
-    if lease >= 0 { unplug(id, 0); shut(lease) }
+    if lease >= 0 { if s.auto_remove { unplug_for_good(id, lease) } else { unplug(id, 0); shut(lease) } }
     let oom = was_oom_killed(id)
     drop_cgroup(id)
     shut(log)
-    let end: i32 = if why.is_empty() { code } else { 127 }
+    // As in Docker: 127 for a program that is not there, 126 for one that cannot run, 125 for anything else.
+    let end: i32 = if why.is_empty() || code == 126 || code == 127 { code } else { 125 }
     save_state(id, State { status: "exited", exit_code: end, oom_killed: oom, started: state.started, finished: std.time.wall_ns(), restarts: state.restarts })?
     if nets.len() > 0 { let on: Vec<str> = []; for p in nets { on.push(p.network.clone()) }; let _ = try locked() { refresh_names(on)? } }
     if why.is_empty() { container_event("die", s, .Some(end)) }
@@ -377,7 +380,7 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
         remove_tree(home_of(id))
         container_event("destroy", s, .None)
     }
-    if !why.is_empty() { fail Oops { msg: why, code: 127 } }
+    if !why.is_empty() { fail Oops { msg: why, code: end.to_u8() } }
     code
 }
 
@@ -389,13 +392,16 @@ fn write_file_in_place(path: str, text: str) needs { Kernel } fails { Oops } {
 }
 
 /// Runs a container with its output here and returns its exit code.
-pub fn start_here(id: str) -> i32 needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } { shim(id, true, -1)? }
+pub fn start_here(id: str) -> i32 needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
+    let mine = claim_to_start(id)?
+    defer shut(mine)
+    shim(id, true, -1)?
+}
 
 /// Starts a container in the background; returns once its program is running.
 pub fn start_detached(id: str) needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
     let c = read_container(id)?
     if c.state.is_up() { fail Oops { msg: "container ${c.spec.name} is already running" } }
-    let _ = try Kernel.unlink(z(stop_note(id)))
     let (r, w) = make_pipe()?
     let first = do_fork()?
     if first == 0 {
@@ -410,15 +416,27 @@ pub fn start_detached(id: str) needs { Kernel, std.sys.Host, std.sys.ProcSys } f
         let _ = try Kernel.dup2(w, keep)
         let _ = try Kernel.close_range(CLOSE_RANGE, 3, 8, 0)
         let _ = try Kernel.close_range(CLOSE_RANGE, 10, 0xffff_ffff, 0)
-        if (try shim(id, false, keep)) is .Err(e) { let _ = try write_all(keep, std.bytes.of_str(e.msg)); Kernel.exit_now(0) }
+        let went: Result<(), Oops> = try {
+            // Held until this process ends, so nobody starts or removes the container meanwhile.
+            let _ = claim_to_start(id)?
+            // Only now: until its old shim is gone, that must still find that it was stopped.
+            let _ = try Kernel.unlink(z(stop_note(id)))
+            // Started by a person, it may restart by itself as often as its policy says once more.
+            let s = read_container(id)?.state
+            if s.restarts > 0 { s.restarts = 0; save_state(id, s)? }
+            let _ = shim(id, false, keep)?
+        }
+        if went is .Err(e) { let _ = try write_all(keep, [e.code]); let _ = try write_all(keep, std.bytes.of_str(e.msg)); Kernel.exit_now(0) }
         let _ = try keep_going(id)
         Kernel.exit_now(0)
     }
     shut(w)
     let _ = wait_for(first)?
-    let said = std.text.from_utf8_lossy(read_rest(r, 4096)?)
+    // "+", or an exit code and what went wrong.
+    let said = read_rest(r, 4096)?
     shut(r)
-    if said != "+" { fail Oops { msg: if said.is_empty() { "the container's shim died" } else { said } } }
+    if said.len() == 0 { fail Oops { msg: "the container's shim died" } }
+    if said[0] != '+' { fail Oops { msg: std.text.from_utf8_lossy(said.view_of()[1..said.len()]), code: said[0] } }
 }
 
 /// Whether a container that has just stopped by itself should start again.
@@ -494,8 +512,8 @@ pub fn exec_in(name: str, argv: Vec<str>, user: str, cwd: str, extra_env: Vec<st
             for e in extra_env { set_env(mut env, e) }
             become_program(c.spec, if user.is_empty() { c.spec.user.clone() } else { user.clone() }, if cwd.is_empty() { c.spec.cwd.clone() } else { cwd.clone() }, argv, move env)?
         }
-        if r is .Err(e) { let _ = try write_all(bad_w, std.bytes.of_str(e.msg)) }
-        Kernel.exit_now(127)
+        if r is .Err(e) { let _ = try write_all(bad_w, std.bytes.of_str(e.msg)); Kernel.exit_now(e.code.to_i32()) }
+        Kernel.exit_now(126)
     }
     shut(bad_w)
     for fd in fds { shut(fd) }
@@ -503,7 +521,7 @@ pub fn exec_in(name: str, argv: Vec<str>, user: str, cwd: str, extra_env: Vec<st
     shut(bad_r)
     if console is .Some(t) { shut(t.inner); if why.is_empty() { t.relay(seat, -1, outer) } }
     let code = wait_for(outer)?
-    if !why.is_empty() { fail Oops { msg: why, code: 126 } }
+    if !why.is_empty() { fail Oops { msg: why, code: if code == 127 { 127 } else { 126 } } }
     code
 }
 

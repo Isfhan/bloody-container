@@ -350,14 +350,14 @@ fn check_request(mut r: Request, l: Leave) needs { Kernel, std.sys.Host } fails 
         r.binds[i].from = at
     }
     for b in r.binds {
-        for o in r.binds { apart(b, o, "this container")? }
-        for c in all { for o in c.spec.binds { apart(b, o, "container ${c.spec.name}")? } }
+        for o in r.binds { binds_apart(b, o, "this container")? }
+        for c in all { for o in c.spec.binds { binds_apart(b, o, "container ${c.spec.name}")? } }
     }
 }
 
 /// Mounting a folder follows its path anew at each start. A container that can write to a folder
 /// above it could put a link there that leads out of the allowed folders, so the two do not mix.
-fn apart(a: Bind, b: Bind, whose: str) fails { Oops } {
+fn binds_apart(a: Bind, b: Bind, whose: str) fails { Oops } {
     if a.from == b.from || !a.from.starts_with("/") || !b.from.starts_with("/") { return }
     if (!b.read_only && is_under(a.from, b.from)) || (!a.read_only && is_under(b.from, a.from)) {
         fail Oops { msg: "${a.from} cannot be mounted: $whose has ${b.from}, and one of the two is in the other and can be written to" }
@@ -481,7 +481,7 @@ test "paths from Windows, and folders in one another" {
     assert is_under("/a/b", "/a") && is_under("/a", "/a") && !is_under("/ab", "/a") && !is_under("/a", "/a/b")
     let (rw, ro) = (Bind { from: "/a", to: "/x" }, Bind { from: "/a", to: "/x", read_only: true })
     let sub = Bind { from: "/a/b", to: "/y", read_only: true }
-    assert (try apart(sub, rw, "x")).is_err() && (try apart(rw, sub, "x")).is_err() && (try apart(sub, ro, "x")).is_ok() && (try apart(rw, rw, "x")).is_ok()
+    assert (try binds_apart(sub, rw, "x")).is_err() && (try binds_apart(rw, sub, "x")).is_err() && (try binds_apart(sub, ro, "x")).is_ok() && (try binds_apart(rw, rw, "x")).is_ok()
 }
 
 test "values are hidden" { assert without_values(["A=b=c", "D="]) == ["A=(hidden)", "D=(hidden)"] }
