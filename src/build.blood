@@ -293,6 +293,8 @@ pub struct Plan {
     /// Stop after this stage.
     pub target: str = ""
     pub labels: Map<str, str> = Map.new()
+    /// What to call the image.
+    pub names: Vec<str> = []
 }
 
 /// Builds `file` with `dir` as its context and returns the image ID.
@@ -307,6 +309,7 @@ pub fn build_by(dir: str, file: str, plan: Plan) -> str needs { Kernel, std.sys.
     // So that a clean-up leaves the layers alone that no image has yet.
     let hold = busy_dir()?
     defer remove_tree(hold)
+    drop_dead_steps()?
     let context = std.sys.Fs.resolve(dir) catch { e => fail io_oops(e) }
     let hidden = ignore_for(context, file)?
     let reached = false
@@ -363,7 +366,20 @@ pub fn build_by(dir: str, file: str, plan: Plan) -> str needs { Kernel, std.sys.
         plan.labels.for_each { k, v => all.insert(k.clone(), v.clone()) }
         last.run.labels = .Some(all)
     }
-    last.finish()?
+    let id = last.finish()?
+    // While the build still counts as going on, or a clean-up could come between.
+    for n in plan.names { set_tag(n, id)? }
+    id
+}
+
+/// Whether a container is for a step of a build. One of an image called "build" has an image ID.
+fn is_step(c: Container) -> bool { c.spec.image == "build" && c.spec.image_id.is_empty() }
+
+/// Removes the containers of builds that were interrupted. A step's shim is the build itself.
+fn drop_dead_steps() needs { Kernel, std.sys.Host } fails { Oops } {
+    for c in all_containers()? {
+        if is_step(c) && c.state.shim > 0 && !exists("/proc/${c.state.shim}") { let _ = try remove_container(c.spec.id, true) }
+    }
 }
 
 /// The ARGs BuildKit fills in by itself.
@@ -632,6 +648,10 @@ fn run_step(s: Stage, argv: Vec<str>, scope: Vec<str>, binds: Vec<Bind>, net: st
     let home = home_of(id)
     defer remove_tree(home)
     let code = start_here(id)?
+    // The shim held signals back while it had things to clean up. 1 is SIG_UNBLOCK.
+    let mask: Vec<u64> = Vec.filled(16, 0)
+    for sig in [1u64, 2, 3, 15] { mask[0] = mask[0] | (1u64 << (sig - 1)) }
+    let _ = try Kernel.sigprocmask(1, mask.view_of(), 0)
     if code != 0 { fail Oops { msg: "Dockerfile line $line: the command failed with exit code $code" } }
     let tar_path = "$home/layer.tar"
     pack_layer("$home/upper", tar_path)?

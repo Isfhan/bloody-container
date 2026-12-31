@@ -23,6 +23,11 @@ What changed for people who use Bloody Container. Nothing has been released yet,
 - `.dockerignore`, heredocs, `RUN --mount`, `HEALTHCHECK`, `--target` and `--label` in builds
 - Layers compressed with zstd
 - Closing a terminal ends the program in it
+- Pulls try again when the connection breaks or the registry is busy
+- Dockerfiles are read as Docker reads them in more places: quotes, `${NAME:+x}`, several names in one `ARG`, `*` anywhere in a path, `FROM --platform`
+- `docker.io/library/nginx` and `nginx` are one name, and `NAME:TAG@sha256:...` works
+- `bctl cp` goes into a folder behind a link, and `-` stands for a tar on stdin or stdout
+- Stopping a build with Ctrl-C ends it at once, and what an interrupted build or pull left is cleaned up
 - The command is now called `bctl`; it was `bloody`
 
 ### Desktop app

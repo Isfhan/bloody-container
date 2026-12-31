@@ -278,14 +278,20 @@ pub fn tag_image(name: str, to: str) needs { Kernel, std.sys.Host } fails { Oops
 }
 
 /// Removes one name; the image goes with its last name, and layers go with their last image.
-pub fn remove_image(name: str) -> Vec<str> needs { Kernel, std.sys.Host } fails { Oops } {
+pub fn remove_image(name: str) -> Vec<str> needs { Kernel, std.sys.Host } fails { Oops } { remove_image_if(name, false)? }
+
+/// With `nameless`, does nothing if the image has a name by now or somebody may be about to give it one.
+fn remove_image_if(name: str, nameless: bool) -> Vec<str> needs { Kernel, std.sys.Host } fails { Oops } {
     let img = need_image(name)?
     for c in all_containers()? {
         if c.spec.image_id == img.id { fail Oops { msg: "container ${c.spec.name} uses image $name; remove it first" } }
     }
     let said: Vec<str> = []
+    let kept = false
     locked() {
         let tags = load_tags()?
+        kept = nameless && (names_of(img.id, tags).len() > 0 || others_busy()?)
+        if kept { return }
         if tags.contains(full_name(name)) {
             tags.remove(full_name(name))
             said.push("Untagged: ${full_name(name)}")
@@ -299,6 +305,7 @@ pub fn remove_image(name: str) -> Vec<str> needs { Kernel, std.sys.Host } fails 
             drop_layers()?
         }
     }?
+    if kept { return said }
     image_event(if said.len() > 0 && said[said.len() - 1].starts_with("Deleted") { "delete" } else { "untag" }, "sha256:${img.id}", full_name(name))
     said
 }

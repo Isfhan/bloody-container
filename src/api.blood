@@ -444,9 +444,8 @@ fn api_build(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.Ho
         for fd in 1..3i32 { let _ = Kernel.dup2(w, fd) catch { e => fail sys_oops("dup2", e) } }
         shut(w)
         shut(r)
-        let id = build_by(top, file, plan)?
-        for t in tags { set_tag(t, id)? }
-        id
+        plan.names = tags.clone()
+        build_by(top, file, plan)?
     } }?
     shut(w)
     let buf: Vec<u8> = Vec.filled(16384, 0)

@@ -137,12 +137,14 @@ $V rmi dup noend gnu >/dev/null 2>&1
 # What was cut short does not stay, and does not get in the way
 mkdir -p "$BLOODY_ROOT/images/$(printf '%064d' 7)" "$BLOODY_ROOT/tmp/4194303-abc"
 is "half an image does not stop the rest" "$($V images >/dev/null 2>&1; echo $?) $($V tag t gone; $V rmi gone >/dev/null 2>&1; echo $?) $($V system prune -f >/dev/null 2>&1; echo $?)" "0 0 0"
-printf 'FROM t\nRUN sleep 30\n' > "$W/df2"; $V build -f "$W/df2" "$C" >/dev/null 2>&1 & B=$!; until_ok eval '$V ps | grep -q build'; kill -9 $B; wait $B 2>/dev/null
+printf 'FROM t\nRUN sleep 30\n' > "$W/df3"; cp "$W/df3" "$W/df2"; $V build -f "$W/df2" "$C" >/dev/null 2>&1 & B=$!; until_ok eval '$V ps | grep -q build'; kill -9 $B; wait $B 2>/dev/null
 printf 'FROM t\nCOPY 1.txt /\n' | mk c; is "folders of what was killed go" "$(ls "$BLOODY_ROOT/tmp" | wc -l)" 0
+is "and their containers" "$($V ps -aq | wc -l)" 0
+$V build -f "$W/df3" "$C" >/dev/null 2>&1 & B=$!; until_ok eval '$V ps | grep -q build'; S=$SECONDS; kill -TERM $B; wait $B; is "a build that is told to stop does" "$? $((SECONDS-S < 20)) $($V ps -aq | wc -l)" "125 1 0"
 
 # Two at once
-printf 'FROM t\nRUN echo a > /first\nRUN sleep 2\nRUN cat /first > /last\n' > "$W/df2"; $V build -t slow -f "$W/df2" "$C" > "$W/slow" 2>&1 & B=$!; until_ok grep -q '^.3/4' "$W/slow"
-$V tag t gone; $V rmi gone >/dev/null; $V system prune -f >/dev/null 2>&1; wait $B; is "a clean-up during a build" "$? $(run slow cat /last)" "0 a"
+printf 'FROM t\nRUN echo a > /first\nRUN sleep 1\nRUN true\nRUN true 1\nRUN true 2\nRUN true 3\nRUN cat /first > /last\n' > "$W/df2"; $V build -t slow -f "$W/df2" "$C" > "$W/slow" 2>&1 & B=$!; until_ok grep -q '^.3/8' "$W/slow"
+$V tag t gone; $V rmi gone >/dev/null; while kill -0 $B 2>/dev/null; do $V system prune -f >/dev/null 2>&1; done; wait $B; is "a clean-up during a build" "$? $(run slow cat /last)" "0 a"
 for i in 1 2 3 4; do $V rmi -f slow >/dev/null 2>&1; done; $V save -o "$W/t.tar" t v >/dev/null; $V rmi v >/dev/null 2>&1; for i in 1 2 3 4; do $V load -i "$W/t.tar" >/dev/null 2>"$W/e$i" & done; $V system prune -f >/dev/null 2>&1; wait
 is "four loads and a clean-up" "$(cat "$W"/e[1-4]; run v cat /args)" "own|1-2|3|b a|"
 

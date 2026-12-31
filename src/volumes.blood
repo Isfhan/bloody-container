@@ -80,8 +80,11 @@ fn layers_size() -> u64 needs { Kernel, std.sys.Host } fails { Oops } {
 /// Removes every container that is not running and that `keep` does not want.
 pub fn prune_containers(keep: Container -> bool from { keep }) -> Freed needs { Kernel, std.sys.Host } fails { Oops } {
     let out = Freed {}
+    // The container of a build's step is not up yet just before it starts, nor any more while its
+    // layer is made.
+    let busy = others_busy()?
     for c in all_containers()? {
-        if c.state.is_up() || keep(c) { continue }
+        if c.state.is_up() || keep(c) || (busy && is_step(c)) { continue }
         let n = size_of("${home_of(c.spec.id)}/upper")
         if (try remove_container(c.spec.id, false)).is_ok() { out.names.push(c.spec.id.clone()); out.bytes += n }
     }
@@ -95,11 +98,10 @@ pub fn prune_images(all: bool) -> Freed needs { Kernel, std.sys.Host } fails { O
     let used: Set<str> = Set.new()
     for c in all_containers()? { used.insert(c.spec.image_id.clone()) }
     let tags = load_tags()?
-    // An image without a name may be about to get one.
-    let busy = others_busy()?
     for id in image_ids()? {
-        if used.contains(id) || (busy && names_of(id, tags).len() == 0) || (!all && names_of(id, tags).len() > 0) { continue }
-        if (try remove_image(id)) is .Ok(said) { for l in said { out.names.push(l.clone()) } }
+        let nameless = names_of(id, tags).len() == 0
+        if used.contains(id) || !(all || nameless) { continue }
+        if (try remove_image_if(id, nameless)) is .Ok(said) { for l in said { out.names.push(l.clone()) } }
     }
     locked() { drop_layers()? }?
     let after = layers_size()?
