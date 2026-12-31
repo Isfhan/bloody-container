@@ -7,9 +7,9 @@ fn images(s: State, k: Look, mut v: ui.View<Msg>) {
         let all: u64 = 0
         for p in s.pictures { all += p.Size }
         line(mut v, "sum", if s.pictures.len() > 0 { "${human(all)} in all" } else { "" }, .Fill, 12.5, ui.FACE_REGULAR, k.faint)
-        entry(mut v, k, "pull", "Image to get, such as nginx or postgres:17", s.pull, .Fixed { pt: 300.0 }) { move change => .Type { field: .Pull, change } }
+        entry(mut v, k, "pull", "Image to get, such as nginx or postgres:17", s.pull, .Fixed { pt: std.num.min(300.0, std.num.max(room_w(v) - 230.0, 120.0)) }) { move change => .Type { field: .Pull, change } }
         v.on_key(.Enter, ui.Mods {}, .Pull)
-        action(mut v, k, "get", "Get image", .Quiet, .Pull)
+        if s.pull.value.trim().is_empty() || s.link != .Up { asleep(mut v, k, "get", "Get image") } else { action(mut v, k, "get", "Get image", .Main, .Pull) }
     }
     if !s.error.is_empty() { trouble(s, k, mut v) }
     for id in s.busy.keys_view() {
@@ -20,13 +20,14 @@ fn images(s: State, k: Look, mut v: ui.View<Msg>) {
             let f = s.fetches.lookup(id) ?? Fetch {}
             line(mut v, "far", f.text(), .Hug, 12.5, ui.FACE_REGULAR, k.soft)
             bar(mut v, k, "bar", 180.0, f.share(), k.live)
-            action(mut v, k, "stop", "Cancel", .Quiet, .StopPull { id: id.clone() })
+            if f.ending { asleep(mut v, k, "stop", "Cancel") } else { action(mut v, k, "stop", "Cancel", .Quiet, .StopPull { id: id.clone() }) }
         }
     }
     if s.link != .Up || !s.pictured { nothing(mut v, k, if s.link == .Down { "The engine is not reachable" } else { "Asking the engine" }, s.why); return }
     if s.pictures.len() == 0 { nothing(mut v, k, "No images yet", "Type a name above, such as nginx, and choose Get image."); return }
-    v.row("columns", ui.Box { align: .Center, gap: 14.0, h: .Fixed { pt: 40.0 }, pad: ui.Insets { left: 12.0, right: 10.0 } }) { mut v =>
+    v.row("columns", ui.Box { align: .Center, gap: 14.0, h: .Fixed { pt: 44.0 }, pad: ui.Insets { left: 12.0, right: 10.0 } }) { mut v =>
         for c in [("Name", 0.0f32), ("ID", 130.0), ("Size", 90.0), ("Used by", 170.0), ("", 110.0)] {
+            if !(match c.0 { "ID" => room_w(v) >= 700.0, "Used by" => room_w(v) >= 560.0, _ => true }) { continue }
             line(mut v, c.0, c.0, if c.1 == 0.0 { .Fill } else { .Fixed { pt: c.1 } }, 11.5, ui.FACE_MEDIUM, k.faint)
         }
     }
@@ -44,7 +45,9 @@ fn bare(id: str) -> str { if id.starts_with("sha256:") { id[7..id.len()].clone()
 fn users_of(s: State, p: Picture) -> u64 {
     let n: u64 = 0
     for b in s.boxes {
-        let full: str = if b.image.contains(":") { b.image.clone() } else { "${b.image}:latest" }
+        // A colon before the last slash belongs to the registry's port: localhost:5000/shop
+        let from = b.image.rfind("/") ?? 0
+        let full: str = if b.image[from..b.image.len()].contains(":") { b.image.clone() } else { "${b.image}:latest" }
         for t in p.RepoTags { if t == full || t == b.image { n += 1; break } }
         // One started by its ID, or whose name another image has taken since.
         if b.image.len() >= 12 && bare(p.Id).starts_with(bare(b.image)) { n += 1 }
@@ -55,14 +58,14 @@ fn users_of(s: State, p: Picture) -> u64 {
 fn picture(s: State, k: Look, p: Picture, mut v: ui.View<Msg>) {
     let id = bare(p.Id)
     let name = name_of(p)
-    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(wash(k, 0.045)) })
+    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(wash(k, 0.06)) })
     let key = id.clone()
     v.row(key, ui.Box { align: .Center, gap: 14.0, h: .Fixed { pt: ROW_H }, pad: ui.Insets { left: 12.0, right: 10.0 }, style: st }) { mut v =>
         line(mut v, "name", name, .Fill, 13.5, ui.FACE_MEDIUM, k.ink)
-        line(mut v, "id", if id.len() > 12 { id[0..12].clone() } else { id.clone() }, .Fixed { pt: 130.0 }, 12.5, ui.FACE_REGULAR, k.soft)
+        if room_w(v) >= 700.0 { line(mut v, "id", if id.len() > 12 { id[0..12].clone() } else { id.clone() }, .Fixed { pt: 130.0 }, 12.5, ui.FACE_REGULAR, k.soft) }
         line(mut v, "size", human(p.Size), .Fixed { pt: 90.0 }, 12.5, ui.FACE_REGULAR, k.soft)
         let n = users_of(s, p)
-        line(mut v, "users", if n == 0 { "Nothing" } else if n == 1 { "1 container" } else { "$n containers" }, .Fixed { pt: 170.0 }, 12.5, ui.FACE_REGULAR, if n == 0 { k.faint } else { k.soft })
+        if room_w(v) >= 560.0 { line(mut v, "users", if n == 0 { "Nothing" } else if n == 1 { "1 container" } else { "$n containers" }, .Fixed { pt: 170.0 }, 12.5, ui.FACE_REGULAR, if n == 0 { k.faint } else { k.soft }) }
         v.row("tools", ui.Box { w: .Fixed { pt: 110.0 }, align: .Center, justify: .End, gap: 6.0 }) { mut v =>
             if s.busy.contains(id) { ui.kit.spinner(mut v, "wait", 14.0, k.soft); return }
             action(mut v, k, "run", "Run", .Quiet, .AskRun { image: if p.RepoTags.len() > 0 { p.RepoTags[0].clone() } else { id.clone() } })
@@ -74,7 +77,7 @@ fn picture(s: State, k: Look, p: Picture, mut v: ui.View<Msg>) {
 fn ask_unload(s: State, k: Look, mut v: ui.View<Msg>) {
     let name: str = "this image"
     for p in s.pictures { if bare(p.Id) == s.doomed_image { name = name_of(p) } }
-    ui.kit.dialog(mut v, "delete-image", true, "Delete $name?", k.kit, .Keep) { mut v =>
+    question(mut v, k, "delete-image", "Delete $name?") { mut v =>
         let words = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(k.soft) })
         v.text_box("t", "You can get it again later if it came from a registry. An image that a container still uses is not deleted.", .Fill, .Hug, words)
         v.row("choice", ui.Box { gap: 8.0, justify: .End }) { mut v =>
@@ -85,20 +88,21 @@ fn ask_unload(s: State, k: Look, mut v: ui.View<Msg>) {
 }
 
 fn run_form(s: State, k: Look, mut v: ui.View<Msg>) {
-    ui.kit.dialog(mut v, "run", true, "Run ${tame(s.run)}", k.kit, .Keep) { mut v =>
+    question(mut v, k, "run", "Run ${tame(s.run)}") { mut v =>
         asked(mut v, k, "name", "Name", "Leave empty for a made-up one", s.run_name, .Name)
         asked(mut v, k, "ports", "Ports", "8080:80", s.run_ports, .Ports)
         asked(mut v, k, "env", "Environment", "KEY=value OTHER=value", s.run_env, .Env)
         v.col("again", ui.Box { gap: 4.0 }) { mut v =>
             line(mut v, "n", "Start again when it ends", .Fill, 12.5, ui.FACE_MEDIUM, k.soft)
-            ui.kit.segments(mut v, "which", ["No", "If it failed", "Till I stop it", "Always"], s.run_again, 380.0, k.kit) { which => .Again { which } }
+            choose(mut v, k, "which", ["No", "If it failed", "Till I stop it", "Always"], s.run_again, 380.0) { which => .Again { which } }
         }
         if !s.run_why.is_empty() {
-            let bad = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(k.accent) })
+            let bad = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(k.red) })
             v.text_box("why", s.run_why, .Fill, .Hug, bad)
         }
-        let same = v.style(ui.Style { font: ui.Font { size_pt: 12.0, face: ui.FACE_MONO }, color: .Some(k.soft), bg: .Some(k.ground), radius: 6.0, pad: ui.Insets.xy(10.0, 8.0) })
-        v.text_box("same", tame(s.run_command()), .Fill, .Hug, same)
+        let same = v.style(ui.Style { font: ui.Font { size_pt: 12.0, face: ui.FACE_MONO }, color: .Some(k.soft) })
+        let box = v.style(ui.Style { bg: .Some(k.well), border_w: 1.0, border: .Some(k.rule), radius: 6.0 })
+        v.col("same", ui.Box { pad: ui.Insets.xy(10.0, 8.0), style: box }) { mut v => v.text_box("t", tame(s.run_command()), .Fill, .Hug, same) }
         v.row("choice", ui.Box { gap: 8.0, justify: .End }) { mut v =>
             action(mut v, k, "keep", "Cancel", .Quiet, .Keep)
             action(mut v, k, "go", "Run", .Main, .Run)
@@ -137,4 +141,12 @@ test "an image is run and deleted from its row" {
     let panel = ui.key("root").child("delete-image").child("center").child("middle").child("panel")
     w.input_with(mut s, .Activate { id: panel.child("choice").child("go") }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
     assert s.jobs.len() == 1 && s.jobs[0].act == .Unload
+}
+
+test "an image from a registry with a port counts as used" {
+    let s = State {}
+    let b = sample("a1", "shop", "running")
+    b.Image = "localhost:5000/shop"
+    s.hear(.Boxes { list: [b] })
+    assert users_of(s, Picture { Id: "sha256:abc", RepoTags: ["localhost:5000/shop:latest"] }) == 1
 }

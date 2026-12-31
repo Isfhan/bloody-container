@@ -2,27 +2,53 @@
 /// one red drop. Red marks what is selected and what destroys; everything else is steel.
 namespace desk
 
+/// Every colour of the app, as 0xRRGGBB. The test below measures these very numbers.
+/// From the bottom up: `well` is what you type in or read from, `ground` the page, `panel` the side bar,
+/// `raised` a card, `sheet` a question over the page, `button` and `chosen` what can be pressed or is selected.
+/// `edge` goes round fields, `rule` between things. `accent` is a fill; `red` is the same red for signs and words.
+@derive(Copy)
+pub struct Tones {
+    pub well: u32, pub ground: u32, pub panel: u32, pub raised: u32, pub sheet: u32, pub button: u32, pub chosen: u32, pub rule: u32, pub edge: u32
+    pub ink: u32, pub soft: u32, pub faint: u32, pub accent: u32, pub on_accent: u32, pub red: u32, pub live: u32, pub steel: u32, pub wait: u32
+}
+
+pub fn tones(light: bool) -> Tones {
+    if light {
+        Tones {
+            well: 0xffffff, ground: 0xeaf0f3, panel: 0xdce4e9, raised: 0xf5f8f9, sheet: 0xf5f8f9, button: 0xffffff, chosen: 0xc6d3da, rule: 0xb3c2ca, edge: 0x6b8490,
+            ink: 0x0f1c24, soft: 0x35525f, faint: 0x466070, accent: 0xc20d26, on_accent: 0xffffff, red: 0xb00c22, live: 0x00705c, steel: 0x4a6b7a, wait: 0x7a4d00,
+        }
+    } else {
+        Tones {
+            well: 0x081118, ground: 0x0b161d, panel: 0x10212b, raised: 0x10212b, sheet: 0x162b37, button: 0x24404e, chosen: 0x24404e, rule: 0x2b434f, edge: 0x65838f,
+            ink: 0xe9f0f3, soft: 0xa9bcc7, faint: 0x8fa5b1, accent: 0xc20d26, on_accent: 0xffffff, red: 0xff7a88, live: 0x35cfae, steel: 0x8fb0c0, wait: 0xf0b64a,
+        }
+    }
+}
+
 @derive(Copy)
 pub struct Look {
-    pub kit: ui.tokens.Theme
-    pub ground: ui.Color, pub panel: ui.Color, pub raised: ui.Color, pub rule: ui.Color
+    pub well: ui.Color, pub ground: ui.Color, pub panel: ui.Color, pub raised: ui.Color, pub sheet: ui.Color, pub button: ui.Color, pub chosen: ui.Color, pub rule: ui.Color, pub edge: ui.Color
     pub ink: ui.Color, pub soft: ui.Color, pub faint: ui.Color
-    pub accent: ui.Color, pub on_accent: ui.Color, pub live: ui.Color, pub steel: ui.Color, pub wait: ui.Color
+    pub accent: ui.Color, pub on_accent: ui.Color, pub red: ui.Color, pub live: ui.Color, pub steel: ui.Color, pub wait: ui.Color
 }
 
 fn rgb(v: u32) -> ui.Color { ui.Color.from_rgb(v, 1.0) }
 
 pub fn look(light: bool) -> Look {
+    let t = tones(light)
+    Look {
+        well: rgb(t.well), ground: rgb(t.ground), panel: rgb(t.panel), raised: rgb(t.raised), sheet: rgb(t.sheet), button: rgb(t.button), chosen: rgb(t.chosen), rule: rgb(t.rule), edge: rgb(t.edge),
+        ink: rgb(t.ink), soft: rgb(t.soft), faint: rgb(t.faint), accent: rgb(t.accent), on_accent: rgb(t.on_accent), red: rgb(t.red), live: rgb(t.live), steel: rgb(t.steel), wait: rgb(t.wait),
+    }
+}
+
+/// The terminal's sixteen colours, in the usual order: black, red, green, yellow, blue, magenta, cyan, white, then the bright ones.
+pub fn sixteen(light: bool) -> [u32; 16] {
     if light {
-        Look {
-            kit: .Light, ground: rgb(0xf3f6f8), panel: rgb(0xe3e9ed), raised: rgb(0xffffff), rule: rgb(0xd0d9e0),
-            ink: rgb(0x18212a), soft: rgb(0x4a5866), faint: rgb(0x5f6e7c), accent: rgb(0xc4112c), on_accent: rgb(0xffffff), live: rgb(0x14804f), steel: rgb(0x5c6b78), wait: rgb(0x8a5a00),
-        }
+        [0x0f1c24, 0xb00c22, 0x00705c, 0x7a4d00, 0x1d5fa8, 0x84358f, 0x0b6577, 0x566f7b, 0x4a6472, 0xc20d26, 0x007a63, 0x8a5700, 0x2a6fc0, 0x9a45a6, 0x0d7387, 0x35525f]
     } else {
-        Look {
-            kit: .Dark, ground: rgb(0x161c22), panel: rgb(0x1d252d), raised: rgb(0x222c35), rule: rgb(0x33404c),
-            ink: rgb(0xe9eef2), soft: rgb(0xafbbc6), faint: rgb(0x8b9aa8), accent: rgb(0xf0405a), on_accent: rgb(0x20060b), live: rgb(0x47c78b), steel: rgb(0xa3b3c1), wait: rgb(0xe0a93b),
-        }
+        [0x5a7684, 0xff7a88, 0x35cfae, 0xf0b64a, 0x7db4e8, 0xd59be0, 0x5fd0d8, 0xc6d3da, 0x7a96a3, 0xff9ba6, 0x6fe3c8, 0xf8cd7c, 0xa3cdf5, 0xe5bbec, 0x93e2e8, 0xf3f7f9]
     }
 }
 
@@ -38,7 +64,7 @@ fn wash(k: Look, amount: f32) -> ui.Color { ui.Color.over_srgb(k.ground, k.ink, 
 /// A square button with a picture; `label` is what a screen reader says.
 fn tool(mut v: ui.View<Msg>, k: Look, key: str, symbol: str, label: str, ink: ui.Color, move msg: Msg) {
     v.stack(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 } }) { mut v =>
-        let st = v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(k.ink.with_alpha(0.06)), pressed_bg: .Some(k.ink.with_alpha(0.12)), focus_for: v.scope_id().child("press") })
+        let st = v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(k.ink.with_alpha(0.1)), pressed_bg: .Some(k.ink.with_alpha(0.18)), focus_for: v.scope_id().child("press") })
         v.button_box("press", "", .Fill, .Fill, st, move msg)
         v.describe_label(label)
         v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -52,7 +78,7 @@ fn tool(mut v: ui.View<Msg>, k: Look, key: str, symbol: str, label: str, ink: ui
 
 /// A button with words. The red one destroys.
 fn action(mut v: ui.View<Msg>, k: Look, key: str, words: str, weight: Weight, move msg: Msg) {
-    let bg = match weight { .Quiet => k.raised, .Main => k.ink, .Danger => k.accent }
+    let bg = match weight { .Quiet => k.button, .Main => k.ink, .Danger => k.accent }
     let ink = match weight { .Quiet => k.ink, .Main => k.ground, .Danger => k.on_accent }
     let st = v.style(ui.Style {
         bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(bg, ink, 0.1)), pressed_bg: .Some(ui.Color.over_srgb(bg, ink, 0.2)), color: .Some(ink)
@@ -63,29 +89,185 @@ fn action(mut v: ui.View<Msg>, k: Look, key: str, words: str, weight: Weight, mo
 
 /// A single-line field. `id` is where it sits, for its focus ring.
 fn entry(mut v: ui.View<Msg>, k: Look, key: str, hint: str, f: ui.TextField, w: ui.Sizing, send: (move ui.FieldChange) -> Msg) {
-    let st = v.style(ui.Style { bg: .Some(k.raised), color: .Some(if f.value.is_empty() { k.faint } else { k.ink }), caret_ink: .Some(k.ink), border_w: 1.0, border: .Some(k.rule), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child(key) })
+    let st = v.style(ui.Style { bg: .Some(k.well), color: .Some(if f.value.is_empty() { k.faint } else { k.ink }), caret_ink: .Some(k.red), border_w: 1.0, border: .Some(k.edge), hover_border: .Some(k.soft), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child(key) })
     v.text_field(key, hint, f, ui.FieldSpec { w, h: .Fixed { pt: 32.0 }, style: st }) { move change => send(move change) }
 }
 
+/// A button that has nothing to do now. It keeps its place, so nothing jumps when it wakes up.
+fn asleep(mut v: ui.View<Msg>, k: Look, key: str, words: str) {
+    let st = v.style(ui.Style { border_w: 1.0, border: .Some(k.rule), radius: 6.0 })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+        v.describe(ui.DISABLED, "")
+        line(mut v, "t", words, .Hug, 13.0, ui.FACE_MEDIUM, k.faint)
+    }
+}
+
+/// One of a few. The chosen one is lighter and has the red line under it, so it does not rest on colour alone.
+fn choose(mut v: ui.View<Msg>, k: Look, key: str, labels: Vec<str>, now: u64, width: f32, pick: |u64| -> Msg) {
+    let track = v.style(ui.Style { bg: .Some(k.well), border_w: 1.0, border: .Some(k.rule), radius: 7.0 })
+    let each = (width - 6.0) / labels.len().to_f32()
+    v.row(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 32.0 }, pad: ui.Insets.all(3.0), style: track }) { mut v =>
+        for i in 0..labels.len() {
+            v.stack(labels[i], ui.Box { w: .Fixed { pt: each }, h: .Fill }) { mut v =>
+                let here = i == now
+                let st = v.style(ui.Style {
+                    bg: .Some(if here { k.chosen } else { ui.Color.clear() }), hover_bg: .Some(if here { ui.Color.over_srgb(k.chosen, k.ink, 0.08) } else { k.ink.with_alpha(0.07) })
+                    color: .Some(if here { k.ink } else { k.soft }), radius: 5.0, font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center), pad: ui.Insets.xy(4.0, 2.0), focus_for: v.scope_id().child("press")
+                })
+                v.button_box("press", labels[i], .Fill, .Fill, st, pick(i))
+                if here {
+                    v.describe(ui.SELECTED, "")
+                    v.col("mark", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                        v.decorative()
+                        v.spacer("s", .Fill, .Fill)
+                        let red = v.style(ui.Style { bg: .Some(k.red), radius: 1.0 })
+                        v.rect("line", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 2.0 }, style: red })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A question or a form over the page. Esc and a click beside it both mean no.
+fn question(mut v: ui.View<Msg>, k: Look, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
+    let veil = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(4u8, 10u8, 14u8, 0.6)) })
+    v.stack(key, ui.Box { style: veil, w: .Fill, h: .Fill }) { mut v =>
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: clear })
+        v.on_click(.Keep)
+        v.decorative()
+        v.col("center", ui.Box.fill()) { mut v =>
+            v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
+            v.row("middle", ui.Box { justify: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(k.sheet), border_w: 1.0, border: .Some(k.edge), radius: 10.0, pad: ui.Insets.all(20.0) })
+                v.col("panel", ui.Box { style: st, max_w: 440.0, gap: 14.0 }) { mut v =>
+                    v.describe_dialog()
+                    v.key(.Escape, ui.Mods {}, .Keep)
+                    let big = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(k.ink) })
+                    v.text_box("title", title, .Fill, .Hug, big)
+                    body(mut v)
+                }
+            }
+            v.spacer("bottom", .Fixed { pt: 0.0 }, .Fill)
+        }
+    }
+}
+
+/// A name, a large number and a note, all standing on one line. Text sits higher in its box the larger it is.
+fn figure(mut v: ui.View<Msg>, k: Look, name: str, now: str, note: str) {
+    v.row("words", ui.Box { align: .End, gap: 12.0 }) { mut v =>
+        low(mut v, "name", name, .Hug, 13.0, ui.FACE_MEDIUM, k.soft)
+        line(mut v, "now", now, .Hug, 24.0, ui.FACE_SEMIBOLD, k.ink)
+        low(mut v, "note", note, .Fill, 12.5, ui.FACE_REGULAR, k.faint)
+    }
+}
+
+fn low(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, pt: f32, face: u8, ink: ui.Color) {
+    v.col(key, ui.Box { w, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: (24.0 - pt) * 0.335 } }) { mut v => line(mut v, "t", text, w, pt, face, ink) }
+}
+
+/// Signs of the side bar, drawn here because no icon font has them: a container with its ribs, the layers
+/// of an image, a drum for a volume, and a broom. They look the same on every system.
+@derive(Copy, Eq) enum Glyph { Crate, Layers, Drum, Broom }
+
+fn glyph(mut v: ui.View<Msg>, key: str, g: Glyph, ink: ui.Color) {
+    v.canvas(key, ui.Size { w: 16.0, h: 16.0 }) { mut c, _t =>
+        let (x, y) = (c.bounds.x, c.bounds.y)
+        let st = ui.canvas.StrokeStyle { width: 1.4, ink, caps: 1u32 }
+        let lines: Vec<(f32, f32, f32, f32)> = match g {
+            .Crate => [(1.0, 3.5, 15.0, 3.5), (15.0, 3.5, 15.0, 12.5), (15.0, 12.5, 1.0, 12.5), (1.0, 12.5, 1.0, 3.5), (4.5, 6.0, 4.5, 10.0), (8.0, 6.0, 8.0, 10.0), (11.5, 6.0, 11.5, 10.0)]
+            .Layers => [(8.0, 1.5, 15.0, 5.0), (15.0, 5.0, 8.0, 8.5), (8.0, 8.5, 1.0, 5.0), (1.0, 5.0, 8.0, 1.5), (1.0, 8.2, 8.0, 11.7), (8.0, 11.7, 15.0, 8.2), (1.0, 11.4, 8.0, 14.9), (8.0, 14.9, 15.0, 11.4)]
+            .Drum => [(2.0, 3.6, 2.0, 12.4), (14.0, 3.6, 14.0, 12.4)]
+            .Broom => [(14.5, 1.5, 8.6, 7.4), (6.2, 5.8, 10.2, 9.8), (6.2, 5.8, 1.2, 10.4), (10.2, 9.8, 5.6, 14.8), (1.2, 10.4, 5.6, 14.8), (7.6, 7.2, 2.7, 11.9), (8.8, 8.4, 4.1, 13.3)]
+        }
+        for l in lines { c.line(ui.canvas.Pt.new(x + l.0, y + l.1), ui.canvas.Pt.new(x + l.2, y + l.3), st) }
+        if g == .Drum {
+            for b in [(3.6f32, 0.4f32), (3.6, 6.8), (8.0, 11.2), (12.4, 15.6)] { c.quad_bezier(ui.canvas.Pt.new(x + 2.0, y + b.0), ui.canvas.Pt.new(x + 8.0, y + b.1), ui.canvas.Pt.new(x + 14.0, y + b.0), st) }
+        }
+    }
+    v.decorative()
+}
+
 /// Readings as the ribs of a container's wall, newest on the right. A second each; a slot with
-/// no reading yet is a stub.
+/// no reading yet is a stub. Tall ones are pale below a full cap, so that a steady high value reads as a line and not as a block.
 fn ribs(mut v: ui.View<Msg>, k: Look, key: str, w: f32, h: f32, pitch: f32, values: Vec<f32>, top: f32, ink: ui.Color) {
     let stub = k.rule
+    let pale = ink.with_alpha(0.3)
     let slots = std.num.min(std.num.max(w / pitch, 1.0).to_u64(), KEPT)
     let have = values.len()
     v.canvas(key, ui.Size { w, h }) { mut c, _t =>
         let r = c.bounds
         let foot = r.y + r.h
+        if h > 100.0 { for part in [0.0f32, 0.5] { c.line(ui.canvas.Pt.new(r.x, r.y + r.h * part + 0.5), ui.canvas.Pt.new(r.x + r.w, r.y + r.h * part + 0.5), ui.canvas.StrokeStyle { width: 1.0, ink: stub }) } }
         for i in 0..slots {
             let x = r.x + r.w - (i.to_f32() + 0.5) * pitch
-            c.line(ui.canvas.Pt.new(x, foot), ui.canvas.Pt.new(x, foot - 2.0), ui.canvas.StrokeStyle { width: pitch * 0.6, ink: stub })
-            if i < have && top > 0.0 {
-                let share = std.num.min(values[have - 1 - i] / top, 1.0)
-                if share > 0.0 { c.line(ui.canvas.Pt.new(x, foot), ui.canvas.Pt.new(x, foot - std.num.max(share * r.h, 2.0)), ui.canvas.StrokeStyle { width: pitch * 0.6, ink }) }
-            }
+            if i >= have || top <= 0.0 { c.line(ui.canvas.Pt.new(x, foot), ui.canvas.Pt.new(x, foot - 2.0), ui.canvas.StrokeStyle { width: pitch * 0.6, ink: stub }); continue }
+            let tall = std.num.max(std.num.min(values[have - 1 - i] / top, 1.0) * r.h, 2.0)
+            let cap = std.num.min(tall, if h > 30.0 { 3.0 } else { tall })
+            if tall > cap { c.line(ui.canvas.Pt.new(x, foot), ui.canvas.Pt.new(x, foot - tall + cap), ui.canvas.StrokeStyle { width: pitch * 0.66, ink: pale }) }
+            c.line(ui.canvas.Pt.new(x, foot - tall + cap), ui.canvas.Pt.new(x, foot - tall), ui.canvas.StrokeStyle { width: pitch * 0.66, ink })
         }
     }
 }
 
 fn highest(values: Vec<f32>, least: f32) -> f32 { let top = least; for x in values { if x > top { top = x } }; top }
 fn latest(values: Vec<f32>) -> f32 { if values.len() == 0 { 0.0 } else { values[values.len() - 1] } }
+
+/// `b` laid over `a`, as a hover or a press does it.
+fn over(a: u32, b: u32, share: f64) -> u32 {
+    let out: u32 = 0
+    for s in [16u32, 8, 0] { out = (out << 8) | (((a >> s) & 255).to_f64() * (1.0 - share) + ((b >> s) & 255).to_f64() * share + 0.5).to_u32() }
+    out
+}
+
+test "every word can be read, and every sign can be seen, in both sets of colours" {
+    let bad = ""
+    for light in [true, false] {
+        let t = tones(light)
+        let words: Vec<(str, u32, u32)> = []
+        for g in [("well", t.well), ("ground", t.ground), ("panel", t.panel), ("raised", t.raised), ("sheet", t.sheet)] {
+            for i in [("ink", t.ink), ("soft", t.soft), ("faint", t.faint), ("red", t.red), ("live", t.live), ("wait", t.wait)] { words.push(("${i.0} on ${g.0}", i.1, g.1)) }
+        }
+        // As the buttons are when the mouse is over them, and when they are pressed.
+        for share in [0.0f64, 0.1, 0.2] {
+            words.push(("a button $share", t.ink, over(t.button, t.ink, share)))
+            words.push(("the red button $share", t.on_accent, over(t.accent, t.on_accent, share)))
+            words.push(("the main button $share", t.ground, over(t.ink, t.ground, share)))
+        }
+        words.push(("the chosen tab", t.ink, over(t.chosen, t.ink, 0.08)))
+        words.push(("a row under the mouse", t.soft, over(t.ground, t.ink, 0.06)))
+        words.push(("an error", t.ink, over(t.ground, t.accent, 0.16)))
+        for w in words { if !ui.tokens.meets_aa(w.1, w.2) { bad.push("${w.0} light=$light ${ui.tokens.contrast_ratio(w.1, w.2)}\n") } }
+        for g in [t.well, t.ground, t.raised, t.sheet] {
+            for i in [("edge", t.edge), ("steel", t.steel), ("live", t.live), ("wait", t.wait), ("red", t.red)] { if !ui.tokens.meets_aa_large(i.1, g) { bad.push("${i.0} light=$light ${ui.tokens.contrast_ratio(i.1, g)}\n") } }
+        }
+        if !ui.tokens.meets_aa_large(t.red, t.chosen) { bad.push("the red line light=$light\n") }
+        let colours = sixteen(light)
+        for i in 0..16 { let least: f32 = if i == 0 || i == 8 { 3.0 } else { 4.5 }; if ui.tokens.contrast_ratio(colours[i], t.well) < least { bad.push("terminal $i light=$light ${ui.tokens.contrast_ratio(colours[i], t.well)}\n") } }
+    }
+    assert bad == ""
+}
+
+/// A colour as someone sees it who has no green cones, or no red ones (Machado and others, 2009).
+fn seen(c: u32, no_red: bool) -> [f64; 3] {
+    let m: [f64; 9] = if no_red { [0.152286, 1.052583, -0.204868, 0.114503, 0.786281, 0.099216, -0.003882, -0.048116, 1.051998] } else { [0.367322, 0.860646, -0.227968, 0.280085, 0.672501, 0.047413, -0.011820, 0.042940, 0.968881] }
+    let p: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3 { let x = ((c >> (16 - 8 * i.to_u32())) & 255).to_f64() / 255.0; p[i] = if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) } }
+    [m[0] * p[0] + m[1] * p[1] + m[2] * p[2], m[3] * p[0] + m[4] * p[1] + m[5] * p[2], m[6] * p[0] + m[7] * p[1] + m[8] * p[2]]
+}
+
+test "running, waiting and red stay apart for the colour-blind" {
+    for light in [true, false] {
+        let t = tones(light)
+        for no_red in [true, false] {
+            for pair in [(t.live, t.wait), (t.live, t.red), (t.wait, t.red)] {
+                let (a, b) = (seen(pair.0, no_red), seen(pair.1, no_red))
+                // In even steps for the eye: the cube root of the light in each channel.
+                let far = 0.0f64
+                for i in 0..3 { let d = std.f64.cbrt(std.num.max(a[i], 0.0)) - std.f64.cbrt(std.num.max(b[i], 0.0)); far += d * d }
+                assert far > 0.01
+            }
+        }
+    }
+}
