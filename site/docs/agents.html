@@ -139,6 +139,7 @@ that you build from.</li>
 <li>A folder and a folder inside it cannot be mounted at the same time if one of them can be written to. The inner one could be swapped for a link that leads out.</li>
 <li>
 <code>compose_up</code> works from a private copy of your compose file. If the file has an <code>env_file</code>, going from the assistant to <code>bctl compose up</code> and back makes the containers anew once.</li>
+<li>With <code>--allow-write</code> it can start any container that you made, also one that you gave more rights. It cannot run commands in that one.</li>
 <li>A stopped or cancelled <code>run_container</code> leaves its container there. Cancelling a command in a container stops that command.</li>
 <li>This is as new as the rest of Bloody Container, and nobody has audited it. See <a href="security.html">Security</a>.</li>
 </ul>

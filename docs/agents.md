@@ -91,6 +91,7 @@ bctl mcp --allow-write --allow-path /home/me/shop
   that you build from.
 - A folder and a folder inside it cannot be mounted at the same time if one of them can be written to. The inner one could be swapped for a link that leads out.
 - `compose_up` works from a private copy of your compose file. If the file has an `env_file`, going from the assistant to `bctl compose up` and back makes the containers anew once.
+- With `--allow-write` it can start any container that you made, also one that you gave more rights. It cannot run commands in that one.
 - A stopped or cancelled `run_container` leaves its container there. Cancelling a command in a container stops that command.
 - This is as new as the rest of Bloody Container, and nobody has audited it. See [Security](../SECURITY.md).
 
