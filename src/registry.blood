@@ -120,9 +120,48 @@ fn call(mut s: Session, method: str, url: str, kind: str, body: Vec<u8>) -> Answ
     fail Oops { msg: "${s.r.host} does not answer" }
 }
 
-/// GETs `url` into the file `to`, following redirects, and returns the SHA-256 of the body.
-/// Logs in when the registry first asks for it.
+/// Where a redirect from `at` to `next` leads: "/x" is on the machine that said so.
+fn follow(at: str, next: str) -> str {
+    if next.contains("://") { return next.clone() }
+    let start = (at.find("://") ?? return next.clone()) + 3
+    if next.starts_with("//") { return "${at[0..start - 2]}$next" }
+    let end = at.find_from("/", start) ?? at.len()
+    if next.starts_with("/") { return "${at[0..end]}$next" }
+    let bare = at[0..at.find("?") ?? at.len()].clone()
+    "${bare[0..end]}${split_name(bare[end..bare.len()].clone()).0}/$next"
+}
+
+/// Whether a request may well work the next time: the connection broke, or the registry is too busy.
+/// A refusal is final, and so are bytes that are not what they should be.
+fn may_pass(e: Oops) -> bool {
+    for sign in ["cannot reach ", "download from ", "login at ", " answered HTTP 429 ", " answered HTTP 5"] { if e.msg.contains(sign) { return true } }
+    false
+}
+
+/// How often a download is begun, all in all, and the first pause in milliseconds, which doubles.
+const TRIES: u64 = 4
+const PAUSE: i64 = 500
+
+/// GETs `url` into the file `to` and returns the SHA-256 of the body. Begins afresh a few times if
+/// the connection breaks.
 fn fetch(mut s: Session, url: str, accept: str, to: str, max: u64) -> str needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    let pause = PAUSE
+    for n in 1..TRIES {
+        match try fetch_once(mut s, url, accept, to, max) {
+            .Ok(sum) => return sum,
+            .Err(e) => {
+                if !may_pass(e) { fail Oops { msg: e.msg.clone(), code: e.code } }
+                if s.tell.to < 0 { std.sys.Stdio.eprintln("${e.msg}; trying again") } else { s.tell.say("Retrying", s.id, .None)? }
+            }
+        }
+        std.time.sleep(std.time.millis(pause))
+        pause *= 2
+    }
+    fetch_once(mut s, url, accept, to, max) catch { e => fail Oops { msg: if may_pass(e) { "${e.msg} (tried $TRIES times)" } else { e.msg.clone() }, code: e.code } }
+}
+
+/// One try: follows redirects, and logs in when the registry first asks for it.
+fn fetch_once(mut s: Session, url: str, accept: str, to: str, max: u64) -> str needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
     let at = url.clone()
     let hops: u64 = 0
     let asked = false
@@ -143,7 +182,7 @@ fn fetch(mut s: Session, url: str, accept: str, to: str, max: u64) -> str needs 
         }
         if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
             let next = st.header("location") ?? fail Oops { msg: "${s.r.host} redirected to nowhere" }
-            at = if next.starts_with("/") { "${home[0..home.len() - 1].clone()}$next" } else { next }
+            at = follow(at, next)
             hops += 1
             continue
         }
@@ -316,6 +355,16 @@ test "image references" {
     assert (try parse_ref("a/../../b?c")).is_err() && (try parse_ref("a:b?c")).is_err() && (try parse_ref("a:.x")).is_err()
     assert parse_ref("a:1@sha256:00")? == Ref { host: "registry-1.docker.io", repo: "library/a", tag: "sha256:00" }
     assert parse_ref("localhost:5000/x:1@sha256:00")? == Ref { host: "localhost:5000", repo: "x", tag: "sha256:00" }
+}
+
+test "what is worth another try" {
+    for m in ["cannot reach a: Tls", "download from a: Reset", "a answered HTTP 503 for http://a/x", "a answered HTTP 429 for http://a/x"] { assert may_pass(Oops { msg: m.clone() }) }
+    for m in ["a has no public image b:1 (HTTP 404); if it is a private one, use bctl login", "a sent the wrong bytes for x (they hash to y)", "cancelled"] { assert !may_pass(Oops { msg: m.clone() }) }
+}
+
+test "where a redirect leads" {
+    assert follow("http://a:1/v2/x/blobs/y?z=/1", "/q") == "http://a:1/q" && follow("http://a:1/v2/x", "https://b/c") == "https://b/c"
+    assert follow("https://a/v2/x?y=/", "z") == "https://a/v2/z" && follow("https://a/v2/x", "//b/c") == "https://b/c"
 }
 
 test "a login challenge" {

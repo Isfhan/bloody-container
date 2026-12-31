@@ -104,6 +104,15 @@ S=$(seen); is "elsewhere has seen the pull" "$(echo "$S" | grep -c '^2 GET')" 2;
 O=$($V pull $R/wicked/y:1 2>&1); has "a login asked for elsewhere" "$O" "HTTP 401"; is "is not given" "$(seen | grep '^2' | grep -vc 'none$')" 0
 has "wrong bytes are refused" "$($V pull $R/liar/y:1 2>&1)" "wrong bytes"
 
+head -c 300000 /dev/urandom > "$W/c1/f"; $V build -t $R/flaky/y:1 "$W/c1" >/dev/null 2>&1; $V push $R/flaky/y:1 >/dev/null 2>&1; $V rmi $R/flaky/y:1 >/dev/null
+$V pull $R/flaky/y:1 >/dev/null 2>&1; is "a download that is cut off is tried again" $? 0
+$V rmi $R/flaky/y:1 >/dev/null; for i in 1 2 3; do $V pull $R/flaky/y:1 >/dev/null 2>"$W/e$i"; echo $? > "$W/r$i" & done; for _ in 1 2 3; do $V system prune -f >/dev/null 2>&1; done; wait $(jobs -p | grep -vx "$G"); $V save -o "$W/y.tar" $R/flaky/y:1 >/dev/null
+is "three pulls and a clean-up at once" "$(cat "$W"/r[1-3] | tr '\n' ' ')$(tar -tf "$W/y.tar" | wc -l)" "0 0 0 3"
+
+$V tag $R/flaky/y:1 $R/broken/y:1; $V push $R/broken/y:1 >/dev/null 2>&1; $V rmi $R/flaky/y:1 $R/broken/y:1 >/dev/null; $V rmi $R/broken/y:1 >/dev/null 2>&1; $V system prune -f >/dev/null 2>&1; seen >/dev/null
+has "one that is always cut off" "$($V pull $R/broken/y:1 2>&1 | tail -1)" "(tried 4 times)"; is "is not tried for ever" "$(seen | grep -c 'GET /v2/broken/y/blobs/' )" 5
+$V pull $R/liar/y:1 >/dev/null 2>&1; is "wrong bytes and refusals are not tried again" "$(seen | grep -c 'GET /v2/liar/y/blobs/') $($V pull $R/pub/nosuch:1 >/dev/null 2>&1; seen | grep -c 'nosuch/manifests')" "1 1"
+
 # A registry that takes the password itself
 Q=127.0.0.1:$((P+1)); $V tag t $Q/team/b:1; has "one registry's login is not for another" "$($V push $Q/team/b:1 2>&1)" "use bctl login"
 has "basic login" "$(login $Q)" "Logged in"; $V push $Q/team/b:1 >/dev/null 2>&1; is "basic push" $? 0
