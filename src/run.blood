@@ -216,15 +216,16 @@ fn log_bytes(log: i32, stream: str, mut held: Vec<u8>, bytes: [u8]) needs { Kern
 }
 
 /// Copies the two output pipes to the log, and to this process's own output if `echo`, until
-/// both have closed. Passes signals on to `pid`.
-fn pump(out: i32, err: i32, log: i32, echo: bool, signals: i32, pid: i32) needs { Kernel, std.sys.Host } {
+/// both have closed. Passes signals on to `pid`; with `kills`, any of them ends it, as the first
+/// process of a container does not hear those it has no handler for.
+fn pump(out: i32, err: i32, log: i32, echo: bool, signals: i32, pid: i32, kills: bool) needs { Kernel, std.sys.Host } {
     let fds: Vec<i32> = [out, err, signals]
     let held_out: Vec<u8> = []
     let held_err: Vec<u8> = []
     let buf: Vec<u8> = Vec.filled(32768, 0)
     while fds[0] >= 0 || fds[1] >= 0 {
         let ready = poll_in(fds)
-        if ready[2] { if next_signal(signals) is .Some(sig) { let _ = try Kernel.kill(pid, sig) } }
+        if ready[2] { if next_signal(signals) is .Some(sig) { let _ = try Kernel.kill(pid, if kills && sig != 28 { SIGKILL } else { sig }) } }
         for i in 0..2 {
             if !ready[i] { continue }
             let n = read_some(fds[i], mut buf.items.slice_mut(0, buf.len())) ?? 0
@@ -345,12 +346,12 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
         let nurse = begin_health(s) ?? -1
         if echo {
             if console is .Some(t) { t.relay(Seat {}, signals, pid) }
-            pump(out_r, err_r, log, echo, signals, pid)
+            pump(out_r, err_r, log, echo, signals, pid, s.image_id.is_empty())
         } else if door >= 0 {
             host(if console is .Some(t) { t.outer } else { -1 }, in_w, out_r, err_r, log, door)
             let _ = try Kernel.unlink(z(door_path(id)))
             shut(door)
-        } else { pump(out_r, err_r, log, echo, -1, pid) }
+        } else { pump(out_r, err_r, log, echo, -1, pid, false) }
         if nurse > 0 { let _ = try Kernel.kill(nurse, SIGKILL); let _ = try wait_for(nurse) }
     } else {
         let _ = try Kernel.kill(pid, SIGKILL)

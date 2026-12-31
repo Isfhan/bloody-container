@@ -31,5 +31,5 @@ jobs:
           sudo bash try.sh
           ! grep -E "FAILED|^FAIL|^SKIPPED" try-log.txt || exit 1
           # Without this line the suite did not get to its end.
-          test "$(grep -cE "^[0-9]+ passed, 0 failed" try-log.txt)" = 5   # one line per suite
+          test "$(grep -cE "^[0-9]+ passed, 0 failed" try-log.txt)" = 6   # one line per suite
           grep "^cgroup: cgroup2fs" try-log.txt

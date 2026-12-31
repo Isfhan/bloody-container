@@ -156,9 +156,9 @@ fn build_service(s: Service, fresh: bool) needs { Kernel, std.sys.Host, std.sys.
     let b = s.build.clone() ?? fail Oops { msg: "service ${s.name} has nothing to build" }
     tell("Image ${s.ask.image}  Building")
     if fresh { b.plan.fresh = true }
-    let id = build_by(b.context, b.file, b.plan) catch { e => fail Oops { msg: "service ${s.name}: ${e.msg}", code: e.code } }
-    set_tag(s.ask.image, id)?
-    for t in b.tags { set_tag(t, id)? }
+    b.plan.names = [s.ask.image.clone()]
+    for t in b.tags { b.plan.names.push(t.clone()) }
+    let _ = build_by(b.context, b.file, b.plan) catch { e => fail Oops { msg: "service ${s.name}: ${e.msg}", code: e.code } }
 }
 
 /// Makes the networks and volumes the chosen services use, unless they are there.

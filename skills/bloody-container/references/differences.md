@@ -18,7 +18,7 @@ With these limits:
 | `rmi` | no `-f`; an image that a container uses stays |
 | `save` | needs `-o FILE`; `load` needs a file, not stdin |
 | `build` | `-t` `-f` `--build-arg` `--target` `--label` `--no-cache`; the source is a folder, not a URL or stdin |
-| `cp` | no `-` for stdin or stdout |
+| `cp` | `-` stands for a tar on stdin or stdout, as in Docker |
 | `stats` | memory, once |
 | `volume prune` | removes named volumes that no container uses |
 | `login` | `--password-stdin`; `-p` is refused |

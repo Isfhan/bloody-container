@@ -181,6 +181,15 @@ fn merge(a: Node, b: Node, key: str) -> Node {
         if a is .List(_) { return merge(as_dict(a), b, key) }
         if b is .List(_) { return merge(a, as_dict(b), key) }
     }
+    // `build: ./web` is short for its context, and `env_file: a` for a list of one.
+    if key == "build" {
+        if a is .Text(_) { return merge(.Dict([Field { key: "context", value: a.clone() }]), b, key) }
+        if b is .Text(_) { return merge(a, .Dict([Field { key: "context", value: b.clone() }]), key) }
+    }
+    if key == "env_file" {
+        if a is .Text(_) { return merge(.List([a.clone()]), b, key) }
+        if b is .Text(_) { return merge(a, .List([b.clone()]), key) }
+    }
     if a is .Dict(x) { if b is .Dict(y) {
         let out = x.clone()
         for f in y {

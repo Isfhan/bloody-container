@@ -8,7 +8,12 @@ struct Ref { host: str, repo: str, tag: str }
 fn parse_ref(name: str) -> Ref fails { Oops } {
     let rest = name.clone()
     let tag = "latest"
-    if (try rest.find("@")) is .Ok(at) { tag = rest[at + 1..rest.len()].clone(); rest = rest[0..at].clone() }
+    if (try rest.find("@")) is .Ok(at) { tag = rest[at + 1..rest.len()].clone()
+        rest = rest[0..at].clone()
+        // "name:tag@digest": the digest says it all.
+        let (dir, leaf) = split_name("/$rest")
+        if (try leaf.find(":")) is .Ok(i) { rest = "$dir/${leaf[0..i]}"; while rest.starts_with("/") { rest = rest[1..rest.len()].clone() } }
+    }
     else {
         let full = full_name(rest)
         let i = full.len()
@@ -25,6 +30,10 @@ fn parse_ref(name: str) -> Ref fails { Oops } {
     for i in 0..rest.len() {
         let c = rest.byte(i)
         if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '/' || c == '-' || c == '_' || c == '.') { fail Oops { msg: "bad image name: $name" } }
+    }
+    for i in 0..tag.len() {
+        let c = tag.byte(i)
+        if !(is_name_byte(c) || (i > 0 && (c == '.' || c == '-' || c == ':'))) { fail Oops { msg: "bad image name: $name" } }
     }
     if rest.is_empty() || tag.is_empty() { fail Oops { msg: "bad image name: $name" } }
     Ref { host, repo: rest, tag }
@@ -111,9 +120,48 @@ fn call(mut s: Session, method: str, url: str, kind: str, body: Vec<u8>) -> Answ
     fail Oops { msg: "${s.r.host} does not answer" }
 }
 
-/// GETs `url` into the file `to`, following redirects, and returns the SHA-256 of the body.
-/// Logs in when the registry first asks for it.
+/// Where a redirect from `at` to `next` leads: "/x" is on the machine that said so.
+fn follow(at: str, next: str) -> str {
+    if next.contains("://") { return next.clone() }
+    let start = (at.find("://") ?? return next.clone()) + 3
+    if next.starts_with("//") { return "${at[0..start - 2]}$next" }
+    let end = at.find_from("/", start) ?? at.len()
+    if next.starts_with("/") { return "${at[0..end]}$next" }
+    let bare = at[0..at.find("?") ?? at.len()].clone()
+    "${bare[0..end]}${split_name(bare[end..bare.len()].clone()).0}/$next"
+}
+
+/// Whether a request may well work the next time: the connection broke, or the registry is too busy.
+/// A refusal is final, and so are bytes that are not what they should be.
+fn may_pass(e: Oops) -> bool {
+    for sign in ["cannot reach ", "download from ", "login at ", " answered HTTP 429 ", " answered HTTP 5"] { if e.msg.contains(sign) { return true } }
+    false
+}
+
+/// How often a download is begun, all in all, and the first pause in milliseconds, which doubles.
+const TRIES: u64 = 4
+const PAUSE: i64 = 500
+
+/// GETs `url` into the file `to` and returns the SHA-256 of the body. Begins afresh a few times if
+/// the connection breaks.
 fn fetch(mut s: Session, url: str, accept: str, to: str, max: u64) -> str needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
+    let pause = PAUSE
+    for n in 1..TRIES {
+        match try fetch_once(mut s, url, accept, to, max) {
+            .Ok(sum) => return sum,
+            .Err(e) => {
+                if !may_pass(e) { fail Oops { msg: e.msg.clone(), code: e.code } }
+                if s.tell.to < 0 { std.sys.Stdio.eprintln("${e.msg}; trying again") } else { s.tell.say("Retrying", s.id, .None)? }
+            }
+        }
+        std.time.sleep(std.time.millis(pause))
+        pause *= 2
+    }
+    fetch_once(mut s, url, accept, to, max) catch { e => fail Oops { msg: if may_pass(e) { "${e.msg} (tried $TRIES times)" } else { e.msg.clone() }, code: e.code } }
+}
+
+/// One try: follows redirects, and logs in when the registry first asks for it.
+fn fetch_once(mut s: Session, url: str, accept: str, to: str, max: u64) -> str needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
     let at = url.clone()
     let hops: u64 = 0
     let asked = false
@@ -134,7 +182,7 @@ fn fetch(mut s: Session, url: str, accept: str, to: str, max: u64) -> str needs 
         }
         if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
             let next = st.header("location") ?? fail Oops { msg: "${s.r.host} redirected to nowhere" }
-            at = if next.starts_with("/") { "${home[0..home.len() - 1].clone()}$next" } else { next }
+            at = follow(at, next)
             hops += 1
             continue
         }
@@ -211,7 +259,7 @@ pub fn pull(name: str, tell: Teller) -> str needs { Kernel, std.sys.Host, http.H
 /// Pulls an image and returns its ID. Everything fetched by digest is checked against it.
 pub fn pull_as(name: str, tell: Teller, creds: Option<Creds>) -> str needs { Kernel, std.sys.Host, http.HostLookup, http.Tls } fails { Oops } {
     let s = Session { r: parse_ref(name)?, creds: creds.clone(), tell }
-    let tmp = temp_dir()?
+    let tmp = busy_dir()?
     defer remove_tree(tmp)
     let base = "${home_url(s.r.host)}v2/${s.r.repo}"
     let got = fetch(mut s, "$base/manifests/${s.r.tag}", ACCEPT, "$tmp/manifest", 1 << 23)?
@@ -304,7 +352,19 @@ test "image references" {
     assert parse_ref("ghcr.io/a/b:1.2")? == Ref { host: "ghcr.io", repo: "a/b", tag: "1.2" }
     assert parse_ref("localhost:5000/x")? == Ref { host: "localhost:5000", repo: "x", tag: "latest" }
     assert parse_ref("a/b@sha256:00")? == Ref { host: "registry-1.docker.io", repo: "a/b", tag: "sha256:00" }
-    assert (try parse_ref("a/../../b?c")).is_err()
+    assert (try parse_ref("a/../../b?c")).is_err() && (try parse_ref("a:b?c")).is_err() && (try parse_ref("a:.x")).is_err()
+    assert parse_ref("a:1@sha256:00")? == Ref { host: "registry-1.docker.io", repo: "library/a", tag: "sha256:00" }
+    assert parse_ref("localhost:5000/x:1@sha256:00")? == Ref { host: "localhost:5000", repo: "x", tag: "sha256:00" }
+}
+
+test "what is worth another try" {
+    for m in ["cannot reach a: Tls", "download from a: Reset", "a answered HTTP 503 for http://a/x", "a answered HTTP 429 for http://a/x"] { assert may_pass(Oops { msg: m.clone() }) }
+    for m in ["a has no public image b:1 (HTTP 404); if it is a private one, use bctl login", "a sent the wrong bytes for x (they hash to y)", "cancelled"] { assert !may_pass(Oops { msg: m.clone() }) }
+}
+
+test "where a redirect leads" {
+    assert follow("http://a:1/v2/x/blobs/y?z=/1", "/q") == "http://a:1/q" && follow("http://a:1/v2/x", "https://b/c") == "https://b/c"
+    assert follow("https://a/v2/x?y=/", "z") == "https://a/v2/z" && follow("https://a/v2/x", "//b/c") == "https://b/c"
 }
 
 test "a login challenge" {

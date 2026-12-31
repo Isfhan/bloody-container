@@ -312,8 +312,8 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
                 }
             }
             let dir = a.some("directory")?[0].clone()
+            plan.names = tags.clone()
             let id = build_by(dir, if file.is_empty() { "$dir/Dockerfile" } else { file }, plan)?
-            for t in tags { set_tag(t, id)? }
             say("sha256:$id")?
         }
         "images" => {

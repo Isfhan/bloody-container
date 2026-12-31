@@ -49,7 +49,7 @@ has "terminals over the API" "$(python3 "$HERE/terminal.py" "$W/s" 2>&1)" "all w
 for c in $($V ps -aq); do $V rm -f $c >/dev/null; done
 lines() { $V logs "$1" 2>/dev/null | wc -l; }; state() { $V inspect "$1" 2>&1 | grep -o '"Status": "[a-z]*"' | cut -d'"' -f4; }
 $V create --name s1 t sh -c 'echo up; exec sleep 60' >/dev/null; for _ in 1 2 3 4 5; do $V start s1 >/dev/null 2>&1 & W1="$W1 $!"; done; wait $W1
-sleep 0.3; is "five starts at once start it once" "$(lines s1)" 1; $V rm -f s1 >/dev/null
+sleep 0.3; is "five starts at once start it once" "$(lines s1)" 1; is "starting what runs already is no error" "$($V start s1 2>&1) $? $(lines s1)" "s1 0 1"; $V rm -f s1 >/dev/null
 $V run -d --name s2 --restart always t sh -c 'echo up; exec sleep 60' >/dev/null; until_ok eval '[ "$(lines s2)" = 1 ]'
 for i in $(seq 10); do $V stop -t 0 s2; $V start s2; done >/dev/null 2>&1; until_ok eval '[ "$(lines s2)" -ge 11 ]'; sleep 0.5; is "its old shim does not start it too" "$(lines s2)" 11
 $V stop -t 0 s2 >/dev/null; sleep 0.5; is "and it stays stopped" "$(state s2)" exited; $V rm -f s2 >/dev/null

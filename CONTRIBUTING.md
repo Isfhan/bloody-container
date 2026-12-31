@@ -34,6 +34,7 @@ already planned.
    sudo tests/registry.sh ./bctl "$(command -v busybox)"
    sudo tests/compose.sh ./bctl "$(command -v busybox)"
    sudo tests/mcp.sh ./bctl "$(command -v busybox)"
+   sudo tests/images.sh ./bctl "$(command -v busybox)"
    ```
 
 5. Open a pull request and say what you ran and what it printed. "Not tested" is a fine answer; a guess is not.

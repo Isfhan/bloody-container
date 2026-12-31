@@ -6,7 +6,9 @@ for every request: port, method, path and what kind of login came with it.
 
 Repositories: pub/* anybody may pull; all others need ann's login, and so does every push.
 redir/* has its blobs elsewhere, wicked/* has them where a login is asked for, away/* wants the
-password sent to another machine, liar/* serves other bytes than it says.
+password sent to another machine, liar/* serves other bytes than it says, flaky/* cuts the first download
+of each blob off half way, hangs up on the first request for a manifest and is too busy for the second,
+broken/* always cuts blobs off.
 """
 import base64, hashlib, http.server, json, re, sys, threading, urllib.parse
 
@@ -14,6 +16,7 @@ FOLDER, PORT = sys.argv[1], int(sys.argv[2])
 USER, SECRET = "ann", "s3cret:p&ss w0rd%"
 BASIC = "Basic " + base64.b64encode(f"{USER}:{SECRET}".encode()).decode()
 blobs, tags, uploads, tokens = {}, {}, {}, {}
+cut, asked = set(), {}
 lock = threading.Lock()
 
 
@@ -75,6 +78,13 @@ class Registry(http.server.BaseHTTPRequestHandler):
             if (repo, ref) not in tags:
                 return self.answer(404)
             kind, body = tags[repo, ref]
+            if repo.startswith("flaky/"):
+                asked[ref] = asked.get(ref, 0) + 1
+                if asked[ref] == 1:
+                    self.close_connection = True
+                    return None
+                if asked[ref] == 2:
+                    return self.answer(503)
             return self.answer(200, body, Content_Type=kind)
         if self.command in ("GET", "HEAD"):
             if ref not in blobs:
@@ -84,6 +94,14 @@ class Registry(http.server.BaseHTTPRequestHandler):
             if repo.startswith("wicked/"):
                 return self.answer(307, Location=f"http://127.0.0.1:{PORT + 2}/ask/{ref}")
             b = blobs[ref]
+            if len(b) > 1000 and (repo.startswith("broken/") or repo.startswith("flaky/") and ref not in cut):
+                cut.add(ref)
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b[:len(b) // 2])
+                self.close_connection = True
+                return None
             return self.answer(200, b"x" + b[1:] if repo.startswith("liar/") else b)
         if self.command == "POST":
             n = str(len(uploads))

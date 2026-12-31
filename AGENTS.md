@@ -14,6 +14,7 @@ sudo tests/features.sh ./bctl                   # volumes, copying, clean-up, re
 sudo tests/registry.sh ./bctl "$(command -v busybox)"   # logins, pushing, builds
 sudo tests/compose.sh ./bctl "$(command -v busybox)"    # networks, health checks, compose files
 sudo tests/mcp.sh ./bctl "$(command -v busybox)"        # the server for assistants, and what it must refuse
+sudo tests/images.sh ./bctl "$(command -v busybox)"     # damaged and hostile archives, full disks, Dockerfiles
 sudo bash try.sh                                 # all of it, with Docker Hub; writes try-log.txt
 ```
 

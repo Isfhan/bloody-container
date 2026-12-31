@@ -24,6 +24,16 @@ What changed for people who use Bloody Container. Nothing has been released yet,
 - `.dockerignore`, heredocs, `RUN --mount`, `HEALTHCHECK`, `--target` and `--label` in builds
 - Layers compressed with zstd
 - Closing a terminal ends the program in it
+- Pulls try again when the connection breaks or the registry is busy
+- Dockerfiles are read as Docker reads them in more places: quotes, `${NAME:+x}`, several names in one `ARG`, `*` anywhere in a path, `FROM --platform`
+- `docker.io/library/nginx` and `nginx` are one name, and `NAME:TAG@sha256:...` works
+- `bctl cp` goes into a folder behind a link, and `-` stands for a tar on stdin or stdout
+- Stopping a build with Ctrl-C ends it at once, and what an interrupted build or pull left is cleaned up
+- Containers with a network start about ten times faster than before, unless many start in a row
+- Starting, stopping and removing the same container close together no longer starts it twice, loses a start or leaves a port taken
+- Exit codes 125, 126 and 127 mean what they mean in Docker
+- Help in groups, columns that stay in line, colours in a terminal, and "did you mean" for mistyped words
+- An image archive can no longer make `bctl load` read files of your machine through a link
 - The command is now called `bctl`; it was `bloody`
 
 ### Desktop app
@@ -34,6 +44,10 @@ What changed for people who use Bloody Container. Nothing has been released yet,
 - `bctl` works in a normal Windows or Mac terminal
 - Install scripts for Windows, Linux and macOS
 - "Clean up" also clears what a cancelled download left behind
+- New colours in dark and light, with text that is easy to read in both
+- A container that cannot start gives you the form back, with what you typed
+- Cancelling a download that is waiting its turn works
+- Buttons say so when the engine is away, and pages fill again when it is back
 
 ### Project
 

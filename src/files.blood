@@ -43,7 +43,7 @@ pub fn stat_inside(c: Container, path: str) -> str needs { Kernel, std.sys.Host 
 
 /// Writes `path` from the container to `fd` as a tar in which it is called `name`.
 pub fn copy_out(c: Container, path: str, name: str, fd: i32) needs { Kernel, std.sys.Host } fails { Oops } {
-    let _ = in_child() { try { step_inside(c, path)?; pack_path(place_of(path)?, name, fd)?; "" } }?
+    let _ = in_child() { try { step_inside(c, path)?; pack_path(if path.ends_with("/.") || path.ends_with("/") { resolve_inside(path)? } else { place_of(path)? }, name, fd)?; "" } }?
 }
 
 /// Unpacks the tar file `from` into the folder `dir` of the container.
@@ -53,31 +53,50 @@ pub fn copy_in(c: Container, dir: str, from: str) needs { Kernel, std.sys.Host }
         step_inside(c, dir)?
         let at = resolve_inside(dir)?
         if lstat(at) is .Some(m) { if !m.is_dir() { fail Oops { msg: "$dir is not a folder" } } } else { fail Oops { msg: "no such folder in ${c.spec.name}: $dir" } }
-        unpack_here(fd, at, false)?
+        unpack_here(fd, at, .Files)?
     } }
     shut(fd)
     let _ = r?
 }
 
+/// Whether `path` is a folder, or a link to one: in `c`, or here if `inside` is false. `None` if
+/// nothing is there.
+fn is_folder(c: Container, inside: bool, path: str) -> Option<bool> needs { Kernel, std.sys.Host } fails { Oops } {
+    if !inside { return if (try std.sys.Fs.resolve(path)) is .Ok(p) { if lstat(p) is .Some(m) { .Some(m.is_dir()) } else { .None } } else { .None } }
+    let s = from_json<PathStat>(stat_inside(c, path) catch { _ => return .None }, "stat")?
+    if !s.linkTarget.is_empty() && s.linkTarget != path { return is_folder(c, true, s.linkTarget)? }
+    .Some(s.mode >= (1 << 31))
+}
+
 /// `cp SRC DST`, where one of the two is `CONTAINER:PATH`. As with `cp -r`, a folder that exists
-/// gets the copy inside it, and `SRC/.` means what is in SRC.
+/// gets the copy inside it, and `SRC/.` means what is in SRC. `-` is a tar on stdin or stdout.
 pub fn copy_files(src: str, dst: str) needs { Kernel, std.sys.Host } fails { Oops } {
     let (from_c, from) = side_of(src)
     let (to_c, to) = side_of(dst)
     if from_c.is_empty() == to_c.is_empty() { fail Oops { msg: "one side must be CONTAINER:PATH and the other a path here" } }
     let c = find_container("$from_c$to_c")?
     let inside = !to_c.is_empty()
-    let there: Option<u64> = if inside { if (try stat_inside(c, to)) is .Ok(s) { .Some(from_json<PathStat>(s, "stat")?.mode) } else { .None } }
-        else if lstat(to) is .Some(m) { .Some(if m.is_dir() { 1 << 31 } else { 0 }) } else { .None }
-    let into = (there ?? 0) >= (1 << 31)
-    let all = from.ends_with("/.")
-    let (dir, last) = split_name(std.path.normalize(to))
-    let name: str = if all && into { "" } else if into { split_name(std.path.normalize(from)).1 } else { last }
-    let place: str = if into { to.clone() } else if to.starts_with("/") || inside { dir } else { std.path.normalize("./$to/..") }
+    if !inside && to == "-" { copy_out(c, from, split_name(std.path.normalize(from)).1, 1)?; return }
     let tmp = temp_dir()?
     defer remove_tree(tmp)
     let fd = open_write("$tmp/files.tar")?
-    if inside { pack_path(std.path.normalize(from), name, fd)? } else { copy_out(c, from, name, fd)? }
+    if inside && from == "-" {
+        let buf: Vec<u8> = Vec.filled(1 << 17, 0)
+        while true { let n = read_some(0, mut buf.items.slice_mut(0, buf.len()))?; if n == 0 { break }; write_all(fd, buf.view_of()[0..n])? }
+        shut(fd)
+        copy_in(c, to, "$tmp/files.tar")?
+        return
+    }
+    let there = is_folder(c, inside, to)?
+    let into = there ?? false
+    let all = from.ends_with("/.")
+    let folder = is_folder(c, !inside, from)? ?? false
+    if there.is_none() && to.ends_with("/") && !folder { fail Oops { msg: "no such folder: $to" } }
+    if there == .Some(false) && folder { fail Oops { msg: "$from is a folder, but $to is a file" } }
+    let (dir, last) = split_name(std.path.normalize(to))
+    let name: str = if all && into { "" } else if into { split_name(std.path.normalize(from)).1 } else { last }
+    let place: str = if into { to.clone() } else if to.starts_with("/") || inside { dir } else { std.path.normalize("./$to/..") }
+    if inside { pack_path(if folder && from.ends_with("/.") || from.ends_with("/") { std.sys.Fs.resolve(from) catch { e => fail io_oops(e) } } else { std.path.normalize(from) }, name, fd)? } else { copy_out(c, from, name, fd)? }
     shut(fd)
     if inside { copy_in(c, place, "$tmp/files.tar")? } else { unpack("$tmp/files.tar", place, false)? }
 }
@@ -112,7 +131,7 @@ fn find_changes(top: str, rel: str, layers: Vec<str>, mut out: Vec<Change>) need
 
 /// Makes an image of a container as it is now, and returns its ID.
 pub fn commit(c: Container, name: str, note: str) -> str needs { Kernel, std.sys.Host } fails { Oops } {
-    let tmp = temp_dir()?
+    let tmp = busy_dir()?
     defer remove_tree(tmp)
     // Held still meanwhile, so that no file is caught half written.
     let hold = c.state.status == "running" && !c.state.paused

@@ -21,7 +21,7 @@ If you use an option we do not have, you get an error. It is never quietly ignor
 | `logs` | works | `-f`, `-n` or `--tail`; no `--since` or `-t` |
 | `exec` | works | `-i`, `-t`, `-u`, `-w`, `-e`; no `-d`, though the API has it |
 | `attach` | works | for containers with `-t` or `-i`; no Ctrl-P Ctrl-Q to leave |
-| `cp` | works | no `-` for a tar on stdin or stdout; for a path in a volume the container must be running |
+| `cp` | works | `-` stands for a tar on stdin or stdout; for a path in a volume the container must be running |
 | `inspect` | works | containers and images; no `--format` |
 | `pause`, `unpause`, `rename`, `wait`, `top`, `port`, `diff` | works | `top` takes no `ps` options |
 | `commit` | works | `-m`; not `-c` |
@@ -109,7 +109,7 @@ Any other option is an error. Often missed: `--env-file`, `--init`, `--device`, 
 - `ADD` also unpacks local archives; it does not fetch URLs.
 - `RUN --mount` takes `type=cache` and `type=bind`, not secrets or SSH keys.
 - `VOLUME` is remembered in the image, but running that image does not make a volume.
-- Not supported: `ONBUILD`.
+- `ONBUILD` is not supported. One in the image you start `FROM` is passed over without a word.
 
 ## The docker command itself
 
