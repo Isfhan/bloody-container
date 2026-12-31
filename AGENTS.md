@@ -25,6 +25,7 @@ The end-to-end tests use fixed ports and one bridge, so run one copy at a time.
 - **Do not weaken security** (seccomp, capabilities, `nodev` mounts, digest checks, path resolution) to make a test pass. Do not delete or loosen a failing test: fix the cause.
 - **Every bug fix gets a test** that fails without it. Tests wait for events, not for fixed times: disks can be slow.
 - **Report honestly.** Say what ran and what it printed, and what is untested. Never mock data in the app.
+- **Keep the pictures current.** When a feature is added or the look changes, retake the app's pictures from the real app and replace them everywhere: `docs/images/` (README, documents and the banner `hero.png`) and `site/img/` (web page). Then run `node tools/site-docs.mjs` and `node tools/site-check.mjs`.
 - **Look things up.** Blood is new and changes often. Read `blood guide` and its repo's `docs/guide` and `skills` before writing any. Check current versions of GitHub Actions.
 - **The desktop app is Blood too**, with its `ui` package. No other language, no web view.
 - **Name and look.** The product is "Bloody Container". No "Docker" in the product name, repo name, app ID or logo, and no copying of Docker's logo, whale, colours or screens. "Docker-compatible" in a description is fine.
