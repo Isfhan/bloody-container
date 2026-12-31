@@ -220,7 +220,7 @@ use `bctl`.
 | The engine and `bctl`, together in one file | 5.1 MB |
 | The desktop app, one file | 4.3 MB |
 | Memory the engine's background service uses when idle | 3.0 MB |
-| Memory each running container adds, besides your program | about 0.65 MB |
+| Memory each running container adds, besides your program | about 0.7 MB |
 | Time to start, run and clean up a tiny container, without a network | 6.3 ms |
 | The same, with a network | 23 ms |
 | The same, when 21 start one right after the other | 76 ms |

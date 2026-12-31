@@ -112,10 +112,12 @@ const { identifier } = await b.send('Page.addScriptToEvaluateOnNewDocument', { s
 await b.go('', 4500); const after = await b.run(colour); await b.send('Page.removeScriptToEvaluateOnNewDocument', { identifier })
 check('a clock that jumps back does not spoil the scene', usual[3] > 5 && usual.every((v, i) => Math.abs(v - after[i]) < 6), { usual, after }); await b.go()
 await b.run(`document.querySelector('nav a[href="#app"]').click()`)
-let stop, was; for (let i = 0; i < 20 && (i < 3 || stop !== was); i++) { was = stop; await wait(300); stop = await b.run(`document.querySelector('#app').getBoundingClientRect().top`) }
+// Both scroll there smoothly, and start late on a busy machine: up to 6 seconds to get there, and then it has to stay.
+const arrives = async (code, at) => { let now; for (let i = 0; i < 20; i++) { await wait(300); now = await b.run(code); if (Math.abs(now - at) < 3) { await wait(500); return b.run(code) } } return now }
+const stop = await arrives(`document.querySelector('#app').getBoundingClientRect().top`, 0), place = await b.run('scrollY')
 check('a jump link arrives', Math.abs(stop) < 3, String(stop))
-await b.go('docs/', 500); await b.run('history.back()'); await wait(1600)
-check('going back finds the scene and the place', await b.run(`document.documentElement.classList.contains('ready') && scrollY > 5000`) && await b.run(drawn), await b.run('scrollY'))
+await b.go('docs/', 500); await b.run('history.back()'); const again = await arrives('scrollY', place)
+check('going back finds the scene and the place', place > 5000 && Math.abs(again - place) < 3 && await b.run(`document.documentElement.classList.contains('ready')`) && await b.run(drawn), { place, again })
 await jump(b, 2); await b.send('Emulation.setFocusEmulationEnabled', { enabled: true }); await b.send('Page.setWebLifecycleState', { state: 'frozen' }); await wait(400); await b.send('Page.setWebLifecycleState', { state: 'active' }); await jump(b, 4); await wait(2000)
 check('it goes on after the tab was asleep', await b.run(night) === 1)
 await b.run('scrollTo(0, 0)'); await b.run('document.body.tabIndex = -1, document.body.focus()'); const stops = []
