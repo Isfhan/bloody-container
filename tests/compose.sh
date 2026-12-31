@@ -156,6 +156,9 @@ $C down >/dev/null 2>&1; is "down leaves the volume" "$($V ps -aq | wc -l) $($V 
 $C up -d >/dev/null 2>&1; $C down -v >/dev/null 2>&1; is "down -v" "$($V volume ls -q | grep -c shop)" 0
 ( $C -p fore up seed db > "$W/fore" 2>&1; echo "code $?" >> "$W/fore" ) & S=$!; until_ok grep -q ready "$W/fore"; pkill -INT -f "compose -p fore up"; wait $S
 has "in the foreground, with logs" "$(cat "$W/fore")" "fore-db-1 | ready"; has "Ctrl-C stops all" "$(tail -3 "$W/fore")" "code 130"; is "and nothing runs on" "$($V ps -q | wc -l)" 0; $C -p fore down -v >/dev/null 2>&1
+mkdir -p "$W/two/app"; printf 'FROM t\nARG X=no\nRUN echo $X > /x\n' > "$W/two/app/Dockerfile"; echo M=1 > "$W/two/a.env"; echo N=2 > "$W/two/b.env"
+printf 'services: {a: {build: ./app, env_file: a.env, command: '"'"'sh -c "printf \\"x\\ty\\n\\"; cat /x; echo $$M$$N"'"'"'}}\n' > "$W/two/compose.yaml"; printf 'services: {a: {build: {args: {X: merged}}, env_file: b.env}}\n' > "$W/two/compose.override.yaml"
+(cd "$W/two"; $C up >/dev/null 2>&1; $C logs --no-log-prefix > "$W/two/out" 2>&1; $C down >/dev/null 2>&1); is "short forms merge with long ones" "$(tr '\n' ' ' < "$W/two/out")" $'x\ty merged 12 '
 no() { printf "$2" > "$W/bad.yaml"; has "refused: $1" "$($C -f "$W/bad.yaml" up -d 2>&1)" "$3"; }
 no "an unknown key" 'services: {a: {image: t, tmpfs: /x}}' "service a: tmpfs is not supported yet"
 no "an unknown key at the top" 'services: {a: {image: t}}\nsecrets: {x: {file: ./x}}' "secrets in a compose file"
