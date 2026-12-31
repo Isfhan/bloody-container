@@ -56,7 +56,7 @@ Invoke-Press 'Cancel'
 Invoke-Press 'Containers*'; Start-Sleep 1; Find-Only 'odd-log'; Invoke-Press 'odd-log *'; Start-Sleep 1; Stop-Engine
 Test-That 'when the engine dies the page says so' (Wait-Text 'The engine is not reachable*' 8000); Save-Shot "$Out\engine-gone.png"
 Invoke-Press 'Clean up*'; Start-Sleep 1; Start-Engine
-Test-That 'when it is back, so is the app' (Wait-Text 'Engine running' 12000)
+Test-That 'when it is back, so is the app' (Wait-Text 'Engine on' 12000)
 Test-That 'and Clean up measures without being asked again' (Wait-Text 'Delete stopped' 15000)
 Test-That 'no stale error is left' (-not (Get-All 'Could not*' | Select-Object -First 1))
 Test-That 'the app is still the same process' (-not $p.HasExited)

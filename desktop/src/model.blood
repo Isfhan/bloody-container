@@ -58,7 +58,7 @@ const AGAIN: [str; 4] = ["no", "on-failure", "unless-stopped", "always"]
 
 /// `Look` asks for the facts of a container, `Pictures` for the images, `Unload` deletes one,
 /// `Create` makes a container and starts it, `Room` measures the disk, the `Prune`s clean up.
-@derive(Copy, Eq) pub enum Act { Start, Stop, Restart, Pause, Resume, Rename, Remove, Look, Pictures, Pull, Unload, Create, Volumes, MakeVolume, DropVolume, Room, Info, PruneBoxes, PruneUnnamed, PruneImages, PruneVolumes }
+@derive(Copy, Eq) pub enum Act { Start, Stop, Restart, Pause, Resume, Rename, Remove, Look, Pictures, Pull, Unload, Create, Volumes, MakeVolume, DropVolume, Room, Info, Halt, PruneBoxes, PruneUnnamed, PruneImages, PruneVolumes }
 pub struct Job { pub act: Act, pub id: str, pub name: str, pub body: str = "" }
 
 pub struct LogRow { pub text: str, pub err: bool = false }
@@ -94,6 +94,8 @@ pub enum News {
 }
 
 @derive(Copy, Eq) pub enum Link { Joining, Up, Down }
+/// What the user wants of the engine. `Again` stops it to start it.
+@derive(Copy, Eq) pub enum Power { On, Stopping, Again, Off }
 
 pub enum Msg {
     Type { field: Field, change: ui.FieldChange }
@@ -108,6 +110,9 @@ pub enum Msg {
     CopySettings
     Reach { reach: Reach }
     Guide
+    AskHalt { again: bool }
+    Halt { again: bool }
+    Wake
     Pull
     AskRun { image: str }
     Run
@@ -224,6 +229,11 @@ pub struct State {
     pub reach: Reach = .Look
     pub folder: ui.TextField = ui.TextField {}
     pub want_guide: bool = false
+    pub power: Power = .On
+    /// Whether the thread that starts the engine may do so, when that has changed.
+    pub may_run: Vec<bool> = []
+    /// The question before the engine stops: whether it is to start again.
+    pub halting: Option<bool> = .None
 
     /// The terminal: `pane` holds its screen while `term_on`; `term_live` once the shell runs.
     pub pane: ui.terminal.PaneState = ui.terminal.PaneState.new(24, 80, .Dark)
@@ -307,7 +317,10 @@ pub fn State.log_first(s: State, fit: u64) -> u64 {
 }
 
 /// Whether a question lies over the page.
-fn State.asking(s: State) -> bool { !s.doomed.is_empty() || !s.doomed_image.is_empty() || !s.doomed_volume.is_empty() || !s.renaming.is_empty() || !s.run.is_empty() || s.sweep.is_some() }
+fn State.asking(s: State) -> bool { !s.doomed.is_empty() || !s.doomed_image.is_empty() || !s.doomed_volume.is_empty() || !s.renaming.is_empty() || !s.run.is_empty() || s.sweep.is_some() || s.halting.is_some() }
+
+/// Why a page has nothing to show.
+pub fn State.absent(s: State) -> str { if s.power == .Off { "The engine is stopped" } else { "The engine is not reachable" } }
 
 const AWAY: str = "The engine is not reachable, so nothing was done."
 
@@ -317,7 +330,7 @@ fn State.away(mut s: State) -> bool { if s.link == .Up { return false }; s.error
 /// Where the fields of a form are.
 fn FORM(key: str) -> ui.Id { ui.key("root").child(key).child("center").child("middle").child("panel") }
 
-fn State.keep(mut s: State) { s.doomed = ""; s.doomed_image = ""; s.doomed_volume = ""; s.renaming = ""; s.run = ""; s.sweep = .None }
+fn State.keep(mut s: State) { s.doomed = ""; s.doomed_image = ""; s.doomed_volume = ""; s.renaming = ""; s.run = ""; s.sweep = .None; s.halting = .None }
 
 /// The names of the containers that have this volume.
 pub fn State.users_of_volume(s: State, name: str) -> Vec<str> { let out: Vec<str> = []; for b in s.boxes { if b.volumes.contains(name) { out.push(b.name.clone()) } }; out }
@@ -428,6 +441,8 @@ pub fn State.run_command(s: State) -> str {
 
 /// Takes in what a thread reported.
 pub fn State.hear(mut s: State, move n: News) {
+    // While it stops, what the connections say of it is no news.
+    if s.power != .On && (n is .Joining(_) || n is .Up || n is .Down(_)) { return }
     match move n {
         .Joining { why } => { s.link = .Joining; s.why = why }
         .Up => {
@@ -531,6 +546,7 @@ pub fn State.hear(mut s: State, move n: News) {
             // which the page shows already; and none of them ends what the user has asked for.
             if act == .Look { return }
             if s.link != .Up && (act == .Pictures || act == .Volumes || act == .Room || act == .Info) { return }
+            if act == .Halt { s.halted(error.clone()); return }
             let _ = s.busy.remove(id)
             let _ = s.fetches.remove(id)
             if act == .Create && error.is_none() { s.page = .Containers }
@@ -543,7 +559,7 @@ pub fn State.hear(mut s: State, move n: News) {
                 let what: str = match act {
                     .Start => "start", .Stop => "stop", .Restart => "restart", .Pause => "pause", .Resume => "resume", .Rename => "rename", .Remove | .Unload | .DropVolume => "delete"
                     .Pull => "get", .Create => "run", .Look => "inspect", .MakeVolume => "create", .Pictures => "list the images", .Volumes => "list the volumes", .Room => "measure the disk"
-                    .Info => "ask the engine about itself", .PruneBoxes | .PruneUnnamed | .PruneImages | .PruneVolumes => "delete"
+                    .Info => "ask the engine about itself", .Halt => "stop the engine", .PruneBoxes | .PruneUnnamed | .PruneImages | .PruneVolumes => "delete"
                 }
                 let said = tame(e)
                 // The engine names an image as it was asked to: by its ID.
@@ -552,6 +568,27 @@ pub fn State.hear(mut s: State, move n: News) {
             }
         }
     }
+}
+
+/// The engine has stopped everything and itself, or says why not.
+fn State.halted(mut s: State, error: Option<str>) {
+    let again = s.power == .Again
+    if error is .Some(e) {
+        s.power = .On
+        s.may_run.push(true)
+        s.error = if e.contains("no such page") { "This engine is older than the app and cannot stop from here. Update bctl first." } else { "Could not stop the engine: ${tame(e)}" }
+        // It is still there, or else its watcher says so in a moment.
+        s.link = .Up
+        s.why = ""
+        return
+    }
+    s.trends = Map.new()
+    s.busy = Map.new()
+    s.fetches = Map.new()
+    s.all_cpu = []
+    s.all_mem = []
+    if again { s.power = .On; s.may_run.push(true); s.link = .Joining; s.why = "Starting the engine" }
+    else { s.power = .Off; s.link = .Down; s.why = "Nothing runs, and your containers, images and volumes are kept. Start it at the bottom left." }
 }
 
 fn trim(mut v: Vec<f32>) { if v.len() > KEPT { v = v.slice(v.len() - KEPT, v.len()) } }
@@ -621,6 +658,19 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Follow { on } => { s.log_follow = on }
         .Copy { text } => { s.copy = text }
+        .AskHalt { again } => { if !s.away() { s.halting = .Some(again) } }
+        .Halt { again } => {
+            s.halting = .None
+            if s.away() || s.power != .On { return }
+            s.error = ""
+            s.power = if again { .Again } else { .Stopping }
+            s.link = .Joining
+            s.why = "Stopping the containers and the engine"
+            // First, so that nobody starts the engine as soon as it has ended.
+            s.may_run.push(false)
+            s.jobs.push(Job { act: .Halt, id: "engine", name: "" })
+        }
+        .Wake => { if s.power == .Off { s.error = ""; s.power = .On; s.may_run.push(true); s.link = .Joining; s.why = "Starting the engine" } }
         .CopySettings => { s.copy = mcp_settings(s.engine, s.reach, s.folder.value); s.note = "Copied" }
         .Reach { reach } => { s.reach = reach; s.note = "" }
         .Guide => { s.want_guide = true }
@@ -921,4 +971,34 @@ test "Esc leaves a page whose search is out of sight" {
     s.log_find.set("x")
     update(mut s, .Clear, mut c)
     assert s.at.is_empty()
+}
+
+test "the engine stops only after a question, and starts when asked" {
+    let s = State { link: .Up }
+    let c = ui.Cmds.new<Msg>()
+    update(mut s, .AskHalt { again: false }, mut c)
+    assert s.asking() && s.jobs.len() == 0
+    update(mut s, .Halt { again: false }, mut c)
+    assert !s.asking() && s.jobs.len() == 1 && s.jobs[0].act == .Halt && s.may_run == [false] && s.link == .Joining
+    // The connections break as it ends. That must not look like trouble, nor wake it.
+    s.hear(.Down { why: "closed" })
+    assert s.link == .Joining
+    s.hear(.Done { id: "engine", name: "", act: .Halt, error: .None })
+    assert s.power == .Off && s.link == .Down && s.absent() == "The engine is stopped" && s.error.is_empty()
+    update(mut s, .Wake, mut c)
+    assert s.power == .On && s.may_run == [false, true] && s.link == .Joining
+    s.hear(.Up)
+    assert s.link == .Up
+}
+
+test "an engine that restarts comes back by itself, and one that cannot stop goes on" {
+    let s = State { link: .Up }
+    let c = ui.Cmds.new<Msg>()
+    update(mut s, .Halt { again: true }, mut c)
+    s.hear(.Done { id: "engine", name: "", act: .Halt, error: .None })
+    assert s.power == .On && s.may_run == [false, true] && s.link == .Joining
+    s.hear(.Up)
+    update(mut s, .Halt { again: false }, mut c)
+    s.hear(.Done { id: "engine", name: "", act: .Halt, error: .Some("no such page") })
+    assert s.power == .On && s.may_run == [false, true, false, true] && s.error.contains("older than the app")
 }

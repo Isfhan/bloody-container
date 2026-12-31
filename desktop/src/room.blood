@@ -23,7 +23,7 @@ fn volumes(s: State, k: Look, mut v: ui.View<Msg>) {
 }
 
 /// What stands where a list will be.
-fn waiting(s: State, k: Look, mut v: ui.View<Msg>) { nothing(mut v, k, if s.link == .Down { "The engine is not reachable" } else { "Asking the engine" }, s.why) }
+fn waiting(s: State, k: Look, mut v: ui.View<Msg>) { nothing(mut v, k, if s.link == .Down { s.absent() } else { "Asking the engine" }, s.why) }
 
 fn volume(s: State, k: Look, x: Volume, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(wash(k, 0.06)) })
@@ -128,6 +128,16 @@ fn ask_sweep(s: State, k: Look, mut v: ui.View<Msg>) {
     sure(mut v, k, "sweep", "Delete ${counted(n, what)}?", text, "Delete ${counted(n, what)}", .Sweep { act })
 }
 
+fn ask_halt(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(again) = s.halting else { return }
+    let up: u64 = 0
+    for b in s.boxes { if alive(b.state) { up += 1 } }
+    let first: str = if up == 0 { "No container is running." } else if up == 1 { "One container is running, and stops first." } else { "$up containers are running, and stop first." }
+    let then: str = if again { "Those that are set to start by themselves come back with the engine. The others stay stopped until you start them." } else { "Containers, images and volumes are kept. The engine stays off until you start it here, or open this app again." }
+    let word: str = if again { "Restart" } else { "Stop" }
+    sure(mut v, k, "halt", "$word the engine?", "$first $then", "$word engine", .Halt { again })
+}
+
 fn health(s: State, k: Look, mut v: ui.View<Msg>) {
     v.row("head", ui.Box { align: .Center, gap: 12.0, h: .Fixed { pt: 36.0 } }) { mut v => line(mut v, "title", "Settings and health", .Fill, 20.0, ui.FACE_SEMIBOLD, k.ink) }
     if !s.error.is_empty() { trouble(s, k, mut v) }
@@ -136,7 +146,13 @@ fn health(s: State, k: Look, mut v: ui.View<Msg>) {
             line(mut v, "n", "Colours", .Fixed { pt: 190.0 }, 13.0, ui.FACE_REGULAR, k.faint)
             choose(mut v, k, "which", ["Dark", "Light"], if s.light { 1 } else { 0 }, 150.0) { i => if (i == 1) != s.light { .Light } else { .Heard } }
         }
-        let state: str = match s.link { .Up => "Running", .Joining => "Connecting", .Down => "Not reachable: ${s.why}" }
+        let state: str = match s.power { .Off => "Stopped", .Stopping => "Stopping", .Again => "Restarting", .On => match s.link { .Up => "Running", .Joining => "Connecting", .Down => "Not reachable: ${s.why}" } }
+        v.row("power", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            line(mut v, "n", "The engine", .Fixed { pt: 198.0 }, 13.0, ui.FACE_REGULAR, k.faint)
+            if s.power == .Off { action(mut v, k, "wake", "Start engine", .Main, .Wake) }
+            else if s.link == .Up { action(mut v, k, "again", "Restart engine", .Quiet, .AskHalt { again: true }); action(mut v, k, "halt", "Stop engine", .Quiet, .AskHalt { again: false }) }
+            else { line(mut v, "wait", state, .Fill, 13.0, ui.FACE_REGULAR, k.soft) }
+        }
         let mem = latest(s.all_mem).to_u64()
         let .Some(i) = s.info else { group(mut v, k, "engine", "Engine", [("State", state), ("Where", s.place.clone())]); return }
         group(mut v, k, "engine", "Engine", [("State", state), ("Version", i.ServerVersion.clone()), ("Where", s.place.clone()), ("Files kept in", i.DockerRootDir.clone())])

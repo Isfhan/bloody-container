@@ -17,11 +17,18 @@ fn list_on(mut l: Line, p: Post) needs { Win, Unix } fails { Trouble } {
     p.tell(.Boxes { list })
 }
 
+pub struct Watch { pub post: Post, pub may: std.sync.Receiver<bool> }
+pub fn Watch.release(move w: Watch) { let Watch { post, may } = move w; may.release(); post.release() }
+
 /// Keeps the list right: asks for it once, then again whenever the engine says something has
 /// happened. Starts the engine if it is not there.
-pub fn watch_events(p: Post) needs { Win, Unix, std.sys.Process, std.sys.Clock } {
+/// `may` says when the user does not want the engine to run, and when again.
+pub fn watch_events(p: Post, may: std.sync.Receiver<bool>) needs { Win, Unix, std.sys.Process, std.sys.Clock } {
     let pause: i64 = 200
+    let on = true
     while true {
+        while may.try_recv() is .Ok(m) { on = m }
+        if !on { on = may.recv() catch { _ => return }; pause = 200; continue }
         let r: Result<(), Trouble> = try {
             let events = dial(p.at)?
             defer events.hang_up()
@@ -39,6 +46,8 @@ pub fn watch_events(p: Post) needs { Win, Unix, std.sys.Process, std.sys.Clock }
                 list_on(mut lists, p)?
             }
         }
+        while may.try_recv() is .Ok(m) { on = m }
+        if !on { continue }
         if r is .Err(e) {
             match p.at.cure(e.msg, is_root()) {
                 .Tell(why) => p.tell(.Down { why: why.clone() })
@@ -108,7 +117,10 @@ pub fn work(d: Desk) needs { Win, Unix, std.sys.Process, std.sys.Clock } {
         } }
         defer line.hang_up()
         while true {
+            let new = first.is_some()
             let j = if first.take() is .Some(j) { move j } else { d.jobs.recv() catch { _ => return } }
+            // The connection may have ended while there was nothing to do, or have been made before there was an engine.
+            if !new && (try line.wait(1)) is .Err(_) { first = .Some(move j); break }
             let r = try carry_out(mut line, j)
             let error: Option<str> = if r is .Err(e) { .Some(e.msg.clone()) } else { .None }
             if r is .Ok(text) {
@@ -156,6 +168,7 @@ fn carry_out(mut line: Line, j: Job) -> str fails { Trouble } {
         .DropVolume => line.call("DELETE", "/volumes/${j.id}")?,
         .Room => line.call("GET", "/system/df")?,
         .Info => line.call("GET", "/info")?,
+        .Halt => line.call("POST", "/bloody/stop")?,
         .PruneBoxes => line.call("POST", "/containers/prune")?,
         .PruneUnnamed => line.call("POST", "/images/prune")?,
         // {"dangling":{"false":true}}, which is how Docker says "the named ones too".

@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Get started, Bloody Container</title>
-<link rel="icon" href="../img/logo.svg" type="image/svg+xml">
-<link rel="stylesheet" href="../style.css">
-<link rel="stylesheet" href="../docs.css">
+<link rel="icon" href="../img/logo.svg?v=1808e4f2" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css?v=80fadbc0">
+<link rel="stylesheet" href="../docs.css?v=bed663fa">
 </head>
 <body class="docs">
 <a class="skip" href="#main">Skip to the text</a>
 <header>
-  <a class="home" href="../"><img src="../img/logo.svg" width="44" height="44" alt="">Bloody Container</a>
+  <a class="home" href="../"><img src="../img/logo.svg?v=1808e4f2" width="44" height="44" alt="">Bloody Container</a>
   <nav aria-label="Site"><a href="https://github.com/Isfhan/bloody-container">Source code</a></nav>
 </header>
 <div class="cols">
@@ -198,7 +198,7 @@ sudo bctl load nginx.tar</pre></div>
 <a href="commands.html">Every Docker command, one by one</a> says what works.</p>
 <h2 id="let-an-assistant-help">Let an assistant help</h2>
 <p>In the app, open <strong>AI assistants</strong>, choose what an assistant may do, and copy the settings into it.</p>
-<p><img loading="lazy" src="images/assistants.png" alt="The AI assistants screen, with the settings to copy"></p>
+<p><img loading="lazy" src="images/assistants.png?v=8b844c1d" alt="The AI assistants screen, with the settings to copy"></p>
 <p>Behind it is a command: <code>bctl mcp</code> lets an AI assistant look at your containers: any assistant that speaks the Model Context Protocol (MCP). It can only look, unless you allow more.
 It opens no port, and hides the values of environment variables.</p>
 <div><pre>{ <span class="pl-ent">"mcpServers"</span>: { <span class="pl-ent">"bloody-container"</span>: { <span class="pl-ent">"command"</span>: <span class="pl-s"><span class="pl-pds">"</span>sudo<span class="pl-pds">"</span></span>, <span class="pl-ent">"args"</span>: [<span class="pl-s"><span class="pl-pds">"</span>-n<span class="pl-pds">"</span></span>, <span class="pl-s"><span class="pl-pds">"</span>/usr/local/bin/bctl<span class="pl-pds">"</span></span>, <span class="pl-s"><span class="pl-pds">"</span>mcp<span class="pl-pds">"</span></span>] } } }</pre></div>

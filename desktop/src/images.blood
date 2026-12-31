@@ -23,7 +23,7 @@ fn images(s: State, k: Look, mut v: ui.View<Msg>) {
             if f.ending { asleep(mut v, k, "stop", "Cancel") } else { action(mut v, k, "stop", "Cancel", .Quiet, .StopPull { id: id.clone() }) }
         }
     }
-    if s.link != .Up || !s.pictured { nothing(mut v, k, if s.link == .Down { "The engine is not reachable" } else { "Asking the engine" }, s.why); return }
+    if s.link != .Up || !s.pictured { nothing(mut v, k, if s.link == .Down { s.absent() } else { "Asking the engine" }, s.why); return }
     if s.pictures.len() == 0 { nothing(mut v, k, "No images yet", "Type a name above, such as nginx, and choose Get image."); return }
     v.row("columns", ui.Box { align: .Center, gap: 14.0, h: .Fixed { pt: 44.0 }, pad: ui.Insets { left: 12.0, right: 10.0 } }) { mut v =>
         for c in [("Name", 0.0f32), ("ID", 130.0), ("Size", 90.0), ("Used by", 170.0), ("", 110.0)] {

@@ -77,10 +77,10 @@ canvas { width: 100%; height: 100%; display: block }
 .live .beat:last-child .words { max-width: 40rem }
 
 /* After the story it is still night, until the last two sections. */
-.commands, .app, .weigh { background: var(--deep); color: var(--lit); padding: var(--gap) var(--side) }
+.commands, .app, .asks, .weigh { background: var(--deep); color: var(--lit); padding: var(--gap) var(--side) }
 .commands { background: linear-gradient(var(--deep), #10212b 50%, var(--deep)) }
 .intro { font-size: 1.3rem; margin: 1.1em 0 0 }
-.commands .intro, .app-words p { color: var(--dim) } .commands .intro code { color: var(--lit) }
+.commands .intro, .asks .intro, .app-words p { color: var(--dim) } .commands .intro code { color: var(--lit) }
 .swap { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: clamp(28px, 5vw, 96px); margin: 8vh 0 6vh; align-items: center }
 .big { position: relative; font-family: var(--display); font-weight: 900; font-stretch: 50%; font-size: clamp(8rem, 22vw, 24rem); line-height: .8; letter-spacing: .008em; margin: 0; padding: 0 .17em .1em 0; color: var(--lit) }
 .tear { position: absolute; right: 0; bottom: .135em; width: .13em; fill: var(--blood); filter: drop-shadow(0 0 .12em #ff2338aa) }
@@ -91,33 +91,7 @@ canvas { width: 100%; height: 100%; display: block }
 .swap i { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
 .swap span, .after { color: var(--dim) } .after a, .after code { color: var(--lit) }
 
-.app { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: clamp(36px, 6vw, 104px) clamp(20px, 3.4vw, 64px); overflow: hidden }
-.app-words { grid-column: 1 / 10 }
-.app-words p { font-size: 1.3rem; margin: 1.1em 0 0 }
-.app figure { margin: 0; grid-column: span 6; position: relative }
-.app .wide { grid-column: 1 / -1; perspective: 1600px }
-.app .wide::before { content: ""; position: absolute; inset: -12% 4% 20%; background: radial-gradient(closest-side, #3d6475 0, transparent); opacity: .7 }
-.lift { display: block; position: relative; transform-origin: 50% 100% }
-.app img { width: 100%; border-radius: 10px; box-shadow: 0 0 0 1px #3a5462, 0 40px 90px #0009 }
-figcaption { margin-top: 1em; color: var(--dim); position: relative }
-/* The window stands up as it comes in. */
-@supports (animation-timeline: view()) {
-  @media (prefers-reduced-motion: no-preference) {
-    .lift { animation: stand linear both; animation-timeline: view(); animation-range: entry 0% cover 48% }
-    @keyframes stand { from { transform: rotateX(34deg) scale(.86) } to { transform: none } }
-  }
-}
-
-.weigh { padding-bottom: 10vh }
-.weigh table { width: 100%; border-collapse: collapse; margin: 7vh 0 5vh }
-.weigh tr { border-top: 1px solid #2b434f } .weigh tr:last-child { border-bottom: 1px solid #2b434f }
-.weigh td { width: 40%; white-space: nowrap; font: 900 clamp(3.6rem, 11.5vw, 11.5rem)/.86 var(--display); font-stretch: 52%; padding: .16em 0 .14em; font-variant-numeric: tabular-nums }
-.weigh td b { font-size: .34em; font-weight: 700; font-stretch: 80%; color: var(--dim) }
-.weigh th { text-align: left; font-weight: 600; font-size: 1.4rem; line-height: 1.3; padding: 1em 0 1em 1.5em }
-.weigh small { display: block; font-weight: 400; font-size: 1.05rem; margin-top: .3em; color: var(--dim) }
-.weigh > p { color: var(--dim); max-width: 44em }
-
-.dawn { height: 70vh; background: linear-gradient(var(--deep), #183340 22%, var(--dusk) 44%, #7f9aa7 66%, #c4d2d9 85%, var(--fog)) }
+.dawn { height: 42vh; background: linear-gradient(var(--deep), #183340 22%, var(--dusk) 44%, #7f9aa7 66%, #c4d2d9 85%, var(--fog)) }
 .early { padding: 6vh var(--side) var(--gap); display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 6vh 7vw; align-items: center }
 /* The warning sign that is painted on containers with something in them to be careful with. */
 .placard { width: 100%; max-width: 460px; justify-self: center }
@@ -127,8 +101,10 @@ figcaption { margin-top: 1em; color: var(--dim); position: relative }
 
 .build { padding: var(--gap) var(--side); display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 6vh 7vw; align-items: center; background: linear-gradient(var(--fog), var(--sheet)) }
 .build h2 { margin-bottom: .5em } .build p { font-size: 1.25rem }
-.code { position: relative; background: var(--deep); color: var(--lit); border-radius: 10px; box-shadow: 0 30px 70px #0f1c2433 }
-.code pre { margin: 0; padding: 4rem 1.9rem 2.1rem; overflow-x: auto; line-height: 1.95 }
+.ways { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px }
+.code { position: relative; background: var(--deep); color: var(--lit); border-radius: 10px; padding: 1.3rem 1.5rem 1.2rem }
+.code h3 { margin: 0; font-size: 1.3rem; font-weight: 650; line-height: 1.2 } .build .code p { margin: .25em 5.5rem .7em 0; font-size: 1.05rem; color: var(--dim) }
+.code pre { margin: 0; overflow-x: auto; line-height: 1.7; font-size: 1.02rem }
 .code button { position: absolute; right: 14px; top: 14px; font: 600 1rem/1 "Hanken Grotesk", sans-serif; color: var(--lit); background: #24404e; border: 0; border-radius: 3px; padding: .7em 1em; cursor: pointer }
 .code button:hover { background: var(--blood) }
 .code :focus-visible { outline-color: #7fb2d6 }
@@ -152,12 +128,8 @@ footer p { margin: 0; font-size: 1.05rem }
   .tag { font-size: .85rem }
   .swap { grid-template-columns: minmax(0, 1fr); gap: 4vh } .big { font-size: 46vw; justify-self: start }
   .swap li { grid-template-columns: minmax(0, 1fr) }
-  .app figure, .app-words, .app .wide { grid-column: 1 / -1 }
-  .weigh td, .weigh th { display: block; width: auto } .weigh td { font-size: 25vw; padding: .22em 0 0 } .weigh th { padding: .3em 0 1.3em; font-size: 1.2rem }
-  .weigh small, .weigh small code { font-size: 1rem; overflow-wrap: anywhere }
   .dawn { height: 45vh }
   .early, .build, footer { grid-template-columns: minmax(0, 1fr) } .placard { max-width: 210px; justify-self: start }
-  .code pre { padding-inline: 1.2rem; font-size: .95rem }
 }
 @media (max-width: 819px) and (max-aspect-ratio: 115/100) {
   h1 { white-space: normal; font-size: 29vw; line-height: .82 }
@@ -181,10 +153,41 @@ footer p { margin: 0; font-size: 1.05rem }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto } .tag { transition: none } }
 
-/* What an assistant may do, and the table beside Docker. */
-.asks dl { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(24px, 3.4vw, 64px); margin: 0 } .asks dt { font-weight: 600; font-size: 1.4rem; line-height: 1.3 } .asks dd { margin: .5em 0 0; color: var(--dim) }
-.asks .more { grid-column: 1 / -1; margin: 0; font-size: 1.3rem } .asks a, .weigh > p a { color: var(--lit) }
-.weigh h3 { font-family: var(--display); font-weight: 800; font-stretch: 62%; font-size: clamp(2.2rem, 4.6vw, 4.6rem); line-height: 1; margin: 14vh 0 0 }
-.weigh .versus { margin: 5vh 0 4vh } .weigh .versus th, .weigh .versus td { display: table-cell; width: auto; font: 500 1.15rem/1.35 "Hanken Grotesk", sans-serif; padding: 1em 1em 1em 0; vertical-align: baseline }
-.weigh .versus thead th { color: var(--dim) } .weigh .versus tbody td:nth-child(2) { font-weight: 700 } .weigh .versus tbody td:last-child { color: var(--dim) }
-@media (max-width: 819px) { .asks dl { grid-template-columns: minmax(0, 1fr) } .weigh .versus th, .weigh .versus td { font-size: 1rem; white-space: normal } }
+/* The app: one window, and buttons that change what it shows. It always fits the screen. */
+.app { padding-block: 9vh } .app h2, .asks h2 { font-size: clamp(2.6rem, 4.1vw, 4.8rem) }
+.app-words p { font-size: 1.2rem; margin: .8em 0 1.6em }
+.tour { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 8fr); gap: clamp(24px, 4vw, 72px); align-items: center }
+.picks { display: grid } .picks[hidden] { display: none }
+.picks button { font: 600 1.3rem/1.2 "Hanken Grotesk", sans-serif; text-align: left; color: var(--dim); background: none; border: 0; border-left: 3px solid #2b434f; padding: .75em 0 .75em 1em; cursor: pointer; transition: color .2s, border-color .2s }
+.picks button:hover { color: var(--lit) } .picks [aria-pressed=true] { color: var(--lit); border-color: #ff5a6a }
+.stage { width: 100%; max-width: max(calc((100vh - 170px) * 1.62), 520px); min-width: 0; justify-self: end }
+.stage figure, .asks figure { margin: 0 } .stage figure + figure { margin-top: 6vh }
+.stage img, .asks img { width: 100%; border-radius: 10px; box-shadow: 0 0 0 1px #3a5462, 0 40px 90px #0009 }
+figcaption { margin-top: 1em; color: var(--dim); font-size: 1.15rem }
+.chosen .stage { display: grid } .chosen .stage figure { grid-area: 1 / 1; margin: 0; visibility: hidden; opacity: 0; transition: opacity .3s, visibility .3s } .chosen .stage .on { visibility: visible; opacity: 1 }
+
+.asks { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 6vh 5vw; align-items: center; padding-block: 9vh }
+.asks dl { margin: 1.5em 0 1.6em; display: grid; gap: .9em } .asks dt { font-weight: 600; font-size: 1.2rem } .asks dd { margin: .15em 0 0; color: var(--dim) } .asks p { margin-bottom: 0 }
+.button.light { background: var(--lit); color: var(--ink) } .button.light:hover { background: var(--blood); color: #fff }
+.commands { padding-block: 12vh } .swap { margin: 6vh 0 4vh }
+
+.weigh { padding-block: 12vh 8vh }
+.facts { list-style: none; margin: 6vh 0 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5vh clamp(20px, 3vw, 56px) }
+.facts li { color: var(--dim); max-width: 15em } .facts b { display: block; color: var(--lit); font: 800 clamp(2.8rem, 5vw, 5.4rem)/1 var(--display); font-stretch: 58%; margin-bottom: .16em; white-space: nowrap }
+.weigh h3 { font-family: var(--display); font-weight: 800; font-stretch: 62%; font-size: clamp(2rem, 3.4vw, 3.6rem); line-height: 1; margin: 12vh 0 0 }
+.pairs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5vh clamp(28px, 5vw, 96px); margin: 5vh 0 6vh }
+.pair h4 { margin: 0 0 .7em; font-size: 1.2rem; font-weight: 600 }
+.pair p { display: grid; grid-template-columns: minmax(0, 1fr) 5.2em 9em; gap: 1em; align-items: center; margin: .45em 0; max-width: none; color: var(--dim); font-variant-numeric: tabular-nums }
+.pair i { display: block; height: 14px; border-radius: 0 4px 4px 0; background: #6f8c9b; min-width: 3px } .pair .ours i { background: #ff5a6a } .pair .ours { color: var(--lit) } .pair b { text-align: right; font-weight: 650 }
+
+/* The words of the last picture wait until they are clear of the boxes. */
+@supports (animation-timeline: view()) {
+  .live .beat:last-child .words { animation: clear linear both; animation-timeline: view(); animation-range: cover 53% cover 61% }
+  @keyframes clear { from { opacity: 0 } to { opacity: 1 } }
+}
+@media (max-width: 1080px) { .asks { grid-template-columns: minmax(0, 1fr) } .asks figure { max-width: 860px } .facts { grid-template-columns: repeat(2, minmax(0, 1fr)) } .pairs { grid-template-columns: minmax(0, 1fr) } }
+@media (max-width: 819px) {
+  .tour { grid-template-columns: minmax(0, 1fr) } .stage { max-width: none; justify-self: stretch }
+  .picks { display: flex; flex-wrap: wrap; gap: 8px } .picks button { font-size: 1.05rem; border: 1px solid #2b434f; border-radius: 4px; padding: .6em .85em }
+  .pair p { grid-template-columns: minmax(0, 1fr) 4.6em; gap: 0 .8em } .pair span { grid-column: 1 / -1; grid-row: 1; font-size: 1rem }
+}

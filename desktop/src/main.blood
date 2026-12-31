@@ -17,9 +17,10 @@ pub fn main() -> u8 {
         let stops = std.sync.Channel.unbounded<str>()
         let logs = std.sync.Channel.unbounded<str>()
         let hidden = std.sync.Channel.unbounded<bool>()
+        let may = std.sync.Channel.unbounded<bool>()
         let typed = std.sync.Channel.unbounded<TermDo>()
         let bell = new_bell()
-        let t1 = std.sys.Thread.spawn(Post { out: news.sink(), bell, at: at.clone() }) { move p => { watch_events(p); p.release() } }
+        let t1 = std.sys.Thread.spawn(Watch { post: Post { out: news.sink(), bell, at: at.clone() }, may: may.with_receiver({ r => r.share() }) }) { move w => { watch_events(w.post, w.may); w.release() } }
         let t2 = std.sys.Thread.spawn(Meter { post: Post { out: news.sink(), bell, at: at.clone() }, hidden: hidden.with_receiver({ r => r.share() }) }) { move m => { watch_loads(m); m.release() } }
         let t3 = std.sys.Thread.spawn(Desk { post: Post { out: news.sink(), bell, at: at.clone() }, jobs: quick.with_receiver({ r => r.share() }), early: true }) { move d => { work(d); d.release() } }
         let t4 = std.sys.Thread.spawn(Desk { post: Post { out: news.sink(), bell, at: at.clone() }, jobs: slow.with_receiver({ r => r.share() }), early: true }) { move d => { work(d); d.release() } }
@@ -35,7 +36,7 @@ pub fn main() -> u8 {
             let heard = false
             s.now_ns = std.sys.Clock.now()
             if s.rung { s.rung = false; bell.hush() }
-            if is_minimised() != unseen { unseen = !unseen; let _ = hidden.try_send(unseen) }
+            if (is_minimised() || s.power != .On) != unseen { unseen = !unseen; let _ = hidden.try_send(unseen) }
             if r.window(.Main) is .Some(w) { if w.w != s.win_w || w.h != s.win_h { s.win_w = w.w; s.win_h = w.h; heard = true } }
             while news.try_recv() is .Ok(n) { s.hear(move n); heard = true }
             if s.term_on {
@@ -56,10 +57,12 @@ pub fn main() -> u8 {
             for id in s.stops { let _ = stops.try_send(id.clone()) }
             s.stops.clear()
             if heard { r.invalidate(.Main) }
+            for m in s.may_run { let _ = may.try_send(m) }
+            s.may_run.clear()
             for j in s.jobs {
                 let job = Job { act: j.act, id: j.id.clone(), name: j.name.clone(), body: j.body.clone() }
                 let sweeps = j.act == .Room || j.act == .PruneBoxes || j.act == .PruneUnnamed || j.act == .PruneImages || j.act == .PruneVolumes
-                if sweeps { let _ = rooms.try_send(move job) } else if j.act == .Pull { let _ = pulls.try_send(move job) } else if j.act == .Stop || j.act == .Restart { let _ = slow.try_send(move job) } else { let _ = quick.try_send(move job) }
+                if sweeps { let _ = rooms.try_send(move job) } else if j.act == .Pull { let _ = pulls.try_send(move job) } else if j.act == .Stop || j.act == .Restart || j.act == .Halt { let _ = slow.try_send(move job) } else { let _ = quick.try_send(move job) }
             }
             s.jobs.clear()
             for p in s.open { let why = open_port(p); if !why.is_empty() { s.error = why; r.invalidate(.Main) } }
@@ -94,6 +97,7 @@ pub fn main() -> u8 {
         rooms.release()
         stops.release()
         hidden.release()
+        may.release()
         typed.release()
         pulls.release()
         logs.release()

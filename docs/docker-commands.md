@@ -120,6 +120,8 @@ sudo bctl daemon &
 sudo docker -H unix:///run/bloody.sock ps
 ```
 
+`sudo bctl daemon stop` stops your containers and then the engine. Containers that you set to start by themselves come back when it starts again.
+
 Use a `docker` command in the same Linux: the Windows one cannot reach the engine inside WSL. Our tests cover `run`, `exec`, `ps`,
 `rm`, `stats` and `events` this way. The engine also answers what `images`, `pull`, `load`, `save`,
 `inspect`, `logs`, `stop`, `cp`, `commit`, `top`, `diff`, `volume` and `system df` ask for.

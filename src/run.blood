@@ -486,7 +486,7 @@ fn keep_going(id: str) needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { O
 pub fn revive() needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
     for c in all_containers()? {
         let r = c.spec.restart.when.clone()
-        if c.state.status != "exited" || !(r == "always" || (r == "unless-stopped" && !exists(stop_note(c.spec.id)))) { continue }
+        if c.state.status != "exited" || !(r == "always" || (r == "unless-stopped" && (!exists(stop_note(c.spec.id)) || (read_file(stop_note(c.spec.id)) ?? "") == "engine"))) { continue }
         let went = try start_detached(c.spec.id)
         if went is .Err(e) { std.sys.Stdio.eprintln("bctl: could not start ${c.spec.name}: ${e.msg}") }
     }

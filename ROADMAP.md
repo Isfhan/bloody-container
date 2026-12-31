@@ -1,6 +1,6 @@
 # Roadmap
 
-What we want to do, in this order. These are plans, not promises. The [README](README.md#what-works) says what works today.
+What we want to do, in this order. These are plans, not promises. The [README](README.md#what-works) says what works today, and [Ideas](IDEAS.md) has the whole list.
 
 ## Now
 
@@ -8,10 +8,12 @@ What we want to do, in this order. These are plans, not promises. The [README](R
 
 ## Next
 
-1. More to compare with Docker: building images, disk use, and Docker on plain Linux
-2. Setting up WSL from the app, and a tray icon
-3. A look inside an image's layers, and importing an archive in the app
-4. A DNS server for container names
+1. Setting up WSL from the app
+2. A page for Compose projects
+3. A catalogue of MCP servers that run in containers
+4. A tray icon, and a page for networks
+5. More to compare with Docker: building images, disk use, and Docker on plain Linux
+6. A look inside an image's layers, and a DNS server for container names
 
 ## Later
 

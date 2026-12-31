@@ -1,6 +1,6 @@
 // Opens the web page in a real browser, without a window, and looks for faults.
 // Usage, in the repository: node tools/site-check.mjs [PICTURE-FOLDER]     Needs Node 22 or newer, and Edge or Chrome ($BROWSER names another).
-import { spawn } from 'node:child_process'; import fs from 'node:fs'; import http from 'node:http'; import os from 'node:os'; import path from 'node:path'
+import { spawn } from 'node:child_process'; import fs from 'node:fs'; import http from 'node:http'; import os from 'node:os'; import { createHash } from 'node:crypto'; import path from 'node:path'
 const root = path.resolve('site'), pics = process.argv[2], wait = ms => new Promise(r => setTimeout(r, ms))
 const types = { html: 'text/html; charset=utf-8', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', webp: 'image/webp', png: 'image/png', woff2: 'font/woff2' }
 const server = http.createServer((q, r) => {
@@ -77,7 +77,7 @@ for (const p of pages) {
     const file = path.join(root, p || 'index.html')
     for (const [, l] of fs.readFileSync(file, 'utf8').matchAll(/ (?:href|src)="([^"]*)"/g)) {
         if (/^(https?|mailto):/.test(l)) continue
-        const [f, h] = l.split('#'); let to = f ? path.join(path.dirname(file), f) : file; if (fs.existsSync(to) && fs.statSync(to).isDirectory()) to = path.join(to, 'index.html')
+        const [f, h] = l.replace(/\?v=\w{8}$/, '').split('#'); let to = f ? path.join(path.dirname(file), f) : file; if (fs.existsSync(to) && fs.statSync(to).isDirectory()) to = path.join(to, 'index.html')
         check(`link in ${p || 'the front page'}`, fs.existsSync(to) && (!h || fs.readFileSync(to, 'utf8').includes(`id="${h}"`)), l)
     }
 }
@@ -95,6 +95,16 @@ for (const p of pages) {
     if (p) for (const w of [360, 1440]) { await b.size(w, 800); await wait(80); const o = await b.run(WIDE); check(`${p} at ${w}`, o.by <= 0 && !o.who.length, o) }
     await b.size(1440, 900)
 }
+
+// A browser that kept old files must not mix them with a new page, so each file is asked for by what is in it.
+for (const f of fs.readdirSync(root, { recursive: true }).filter(f => f.endsWith('.html'))) {
+    const old = [...fs.readFileSync(path.join(root, f), 'utf8').matchAll(/ (?:href|src)="([^":?#]+\.(?:css|js|webp|png|svg))(?:\?v=(\w+))?"/g)].filter(([, l, v]) => { const at = path.join(root, path.dirname(f), l), b = fs.readFileSync(at); return createHash('sha256').update(/\.(js|css|svg)$/.test(at) ? b.toString().replaceAll('\r', '') : b).digest('hex').slice(0, 8) !== v }).map(m => m[1])
+    check('files are asked for by what is in them in ' + f, !old.length, old)
+}
+await b.size(1536, 730); await b.go()
+const seen = await b.run(`(() => { const out = []; for (const p of document.querySelectorAll('.picks button')) { p.click(); const on = [...document.querySelectorAll('.stage figure')].filter(f => f.classList.contains('on')); out.push(on.length === 1 && on[0].dataset.shot === p.dataset.shot && document.querySelectorAll('.picks [aria-pressed=true]').length === 1 && on[0].getBoundingClientRect().height <= innerHeight) } return out })()`)
+check('each button shows its screen of the app, and it fits the window', seen.length === 5 && seen.every(Boolean), seen)
+await b.size(1440, 900)
 
 // Rough treatment.
 await b.go(); await jump(b, 5); await wait(1800); check('it is night at the fifth picture', await b.run(night) === 1)

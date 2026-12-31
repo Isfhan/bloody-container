@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Changelog, Bloody Container</title>
-<link rel="icon" href="../img/logo.svg" type="image/svg+xml">
-<link rel="stylesheet" href="../style.css">
-<link rel="stylesheet" href="../docs.css">
+<link rel="icon" href="../img/logo.svg?v=1808e4f2" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css?v=80fadbc0">
+<link rel="stylesheet" href="../docs.css?v=bed663fa">
 </head>
 <body class="docs">
 <a class="skip" href="#main">Skip to the text</a>
 <header>
-  <a class="home" href="../"><img src="../img/logo.svg" width="44" height="44" alt="">Bloody Container</a>
+  <a class="home" href="../"><img src="../img/logo.svg?v=1808e4f2" width="44" height="44" alt="">Bloody Container</a>
   <nav aria-label="Site"><a href="https://github.com/Isfhan/bloody-container">Source code</a></nav>
 </header>
 <div class="cols">
@@ -36,6 +36,9 @@
 <h2 id="unreleased">Unreleased</h2>
 <ul>
 <li>The desktop app has a page for AI assistants: choose what one may do, and copy the settings that connect it</li>
+<li>Stop, start and restart the engine from the app. <code>bctl daemon stop</code> does it from a terminal: the containers stop first, and those that start by themselves come back with the engine</li>
+<li>Fixed: the first button that you pressed in the app could fail if the app had just started the engine itself</li>
+<li>The web page has a new order, and never mixes a new page with old files that a browser kept</li>
 <li>
 <code>bctl rmi</code> takes one of several names from an image that a container uses</li>
 <li>Compared with Docker Desktop for the first time, with the scripts to do it yourself</li>

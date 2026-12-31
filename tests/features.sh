@@ -93,4 +93,18 @@ onscreen() { script -qec "$1" /dev/null </dev/null | grep -c $'\x1b\\['; }
 is "colours only on a terminal, and not with NO_COLOR" "$($V ps -a | grep -c $'\x1b'; $V help | grep -c $'\x1b'; NO_COLOR=1 onscreen "$V ps -a"; TERM=xterm onscreen "$V ps -a")" $'0\n0\n0\n1'
 $V rm long short >/dev/null; $V rmi $L >/dev/null
 $V tag t spare; $V create --name user t true >/dev/null; is "one of two names goes though a container uses the image" "$($V rmi spare 2>&1; $V rmi t 2>&1 | grep -c 'uses image'; $V images | grep -c '^spare')" $'Untagged: spare:latest\n1\n0'; $V rm user >/dev/null
+# Stopping the engine: the containers end, and those that start by themselves are back with it.
+E=$W/e.sock; $V daemon -H $E 2>/dev/null & P=$!; until_ok curl -sf --unix-socket $E http://x/_ping
+$V run -d --stop-signal KILL --name plain t sleep 99 >/dev/null; $V run -d --stop-signal KILL --name again --restart unless-stopped t sleep 99 >/dev/null; $V run -d --stop-signal KILL --name byhand --restart unless-stopped t sleep 99 >/dev/null; $V stop -t 0 byhand >/dev/null
+curl -sN --unix-socket $E http://x/events >$W/evs & C=$!; until_ok pgrep -f "x/events"
+is "only POST stops the engine" "$(curl -s -o /dev/null -w '%{http_code}' --unix-socket $E http://x/bloody/stop)" 405
+is "the engine stops when asked" "$($V daemon stop -H $E 2>&1; echo $?; ls $E 2>&1 | grep -c 'No such'; $V ps -q | wc -l)" $'0\n1\n0'
+until_ok eval '! kill -0 $P'; until_ok eval '! kill -0 $C'; is "nothing of it is left" "$(kill -0 $P 2>/dev/null || echo gone; kill -0 $C 2>/dev/null || echo gone; pgrep -fc "daemon -H $E")" $'gone\ngone\n0'
+has "and then there is none to stop" "$($V daemon stop -H $E 2>&1)" "no engine answers"
+$V daemon -H $E 2>/dev/null & P=$!; until_ok curl -sf --unix-socket $E http://x/_ping; until_ok eval '$V ps | grep -q again'; sleep 0.5
+is "what starts by itself is back, the rest is not" "$($V ps | awk 'NR>1{print $NF}')" again
+$V daemon stop -H $E
+script -qec "$V daemon -H $E" /dev/null </dev/null >/dev/null 2>&1 & until_ok curl -sf --unix-socket $E http://x/_ping; until_ok eval '$V ps | grep -q again'
+is "an engine on a terminal answers before it ends" "$($V daemon stop -H $E 2>&1; echo $?)" 0
+$V rm plain again byhand >/dev/null
 echo "$ok passed, $bad failed"; [ $bad -eq 0 ]

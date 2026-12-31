@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The desktop app, Bloody Container</title>
-<link rel="icon" href="../img/logo.svg" type="image/svg+xml">
-<link rel="stylesheet" href="../style.css">
-<link rel="stylesheet" href="../docs.css">
+<link rel="icon" href="../img/logo.svg?v=1808e4f2" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css?v=80fadbc0">
+<link rel="stylesheet" href="../docs.css?v=bed663fa">
 </head>
 <body class="docs">
 <a class="skip" href="#main">Skip to the text</a>
 <header>
-  <a class="home" href="../"><img src="../img/logo.svg" width="44" height="44" alt="">Bloody Container</a>
+  <a class="home" href="../"><img src="../img/logo.svg?v=1808e4f2" width="44" height="44" alt="">Bloody Container</a>
   <nav aria-label="Site"><a href="https://github.com/Isfhan/bloody-container">Source code</a></nav>
 </header>
 <div class="cols">
@@ -37,21 +37,23 @@
 <h2 id="what-is-in-it">What is in it</h2>
 <p><strong>Containers.</strong> Every container, and how much processor and memory it uses right now. Start, stop, restart or delete it, or click its port to open it in your
 browser. Ctrl+F finds one by name, image or port.</p>
-<p><img loading="lazy" src="images/containers.png" alt="The Containers screen"></p>
+<p><img loading="lazy" src="images/containers.png?v=3260b6a3" alt="The Containers screen"></p>
 <p><strong>One container.</strong> Click a container to see what it prints (its log), how much it uses, and how it is set up. New lines appear by themselves
 until you scroll up. You can search the log and copy it.</p>
-<p><img loading="lazy" src="images/logs.png" alt="The log of one container"></p>
+<p><img loading="lazy" src="images/logs.png?v=8baea787" alt="The log of one container"></p>
 <p><strong>Images.</strong> An image is what a container is started from. See the ones you have, get new ones, and run one by filling in a form. The form shows
 the <code>bctl</code> command that does the same, so you learn the commands as you go.</p>
 <p><strong>A terminal.</strong> Type commands inside a running container. Ctrl+Shift+C copies and Ctrl+Shift+V pastes.</p>
-<p><img loading="lazy" src="images/terminal.png" alt="A terminal in a container"></p>
+<p><img loading="lazy" src="images/terminal.png?v=f02b79e7" alt="A terminal in a container"></p>
 <p><strong>Volumes.</strong> A volume is a folder that stays when its container is deleted. See how big each one is and who uses it, and make or delete them.</p>
-<p><img loading="lazy" src="images/volumes.png" alt="The Volumes screen"></p>
+<p><img loading="lazy" src="images/volumes.png?v=d27c45ec" alt="The Volumes screen"></p>
 <p><strong>Clean up.</strong> See what takes up space, and what you can delete.</p>
-<p><img loading="lazy" src="images/cleanup.png" alt="The Clean up screen"></p>
+<p><img loading="lazy" src="images/cleanup.png?v=7a88ac7e" alt="The Clean up screen"></p>
 <p><strong>AI assistants.</strong> Choose what an assistant may do, and copy the settings that connect it. <a href="agents.html">More about it</a>.</p>
-<p><img loading="lazy" src="images/assistants.png" alt="The AI assistants screen"></p>
-<p><strong>Settings and health.</strong> Light or dark, and facts about the engine. At first it follows your system's setting.</p>
+<p><img loading="lazy" src="images/assistants.png?v=8b844c1d" alt="The AI assistants screen"></p>
+<p><strong>Settings and health.</strong> Light or dark, facts about the engine, and buttons that stop, start and restart it. The same buttons are at the bottom left of every page.
+Stopping the engine stops your containers first. Those that you set to start by themselves come back with the engine. Images, volumes and stopped containers are kept.</p>
+<p><img loading="lazy" src="images/health.png?v=3aec347d" alt="The Settings and health screen"></p>
 <p>The app asks before it deletes anything. If the engine refuses something, you see its reason.</p>
 <p>Not there yet: networks and compose projects, and a tray icon.</p>
 <h2 id="start-it">Start it</h2>

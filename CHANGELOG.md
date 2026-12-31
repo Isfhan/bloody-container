@@ -5,6 +5,9 @@ What changed for people who use Bloody Container.
 ## Unreleased
 
 - The desktop app has a page for AI assistants: choose what one may do, and copy the settings that connect it
+- Stop, start and restart the engine from the app. `bctl daemon stop` does it from a terminal: the containers stop first, and those that start by themselves come back with the engine
+- Fixed: the first button that you pressed in the app could fail if the app had just started the engine itself
+- The web page has a new order, and never mixes a new page with old files that a browser kept
 - `bctl rmi` takes one of several names from an image that a container uses
 - Compared with Docker Desktop for the first time, with the scripts to do it yourself
 

@@ -50,7 +50,7 @@ The engine:
   info | version                            about this machine and this program
   system df | system prune [-a] [--volumes]
                                             show the disk space in use, or free some
-  daemon [-H SOCKET]                        serve the Docker API
+  daemon [stop] [-H SOCKET]                 serve the Docker API, or stop everything and the engine
   dial-stdio [-H SOCKET]                    join stdin and stdout to that API
   mcp [--allow-write]                       let an AI assistant use it (bctl mcp --help)
 
@@ -428,7 +428,10 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
         }
         "daemon" => {
             let at = "/run/bloody.sock"
+            let end = argv.len() > 1 && argv[1] == "stop"
+            if end { a.at = 2 }
             while a.option() is .Some(o) { match o { "-H" | "--host" => { at = a.value(o)? }, _ => fail unknown(o) } }
+            if end { ask_to_stop(if at.starts_with("unix://") { at[7..at.len()].clone() } else { at })?; return 0 }
             serve(if at.starts_with("unix://") { at[7..at.len()].clone() } else { at })?
         }
         "mcp" => cmd_mcp(argv)?,

@@ -35,7 +35,10 @@ the `bctl` command that does the same, so you learn the commands as you go.
 
 ![The AI assistants screen](images/assistants.png)
 
-**Settings and health.** Light or dark, and facts about the engine. At first it follows your system's setting.
+**Settings and health.** Light or dark, facts about the engine, and buttons that stop, start and restart it. The same buttons are at the bottom left of every page.
+Stopping the engine stops your containers first. Those that you set to start by themselves come back with the engine. Images, volumes and stopped containers are kept.
+
+![The Settings and health screen](images/health.png)
 
 The app asks before it deletes anything. If the engine refuses something, you see its reason.
 

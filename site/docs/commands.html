@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Commands, Bloody Container</title>
-<link rel="icon" href="../img/logo.svg" type="image/svg+xml">
-<link rel="stylesheet" href="../style.css">
-<link rel="stylesheet" href="../docs.css">
+<link rel="icon" href="../img/logo.svg?v=1808e4f2" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css?v=80fadbc0">
+<link rel="stylesheet" href="../docs.css?v=bed663fa">
 </head>
 <body class="docs">
 <a class="skip" href="#main">Skip to the text</a>
 <header>
-  <a class="home" href="../"><img src="../img/logo.svg" width="44" height="44" alt="">Bloody Container</a>
+  <a class="home" href="../"><img src="../img/logo.svg?v=1808e4f2" width="44" height="44" alt="">Bloody Container</a>
   <nav aria-label="Site"><a href="https://github.com/Isfhan/bloody-container">Source code</a></nav>
 </header>
 <div class="cols">
@@ -370,6 +370,7 @@ that only ask a DNS server do not find them.</p>
 <p>You can also keep the real <code>docker</code> command and point it at this engine:</p>
 <div><pre>sudo bctl daemon <span class="pl-k">&amp;</span>
 sudo docker -H unix:///run/bloody.sock ps</pre></div>
+<p><code>sudo bctl daemon stop</code> stops your containers and then the engine. Containers that you set to start by themselves come back when it starts again.</p>
 <p>Use a <code>docker</code> command in the same Linux: the Windows one cannot reach the engine inside WSL. Our tests cover <code>run</code>, <code>exec</code>, <code>ps</code>,
 <code>rm</code>, <code>stats</code> and <code>events</code> this way. The engine also answers what <code>images</code>, <code>pull</code>, <code>load</code>, <code>save</code>,
 <code>inspect</code>, <code>logs</code>, <code>stop</code>, <code>cp</code>, <code>commit</code>, <code>top</code>, <code>diff</code>, <code>volume</code> and <code>system df</code> ask for.</p>

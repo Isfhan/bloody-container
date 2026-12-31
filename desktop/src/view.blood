@@ -52,6 +52,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if !s.run.is_empty() { run_form(s, k, mut v) }
         if !s.doomed_volume.is_empty() { ask_drop(s, k, mut v) }
         if s.sweep.is_some() { ask_sweep(s, k, mut v) }
+        if s.halting.is_some() { ask_halt(s, k, mut v) }
         if !s.renaming.is_empty() { rename_form(s, k, mut v) }
     }
 }
@@ -76,9 +77,13 @@ fn side_bar(s: State, k: Look, mut v: ui.View<Msg>) {
         v.spacer("above", .Fill, .Fixed { pt: 8.0 })
         v.row("foot", ui.Box { align: .Center, gap: 9.0, pad: ui.Insets { left: 8.0 } }) { mut v =>
             dot(mut v, k, s.link == .Up)
-            let text: str = match s.link { .Up => "Engine running", .Joining => "Connecting", .Down => "Engine not reachable" }
+            let text: str = match s.power { .Stopping => "Stopping", .Again => "Restarting", .Off => "Engine off", .On => match s.link { .Up => "Engine on", .Joining => "Connecting", .Down => "No engine" } }
             line(mut v, "engine", text, .Fill, 12.0, ui.FACE_REGULAR, k.soft)
-            tool(mut v, k, "light", if s.light { "circle.lefthalf.filled" } else { "sun.max" }, if s.light { "Use dark colours" } else { "Use light colours" }, k.soft, .Light)
+            v.row("power", ui.Box { w: .Hug, align: .Center, gap: 2.0 }) { mut v =>
+                if s.power == .Off { tool(mut v, k, "wake", "play.fill", "Start the engine", k.soft, .Wake) }
+                else if s.link == .Up { tool(mut v, k, "again", "arrow.clockwise", "Restart the engine", k.soft, .AskHalt { again: true }); tool(mut v, k, "halt", "stop.fill", "Stop the engine", k.soft, .AskHalt { again: false }) }
+                tool(mut v, k, "light", if s.light { "circle.lefthalf.filled" } else { "sun.max" }, if s.light { "Use dark colours" } else { "Use light colours" }, k.soft, .Light)
+            }
         }
     }
     v.rect("seam", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: seam })
@@ -151,7 +156,7 @@ fn trouble(s: State, k: Look, mut v: ui.View<Msg>) {
 
 fn body(s: State, k: Look, mut v: ui.View<Msg>) {
     if s.link != .Up || !s.listed {
-        if s.link == .Down { nothing(mut v, k, "The engine is not reachable", s.why) } else { nothing(mut v, k, if s.why.is_empty() { "Connecting to the engine" } else { s.why.clone() }, "") }
+        if s.link == .Down { nothing(mut v, k, s.absent(), s.why) } else { nothing(mut v, k, if s.why.is_empty() { "Connecting to the engine" } else { s.why.clone() }, "") }
         return
     }
     if s.boxes.len() == 0 { nothing(mut v, k, "No containers yet", "Open Images and choose Run, or type \"bctl run nginx\"."); return }

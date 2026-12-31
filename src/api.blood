@@ -22,6 +22,10 @@ fn no(status: u32, msg: str) -> Http { Http { status, msg: msg.clone() } }
 
 pub fn serve(path: str) needs { Kernel, std.sys.Host, std.os.Libc, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Oops } {
     if (try std.os.unix_connect(path)) is .Ok(other) { std.os.close(move other) catch { _ => () }; fail Oops { msg: "an engine already serves $path" } }
+    let (held, spare) = make_pipe()?
+    // Every process of this engine has this pipe open, by which they know each other.
+    let boss = Kernel.getpid()
+    let badge = read_link("/proc/self/fd/$held")?
     if do_fork()? == 0 { let _ = try revive(); Kernel.exit_now(0) }
     // 0600: only root may connect.
     let _ = try Kernel.unlink(z(path))
@@ -34,16 +38,68 @@ pub fn serve(path: str) needs { Kernel, std.sys.Host, std.os.Libc, std.sys.ProcS
         if pid == 0 {
             // Fork again, so that init collects the worker and this loop never has to.
             if (do_fork() ?? -1) != 0 { Kernel.exit_now(0) }
-            answer(fd)
+            answer(fd, badge, path, boss)
             Kernel.exit_now(0)
         }
         shut(fd)
         if pid > 0 { let _ = try wait_for(pid) }
     }
     std.os.close(move sock) catch { _ => () }
+    shut(held)
+    shut(spare)
 }
 
-fn answer(fd: i32) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } {
+/// Stops every container, and then what this engine has going, all but `boss`. Those that start by themselves will do so when
+/// the engine is back, because it was not a person who stopped them.
+fn stop_engine(badge: str, boss: i32) needs { Kernel, std.sys.Host } fails { Oops } {
+    let hands: Vec<i32> = []
+    for c in all_containers()? {
+        if !c.state.is_up() { continue }
+        let pid = do_fork()?
+        if pid == 0 {
+            if (try stop_container(c.spec.id, 10)) is .Ok(_) { if exists(home_of(c.spec.id)) { let _ = try write_file(stop_note(c.spec.id), "engine") } }
+            Kernel.exit_now(0)
+        }
+        hands.push(pid)
+    }
+    for pid in hands { let _ = try wait_for(pid) }
+    for c in all_containers()? { if c.state.is_up() { fail Oops { msg: "container ${c.spec.name} did not stop, so the engine goes on" } } }
+    // The shims of containers have the pipe too, but a session of their own; they end by themselves.
+    let me = Kernel.getpid()
+    let mine = session_of("$me")
+    for name in list_dir("/proc")? {
+        let pid = std.num.parse_i32(name) ?? 0
+        if pid <= 0 || pid == me || pid == boss || session_of(name) != mine { continue }
+        let fds = list_dir("/proc/$name/fd") ?? []
+        for fd in fds { if (read_link("/proc/$name/fd/$fd") ?? "") == badge { let _ = try Kernel.kill(pid, SIGTERM); break } }
+    }
+}
+
+/// The session of a process, or "" if it has gone.
+fn session_of(pid: str) -> str needs { std.sys.Host } {
+    let t = read_file("/proc/$pid/stat") ?? ""
+    // The name in brackets may have spaces and brackets of its own.
+    let parts = t.split(") ")
+    let words = parts[parts.len() - 1].split(" ")
+    if words.len() > 3 { words[3].clone() } else { "" }
+}
+
+/// `bctl daemon stop`.
+pub fn ask_to_stop(path: str) needs { Kernel, std.sys.Host, std.os.Libc } fails { Oops } {
+    let s = std.os.unix_connect(path) catch { e => fail sys_oops("no engine answers on $path", e) }
+    let fd = std.os.into_raw(move s)
+    defer shut(fd)
+    write_all(fd, std.bytes.of_str("POST /bloody/stop HTTP/1.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))?
+    let said = std.text.from_utf8_lossy(read_rest(fd, 65536)?.view_of())
+    if said.starts_with("HTTP/1.1 204") { return }
+    if said.starts_with("HTTP/1.1 404") { fail Oops { msg: "the engine that runs is older than this bctl and cannot be asked to stop" } }
+    let parts = said.split("\r\n\r\n")
+    let t = std.json.decode<Trouble>(parts[parts.len() - 1]) ?? Trouble { message: "the engine ended before it had stopped everything" }
+    fail Oops { msg: t.message.clone() }
+}
+
+/// `boss` is the process that takes the connections.
+fn answer(fd: i32, badge: str, path: str, boss: i32) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } {
     // What came after the last request on this connection.
     let held: Vec<u8> = []
     while true {
@@ -51,6 +107,17 @@ fn answer(fd: i32) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLooku
         let r: Result<(), Http> = try {
             let .Some(next) = read_call(fd, mut held)? else { return }
             c = next
+            if c.path == "/bloody/stop" {
+                // Not in Docker. The address goes first, so that nobody finds an engine that has ended. The answer goes
+                // before the last process does: that one may lead the session, and the kernel then ends the rest of it.
+                if c.method != "POST" { fail no(405, "POST stops the engine") }
+                stop_engine(badge, boss) catch { e => fail no(500, e.msg) }
+                let _ = try Kernel.unlink(z(path))
+                c.keep = false
+                reply(c, 204, "")
+                let _ = try Kernel.kill(boss, SIGTERM)
+                return
+            }
             route(mut c)?
         }
         if r is .Err(e) {

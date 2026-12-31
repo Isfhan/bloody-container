@@ -81,3 +81,10 @@ for (const p of pages) for (const [, l] of fs.readFileSync(`site/docs/${p.name}.
   if (!fs.existsSync(file) || (h && !fs.readFileSync(file, 'utf8').includes(` id="${h}"`))) { bad++; console.log('broken link:', p.name, l) }
 }
 console.log(`${pages.length} pages, ${used.size} pictures, ${bad} broken links`); process.exitCode = bad ? 1 : 0
+
+// Each page asks for its files by what is in them, so that a browser never mixes a new page with old files that it kept.
+import crypto from 'node:crypto'
+const stamp = f => crypto.createHash('sha256').update(/\.(js|css|svg)$/.test(f) ? read(f) : fs.readFileSync(f)).digest('hex').slice(0, 8)
+const main = 'site/main.js'; fs.writeFileSync(main, read(main).replace(/scene\.js(\?v=\w+)?'/, () => `scene.js?v=${stamp('site/scene.js')}'`))
+for (const f of ['site/index.html', 'site/licences.html', ...fs.readdirSync('site/docs').filter(n => n.endsWith('.html')).map(n => 'site/docs/' + n)])
+  fs.writeFileSync(f, read(f).replace(/ (href|src)="([^":?#]+\.(?:css|js|webp|png|svg))(\?v=\w+)?"/g, (all, a, l) => { const at = path.join(path.dirname(f), l); return fs.existsSync(at) ? ` ${a}="${l}?v=${stamp(at)}"` : all }))
