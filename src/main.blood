@@ -435,7 +435,7 @@ fn cmd_run(mut a: Args, start: bool) -> i32 needs { Kernel, std.sys.Host, std.sy
     if !start { say(id)?; return 0 }
     if detach {
         let went = try start_detached(id)
-        if went is .Err(e) { if r.auto_remove { remove_tree(home_of(id)) }; fail Oops { msg: e.msg.clone() } }
+        if went is .Err(e) { if r.auto_remove { remove_tree(home_of(id)) }; fail Oops { msg: e.msg.clone(), code: e.code } }
         say(id)?
         return 0
     }

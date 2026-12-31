@@ -322,14 +322,58 @@ fn resolv_conf(host: str, net: str) -> str {
     out
 }
 
+/// Takes container `id` for this process: its shim has it for as long as it lives, and whoever removes it while
+/// doing so. `None` if another process has it. The claim is a lock on the container's folder, so it leaves nothing
+/// behind; closing the descriptor gives it back.
+pub fn claim(id: str) -> Option<i32> needs { Kernel, std.sys.Host } fails { Oops } {
+    let gone = Oops { msg: "no such container: ${id[0..std.num.min(id.len(), 12)]}" }
+    let fd = Kernel.open(z(home_of(id)), O_CLOEXEC, 0u32) catch { std.os.Errno { code } if code == 2 => fail gone, e => fail sys_oops("open ${home_of(id)}", e) }
+    // LOCK_EX | LOCK_NB
+    if (try Kernel.flock(fd, 6)).is_err() { shut(fd); return .None }
+    if !exists("${home_of(id)}/spec.json") { shut(fd); fail gone }
+    .Some(fd)
+}
+
+/// Takes a container that is to start. One that has just stopped belongs to its old shim for a moment more.
+pub fn claim_to_start(id: str) -> i32 needs { Kernel, std.sys.Host } fails { Oops } {
+    for _ in 0..1000u64 {
+        if !exists("${home_of(id)}/spec.json") { break }
+        let c = read_container(id)?
+        if c.state.is_up() { fail Oops { msg: "container ${c.spec.name} is already running" } }
+        if claim(id)? is .Some(fd) { return fd }
+        std.time.sleep(std.time.millis(10))
+    }
+    fail Oops { msg: if exists(home_of(id)) { "container ${id[0..12]} is busy; try again" } else { "no such container: ${id[0..12]}" } }
+}
+
+/// A shim that was killed left its container's published ports behind. Takes them away, before others get its address.
+pub fn sweep_ports(c: Container) needs { Kernel, std.sys.Host } fails { Oops } {
+    if c.state.status != "exited" || c.state.ip.is_empty() { return }
+    if (try port_bridge(c.spec)) is .Ok(b) { unpublish(c.spec.ports, c.state.ip, b) }
+    save_state(c.spec.id, State { status: "exited", exit_code: c.state.exit_code, oom_killed: c.state.oom_killed, started: c.state.started, finished: c.state.finished, restarts: c.state.restarts })?
+}
+
 pub fn remove_container(name: str, force: bool) -> str needs { Kernel, std.sys.Host } fails { Oops } {
     let c = find_container(name)?
-    if c.state.is_up() {
-        if !force { fail Oops { msg: "container ${c.spec.name} is running; stop it first or use -f" } }
-        let _ = stop_container(c.spec.id, 0)?
+    let id = c.spec.id.clone()
+    let mine: i32 = -1
+    for _ in 0..1000u64 {
+        if c.state.is_up() {
+            if !force { fail Oops { msg: "container ${c.spec.name} is running; stop it first or use -f" } }
+            let _ = stop_container(id, 0)?
+        }
+        // Gone by itself in the meantime is as good.
+        let .Ok(got) = try claim(id) else { return id }
+        if got is .Some(fd) { mine = fd; break }
+        std.time.sleep(std.time.millis(10))
+        let .Ok(now) = try read_container(id) else { return id }
+        c = now
     }
-    drop_cgroup(c.spec.id)
-    std.sys.Fs.remove_tree(home_of(c.spec.id)) catch { e => if exists(home_of(c.spec.id)) { fail io_oops(e) } }
+    if mine < 0 { fail Oops { msg: "container ${c.spec.name} is busy; try again" } }
+    defer shut(mine)
+    let _ = try sweep_ports(c)
+    drop_cgroup(id)
+    std.sys.Fs.remove_tree(home_of(id)) catch { e => if exists(home_of(id)) { fail io_oops(e) } }
     container_event("destroy", c.spec, .None)
     c.spec.id.clone()
 }
@@ -390,6 +434,15 @@ pub fn wait_exit(id: str, ms: u64) -> Option<i32> needs { Kernel, std.sys.Host }
 /// Asks nicely, then after `secs` seconds does not ask.
 pub fn stop_container(name: str, secs: u64) -> str needs { Kernel, std.sys.Host } fails { Oops } {
     let c = find_container(name)?
+    // One that is just starting is about to run; one that is just ending is over in a moment.
+    for _ in 0..1000u64 {
+        if c.state.is_up() { break }
+        let .Ok(got) = try claim(c.spec.id) else { break }
+        if got is .Some(fd) { shut(fd); break }
+        std.time.sleep(std.time.millis(10))
+        let .Ok(now) = try read_container(c.spec.id) else { break }
+        c = now
+    }
     if !c.state.is_up() { return c.spec.id.clone() }
     touch(stop_note(c.spec.id))?
     if c.state.status == "restarting" {
