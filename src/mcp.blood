@@ -65,7 +65,7 @@ fn serve_mcp(l: Leave) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostL
     let list: Vec<mcp.Tool> = []
     for t in all_tools() { list.push(t.shown(l)?) }
     let catalog = mcp.Catalog.new(mcp.Catalog.Spec { tools: move list }) catch { e => fail mcp_oops(e) }
-    let config = mcp.Session.Config.new("bloody-container", "0.1.1")
+    let config = mcp.Session.Config.new("bloody-container", "0.1.2")
     config.instructions = .Some(MCP_ADVICE.trim().clone())
     config.max_message_bytes = MOST_REPLY
     let session = mcp.Session.new(move config, move catalog) catch { e => fail mcp_oops(e) }
