@@ -5,6 +5,7 @@ What changed for people who use Bloody Container.
 ## Next version
 
 - **Databases keep their data by themselves.** Images such as MySQL and Postgres ask for a volume, and now get one, as in Docker. Before, the data went with the container if you had not given a volume yourself
+- **Choose where data is kept, in the app.** The form that runs an image takes the name of a volume, or a folder on your computer
 - `-v /folder` without a name makes a volume, and `bctl rm -v` deletes such volumes with their container
 
 ## 0.1.3 - 1 January 2027

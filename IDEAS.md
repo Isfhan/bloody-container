@@ -10,7 +10,6 @@ From our comparison with Docker and Docker Desktop on 1 January 2027. The first 
 
 **1. Keep data safe**
 
-- [ ] The app's form for a new container can give it a volume or a folder
 - [ ] Limits for logs, so that they cannot fill the disk
 
 **2. More projects work without changes**
@@ -73,6 +72,7 @@ From our comparison with Docker and Docker Desktop on 1 January 2027. The first 
 
 ## Done
 
+- [x] The app's form for a new container can give it a volume or a folder
 - [x] A volume by itself for images that want one, such as databases
 - [x] Compose projects in the app: each project with its parts, one log, and start or stop all of it
 - [x] An installer for Windows that you double-click, which also sets up WSL

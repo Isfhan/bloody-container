@@ -50,6 +50,9 @@ To put a new project here, type <code>bctl compose up -d</code> in the folder of
 <p><img loading="lazy" src="images/project.png?v=63e3b9ab" alt="One project and its log"></p>
 <p><strong>Images.</strong> An image is what a container is started from. See the ones you have, get new ones, and run one by filling in a form. The form shows
 the <code>bctl</code> command that does the same, so you learn the commands as you go.</p>
+<p>To keep what a container writes, fill in <strong>Keep data in</strong>. A name such as <code>mydata</code> makes a volume, which stays when the container is deleted. Or choose a folder on your computer.
+<strong>Where the container sees it</strong> is the folder that the program uses; the page of the image on Docker Hub says which one. For MySQL it is <code>/var/lib/mysql</code>.
+On Linux, type the folder: there is no button to choose one yet.</p>
 <p><strong>A terminal.</strong> Type commands inside a running container. Ctrl+Shift+C copies and Ctrl+Shift+V pastes.</p>
 <p><img loading="lazy" src="images/terminal.png?v=8b9a759d" alt="A terminal in a container"></p>
 <p><strong>Volumes.</strong> A volume is a folder that stays when its container is deleted. See how big each one is and who uses it, and make or delete them.</p>

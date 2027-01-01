@@ -51,7 +51,8 @@ pub struct Fetch { pub parts: Map<str, Part> = Map.new(), pub ending: bool = fal
 
 // What `create` is asked for.
 @derive(std.Json) struct NewBox { Image: str, Env: Vec<str>, HostConfig: NewHost }
-@derive(std.Json) struct NewHost { PortBindings: Map<str, Vec<NewPort>>, RestartPolicy: Policy }
+@derive(std.Json) struct NewHost { PortBindings: Map<str, Vec<NewPort>>, RestartPolicy: Policy, Mounts: Vec<NewMount> = [] }
+@derive(std.Json, Eq, Show) struct NewMount { Type: str, Source: str, Target: str }
 @derive(std.Json) struct NewPort { HostPort: str }
 @derive(std.Json) struct NewVolume { Name: str }
 /// What the Run form offers for when the container ends, as the engine calls it.
@@ -69,7 +70,7 @@ const LOG_KEPT: u64 = 100_000
 
 @derive(Copy, Eq) pub enum Page { Containers, Projects, Images, Volumes, Cleanup, Assistants, Health }
 @derive(Copy, Eq) pub enum Tab { Logs, Terminal, Stats, Details }
-@derive(Copy, Eq) pub enum Field { Find, LogFind, Pull, Name, Ports, Env, Volume, NewName, Folder }
+@derive(Copy, Eq) pub enum Field { Find, LogFind, Pull, Name, Ports, Env, Store, Inside, Volume, NewName, Folder }
 
 /// What the background threads report.
 pub enum News {
@@ -122,6 +123,7 @@ pub enum Msg {
     Wake
     Pull
     AskRun { image: str }
+    ChooseFolder
     Run
     Seek
     Clear
@@ -209,6 +211,10 @@ pub struct State {
     pub run_name: ui.TextField = ui.TextField {}
     pub run_ports: ui.TextField = ui.TextField {}
     pub run_env: ui.TextField = ui.TextField {}
+    /// What a new container keeps its data in, and where it sees that.
+    pub run_store: ui.TextField = ui.TextField {}
+    pub run_inside: ui.TextField = ui.TextField {}
+    pub want_folder: bool = false
     pub run_why: str = ""
     /// Position in `AGAIN`.
     pub run_again: u64 = 0
@@ -416,6 +422,18 @@ fn ports_of(text: str) -> Result<Map<str, Vec<NewPort>>, str> {
 }
 
 fn is_port(s: str) -> bool { let n = std.num.parse_u64(s) ?? 0; n > 0 && n < 65536 }
+/// What the Run form says of data: a volume by its name, or a folder of this computer.
+fn mount_of(os: std.os.Os, store: str, inside: str) -> Result<Option<NewMount>, str> {
+    let (from, to) = (store.trim().clone(), inside.trim().clone())
+    if from.is_empty() && to.is_empty() { return .Ok(.None) }
+    if from.is_empty() { return .Err("Say where to keep the data: a name such as mydata, or a folder on this computer") }
+    if !to.starts_with("/") || to.len() < 2 { return .Err("Say which folder in the container this is, from the top, such as /var/lib/mysql") }
+    if is_name(from) { return .Ok(.Some(NewMount { Type: "volume", Source: from, Target: to })) }
+    let at = as_linux(os, from)
+    if !at.starts_with("/") { return .Err("\"$from\" is neither a name nor a full folder. Write a name such as mydata, or a folder such as ${if os == .Windows { "C:\\work\\data" } else { "/home/me/data" }}") }
+    .Ok(.Some(NewMount { Type: "bind", Source: at, Target: to }))
+}
+
 fn words(text: str) -> Vec<str> { let out: Vec<str> = []; for w in text.split(" ") { if !w.trim().is_empty() { out.push(w.trim().clone()) } }; out }
 
 /// Whether `s` can stand in a request's address as it is.
@@ -446,6 +464,7 @@ pub fn State.run_command(s: State) -> str {
     if !s.run_name.value.trim().is_empty() { out.push(" --name ${quoted(s.run_name.value.trim())}") }
     for p in words(s.run_ports.value) { out.push(" -p ${quoted(p)}") }
     for e in words(s.run_env.value) { out.push(" -e ${quoted(e)}") }
+    if mount_of(s.engine.os, s.run_store.value, s.run_inside.value) is .Ok(.Some(m)) { out.push(" -v ${quoted("${m.Source}:${m.Target}")}") }
     if s.run_again != 0 { out.push(" --restart ${AGAIN[s.run_again]}") }
     out.push(" ${s.run}")
     out
@@ -639,6 +658,8 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             .Name => { let _ = s.run_name.apply_change(change); s.run_why = "" }
             .Ports => { let _ = s.run_ports.apply_change(change); s.run_why = "" }
             .Env => { let _ = s.run_env.apply_change(change); s.run_why = "" }
+            .Store => { let _ = s.run_store.apply_change(change); s.run_why = "" }
+            .Inside => { let _ = s.run_inside.apply_change(change); s.run_why = "" }
             .Volume => { let _ = s.new_volume.apply_change(change) }
             .Folder => { let _ = s.folder.apply_change(change); s.note = "" }
             .NewName => { let _ = s.new_name.apply_change(change); s.rename_why = "" }
@@ -714,7 +735,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.jobs.push(Job { act: .Pull, id: name.clone(), name: name, body: "${s.pulled}" })
             s.pull.set("")
         }
-        .AskRun { image } => { s.run = image; s.run_why = ""; s.run_name.set(""); s.run_ports.set(""); s.run_env.set(""); s.run_again = 0; cmds.focus(FORM("run").child("name").child("f")) }
+        .AskRun { image } => { s.run = image; s.run_why = ""; s.run_name.set(""); s.run_ports.set(""); s.run_env.set(""); s.run_store.set(""); s.run_inside.set(""); s.run_again = 0; cmds.focus(FORM("run").child("name").child("f")) }
         .Again { which } => { s.run_again = which }
         .StopPull { id } => if s.tickets.lookup(id) is .Some(n) { s.stops.push("$n"); let f = s.fetches.remove(id) ?? Fetch {}; f.ending = true; s.fetches.insert(id, f) }
         .MakeVolume => {
@@ -745,6 +766,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.busy.insert("sweep", act)
             s.ask(act, "sweep", match act { .PruneBoxes => "the stopped containers", .PruneUnnamed => "the unnamed images", .PruneImages => "the unused images", _ => "the unused volumes" })
         }
+        .ChooseFolder => { s.want_folder = true }
         .Run => {
             // A second Enter arrives after the form has gone.
             if s.run.is_empty() { return }
@@ -752,10 +774,12 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             let name = s.run_name.value.trim().clone()
             if !name.is_empty() && !is_name(name) { s.run_why = NAME_RULE; return }
             for e in words(s.run_env.value) { if !e.contains("=") { s.run_why = "\"$e\" is not a variable. Write KEY=value"; return } }
+            let mounts: Vec<NewMount> = []
+            match mount_of(s.engine.os, s.run_store.value, s.run_inside.value) { .Err(why) => { s.run_why = why; return }, .Ok(m) => if m is .Some(x) { mounts.push(x) } }
             match ports_of(s.run_ports.value) {
                 .Err(why) => { s.run_why = why }
                 .Ok(ports) => {
-                    let body = std.json.encode(NewBox { Image: s.run.clone(), Env: words(s.run_env.value), HostConfig: NewHost { PortBindings: ports, RestartPolicy: Policy { Name: AGAIN[s.run_again].clone() } } })
+                    let body = std.json.encode(NewBox { Image: s.run.clone(), Env: words(s.run_env.value), HostConfig: NewHost { PortBindings: ports, RestartPolicy: Policy { Name: AGAIN[s.run_again].clone() }, Mounts: mounts } })
                     s.jobs.push(Job { act: .Create, id: s.run.clone(), name: name, body })
                     s.error = ""
                     s.run = ""
@@ -895,6 +919,26 @@ test "the run form becomes a request, or says what is wrong" {
     assert s.run_command() == "bctl run -d --name web -p 8080:80 -p 53:53/udp -e A=1 nginx:latest"
     update(mut s, .Run, mut c)
     assert s.jobs.len() == 1 && s.jobs[0].name == "web" && s.jobs[0].body.contains("\"80/tcp\":[{\"HostPort\":\"8080\"}]") && s.run.is_empty()
+}
+
+test "a new container keeps its data in a volume or a folder" {
+    assert mount_of(.Windows, " ", "") is .Ok(.None)
+    assert mount_of(.Windows, "mydata", "/var/lib/mysql") is .Ok(.Some(m)) && m == NewMount { Type: "volume", Source: "mydata", Target: "/var/lib/mysql" }
+    assert mount_of(.Windows, "C:\\My Site", "/www") is .Ok(.Some(w)) && w == NewMount { Type: "bind", Source: "/mnt/c/My Site", Target: "/www" }
+    assert mount_of(.Linux, "/home/me", "/www") is .Ok(.Some(l)) && l.Source == "/home/me"
+    for p in [("", "/data"), ("mydata", ""), ("mydata", "data"), ("mydata", "/"), ("work\\x", "/data"), ("\\\\pc\\share", "/data")] { assert mount_of(.Windows, p.0, p.1) is .Err(_) }
+    let s = State { link: .Up }
+    let c = ui.Cmds.new<Msg>()
+    update(mut s, .AskRun { image: "mysql" }, mut c)
+    s.run_store.set("mydata")
+    update(mut s, .Run, mut c)
+    assert s.jobs.len() == 0 && s.run_why.contains("/var/lib/mysql")
+    s.run_inside.set("/var/lib/mysql")
+    assert s.run_command() == "bctl run -d -v mydata:/var/lib/mysql mysql"
+    update(mut s, .Run, mut c)
+    assert s.jobs.len() == 1 && s.jobs[0].body.contains("\"Mounts\":[{\"Type\":\"volume\",\"Source\":\"mydata\",\"Target\":\"/var/lib/mysql\"}]")
+    update(mut s, .AskRun { image: "mysql" }, mut c)
+    assert s.run_store.value.is_empty() && s.run_inside.value.is_empty()
 }
 
 test "an image name cannot change the request" {

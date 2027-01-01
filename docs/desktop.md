@@ -30,6 +30,10 @@ To put a new project here, type `bctl compose up -d` in the folder of its compos
 **Images.** An image is what a container is started from. See the ones you have, get new ones, and run one by filling in a form. The form shows
 the `bctl` command that does the same, so you learn the commands as you go.
 
+To keep what a container writes, fill in **Keep data in**. A name such as `mydata` makes a volume, which stays when the container is deleted. Or choose a folder on your computer.
+**Where the container sees it** is the folder that the program uses; the page of the image on Docker Hub says which one. For MySQL it is `/var/lib/mysql`.
+On Linux, type the folder: there is no button to choose one yet.
+
 **A terminal.** Type commands inside a running container. Ctrl+Shift+C copies and Ctrl+Shift+V pastes.
 
 ![A terminal in a container](images/terminal.png)

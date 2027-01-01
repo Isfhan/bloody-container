@@ -71,6 +71,16 @@ pub fn main() -> u8 {
             for p in s.open { let why = open_port(p); if !why.is_empty() { s.error = why; r.invalidate(.Main) } }
             s.open.clear()
             if s.want_guide { s.want_guide = false; let why = open_page(GUIDE_URL); if !why.is_empty() { s.error = why; r.invalidate(.Main) } }
+            if s.want_folder {
+                s.want_folder = false
+                provide { ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+                    match try ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Choose a folder for the container"), can_choose_files: false, can_choose_directories: true }) {
+                        .Ok(got) => if got is .Some(list) { if list.len() > 0 { s.run_store.set(list[0]); s.run_why = "" } }
+                        .Err(_) => { s.run_why = "The window to choose a folder did not open. Type the folder instead" }
+                    }
+                }
+                r.invalidate(.Main)
+            }
             if s.want_log is .Some(id) { let _ = logs.try_send(id.clone()); s.want_log = .None }
             if !s.copy.is_empty() { let text = s.copy.clone(); s.copy = ""; let _ = r.with_window(.Main) { mut w => let _ = w.clipboard_write(text) } }
             if s.mark.is_none() {

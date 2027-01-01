@@ -92,6 +92,16 @@ fn run_form(s: State, k: Look, mut v: ui.View<Msg>) {
         asked(mut v, k, "name", "Name", "Leave empty for a made-up one", s.run_name, .Name)
         asked(mut v, k, "ports", "Ports", "8080:80", s.run_ports, .Ports)
         asked(mut v, k, "env", "Environment", "KEY=value OTHER=value", s.run_env, .Env)
+        v.col("store", ui.Box { gap: 4.0 }) { mut v =>
+            line(mut v, "n", "Keep data in", .Fill, 12.5, ui.FACE_MEDIUM, k.soft)
+            v.row("r", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                entry(mut v, k, "f", "A name, or a folder on this computer", s.run_store, .Fill) { move change => .Type { field: .Store, change } }
+                v.on_key(.Enter, ui.Mods {}, .Run)
+                // Blood has no such window on Linux yet.
+                if s.engine.os != .Linux { action(mut v, k, "choose", "Choose folder", .Quiet, .ChooseFolder) }
+            }
+        }
+        asked(mut v, k, "inside", "Where the container sees it", "/var/lib/mysql", s.run_inside, .Inside)
         v.col("again", ui.Box { gap: 4.0 }) { mut v =>
             line(mut v, "n", "Start again when it ends", .Fill, 12.5, ui.FACE_MEDIUM, k.soft)
             choose(mut v, k, "which", ["No", "If it failed", "Till I stop it", "Always"], s.run_again, 380.0) { which => .Again { which } }
