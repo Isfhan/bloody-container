@@ -121,6 +121,11 @@ $V run --name l1 --log-opt max-size=2k --log-opt max-file=1 t sh -c "$(count 100
 $V create --name ld t true >/dev/null; has "5 files of 20 MB if nobody says" "$($V inspect ld | tr -d ' \n')" '"LogConfig":{"Type":"json-file","Config":{"max-size":"20971520","max-file":"5"}}'; $V rm ld >/dev/null
 has "an option that is not there" "$($V run --log-opt tag=x t true 2>&1)" "not supported"
 I=$(api -X POST -H 'Content-Type: application/json' -d '{"Image":"t","HostConfig":{"LogConfig":{"Type":"","Config":{"max-size":"1m","max-file":"2"}}}}' http://x/containers/create | grep -oE '[0-9a-f]{64}'); has "limits over the API" "$($V inspect $I | tr -d ' \n')" '"max-size":"1048576","max-file":"2"'; $V rm $I >/dev/null
+# A container that ends by itself at the very moment it is stopped has stopped, and that is no error.
+# Its shim is held still in that moment, after the program has gone and before it has written so.
+HELD=; for i in $(seq 20); do I=$($V run -d --name quick t sleep 0.3); P=$($V inspect quick | grep -oE '"Pid": [0-9]+' | grep -oE '[0-9]+'); SH=$(awk '/^PPid/ {print $2}' /proc/$P/status); while [ -d /proc/$P ]; do :; done; kill -STOP $SH
+  if grep -q '"running"' $BLOODY_ROOT/containers/$I/state.json; then HELD=yes; break; fi; kill -CONT $SH; $V rm -f quick >/dev/null; done
+$V stop quick >$W/quick 2>&1 & Q=$!; sleep 0.3; kill -CONT $SH; wait $Q; is "stopping what has just ended" "$HELD $? $(cat $W/quick)" "yes 0 quick"; $V rm -f quick >/dev/null
 # Stopping the engine: the containers end, and those that start by themselves are back with it.
 E=$W/e.sock; $V daemon -H $E 2>/dev/null & P=$!; until_ok curl -sf --unix-socket $E http://x/_ping
 $V run -d --stop-signal KILL --name plain t sleep 99 >/dev/null; $V run -d --stop-signal KILL --name again --restart unless-stopped t sleep 99 >/dev/null; $V run -d --stop-signal KILL --name byhand --restart unless-stopped t sleep 99 >/dev/null; $V stop -t 0 byhand >/dev/null

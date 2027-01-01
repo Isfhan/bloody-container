@@ -503,7 +503,11 @@ pub fn stop_container(name: str, grace: Option<u64>) -> str needs { Kernel, std.
         let _ = wait_exit(c.spec.id, 10_000)?
         return c.spec.id.clone()
     }
-    signal_container(c, if secs == 0 { SIGKILL } else { c.spec.stop_signal })?
+    if (try signal_container(c, if secs == 0 { SIGKILL } else { c.spec.stop_signal })) is .Err(e) {
+        // Its program may have ended by itself just now, and its shim is about to write that down.
+        if wait_exit(c.spec.id, 10_000)?.is_none() { fail e }
+        return c.spec.id.clone()
+    }
     if secs == 0 { let _ = wait_exit(c.spec.id, 10_000)? } else if wait_exit(c.spec.id, secs * 1000)?.is_none() {
         let _ = try signal_container(c, SIGKILL)
         let _ = wait_exit(c.spec.id, 10_000)?

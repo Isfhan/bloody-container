@@ -8,6 +8,7 @@ What changed for people who use Bloody Container.
 - **Choose where data is kept, in the app.** The form that runs an image takes the name of a volume, or a folder on your computer
 - **Logs cannot fill the disk.** Each container keeps its newest 100 MB, in 5 files of 20 MB, and then the oldest goes. This is what Docker recommends. Change it with `--log-opt max-size=` and `max-file=`, or `logging` in a compose file. Containers that you already have get this limit too, when they start the next time
 - The last lines of a long log are there at once
+- Stopping or removing a container at the very moment its program ends no longer fails with "no such process"
 - `-v /folder` without a name makes a volume, and `bctl rm -v` deletes such volumes with their container
 
 ## 0.1.3 - 1 January 2027
