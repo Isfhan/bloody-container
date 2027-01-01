@@ -1,6 +1,8 @@
-<p align="center"><a href="https://isfhan.github.io/bloody-container/"><img src="docs/images/hero.png" alt="Bloody Container: run your apps in containers, with the commands you know from Docker. The desktop app shows what runs."></a></p>
+<p align="center"><a href="https://isfhan.github.io/bloody-container/"><img src="docs/images/hero.png" alt="Bloody Container. Your containers. Our blood. Run your apps in containers, with the commands you know from Docker. The desktop app shows what runs."></a></p>
 
 <h1 align="center">Bloody Container</h1>
+
+<p align="center"><b>Your containers. Our blood.</b></p>
 
 <p align="center">
   <a href="https://github.com/Isfhan/bloody-container/actions/workflows/test.yml"><img src="https://github.com/Isfhan/bloody-container/actions/workflows/test.yml/badge.svg?branch=main" alt="Tests"></a>
