@@ -589,7 +589,8 @@ pub fn State.hear(mut s: State, move n: News) {
             let _ = s.fetches.remove(id)
             // Parts that came and went meanwhile have said something too.
             if (act == .CrewStart || act == .CrewRestart) && id == s.reading() { s.read_project() }
-            if act == .Create && error.is_none() { s.page = .Containers }
+            // Not if they have gone somewhere else by themselves meanwhile.
+            if act == .Create && error.is_none() && s.page == .Images { s.page = .Containers }
             // What was deleted or made takes a different amount of room now.
             if act == .MakeVolume || act == .DropVolume || act == .PruneBoxes || act == .PruneUnnamed || act == .PruneImages || act == .PruneVolumes { s.ask(.Room, "", "") }
             if act == .Pull { let _ = s.tickets.remove(id) }
@@ -939,6 +940,14 @@ test "a new container keeps its data in a volume or a folder" {
     assert s.jobs.len() == 1 && s.jobs[0].body.contains("\"Mounts\":[{\"Type\":\"volume\",\"Source\":\"mydata\",\"Target\":\"/var/lib/mysql\"}]")
     update(mut s, .AskRun { image: "mysql" }, mut c)
     assert s.run_store.value.is_empty() && s.run_inside.value.is_empty()
+}
+
+test "a new container is shown, but takes nobody away from where they have gone" {
+    for p in [(Page.Images, Page.Containers), (Page.Volumes, Page.Volumes)] {
+        let s = State { link: .Up, page: p.0 }
+        s.hear(.Done { id: "nginx", name: "", act: .Create, error: .None })
+        assert s.page == p.1
+    }
 }
 
 test "an image name cannot change the request" {

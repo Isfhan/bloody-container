@@ -1,0 +1,66 @@
+/// The window of Windows in which a person chooses a folder. Blood's package `ui.desktop` has it too, but cannot be
+/// built with every version of Microsoft's compiler files: https://github.com/anomalyco/blood/issues/214
+namespace desk
+
+/// Windows hands out this window as an object: a number that leads to a table of its functions.
+@target(os: "windows")
+pub extern service Com {
+    fn enter(reserved: u64, how: u32) -> i32 = "CoInitializeEx"
+    fn leave() = "CoUninitialize"
+    fn make(@ptr class: [u32], outer: u64, context: u32, @ptr kind: [u32], @ptr mut object: [u64]) -> i32 = "CoCreateInstance"
+    fn free(memory: u64) = "CoTaskMemFree"
+    fn copy(@ptr mut to: [u64], from: u64, bytes: u64) = "RtlMoveMemory"
+    fn to_utf8(page: u32, flags: u32, from: u64, units: i32, @ptr mut to: [u8], room: i32, other: u64, used: u64) -> i32 = "WideCharToMultiByte"
+    fn length(text: u64) -> i32 = "lstrlenW"
+    @indirect fn let_go(f: u64, me: u64) -> u32
+    @indirect fn with_number(f: u64, me: u64, n: u64) -> i32
+    @indirect fn with_options(f: u64, me: u64, options: u32) -> i32
+    @indirect fn with_text(f: u64, me: u64, @ptr text: [u16]) -> i32
+    @indirect fn give_object(f: u64, me: u64, @ptr mut object: [u64]) -> i32
+    @indirect fn give_name(f: u64, me: u64, form: u32, @ptr mut text: [u64]) -> i32
+}
+
+/// The function at place `n` in the table of `object`.
+fn slot(object: u64, n: u64) -> u64 needs { Com } {
+    let at: Vec<u64> = [0]
+    Com.copy(mut at.items.slice_mut(0, 1), object, 8)
+    let table = at[0]
+    Com.copy(mut at.items.slice_mut(0, 1), table + n * 8, 8)
+    at[0]
+}
+
+/// Windows did not give the window, or its answer; `code` is its own number for why.
+pub struct NoWindow { pub code: i32 }
+
+/// Asks for a folder, before the window `over`. `.Ok(.None)` if the person changed their mind.
+pub fn ask_folder(title: str, over: u64) -> Option<str> needs { Com, std.Unsafe } fails { NoWindow } {
+    // 2 is COINIT_APARTMENTTHREADED. Below 0 it was entered in another way, which does no harm, but is not ours to leave.
+    let entered = Com.enter(0, 2) >= 0
+    defer { if entered { Com.leave() } }
+    let got: Vec<u64> = [0]
+    // FileOpenDialog and IFileOpenDialog; 1 is CLSCTX_INPROC_SERVER.
+    good(Com.make([0xdc1c5a9cu32, 0x4ddee88au32, 0xf860a1a5u32, 0xf7ae202au32], 0, 1, [0xd57c7288u32, 0x4768d4adu32, 0x969d02beu32, 0x60d93295u32], mut got.items.slice_mut(0, 1)))?
+    let box = got[0]
+    defer { let _ = Com.let_go(slot(box, 2), box) }
+    // FOS_PICKFOLDERS, FOS_FORCEFILESYSTEM and FOS_NOCHANGEDIR.
+    good(Com.with_options(slot(box, 9), box, 0x20 | 0x40 | 0x8))?
+    good(Com.with_text(slot(box, 17), box, wide(title)))?
+    let shown = Com.with_number(slot(box, 3), box, over)
+    // ERROR_CANCELLED, 0x800704c7
+    if shown == -2147023673 { return .None }
+    good(shown)?
+    good(Com.give_object(slot(box, 20), box, mut got.items.slice_mut(0, 1)))?
+    let item = got[0]
+    defer { let _ = Com.let_go(slot(item, 2), item) }
+    // SIGDN_FILESYSPATH
+    good(Com.give_name(slot(item, 5), item, 0x80058000, mut got.items.slice_mut(0, 1)))?
+    let text = got[0]
+    defer { Com.free(text) }
+    // No unit of UTF-16 takes more than 3 bytes. 65001 is CP_UTF8.
+    let units = Com.length(text)
+    let out: Vec<u8> = Vec.filled(units.to_u64() * 3 + 1, 0)
+    let n = Com.to_utf8(65001, 0, text, units, mut out.items.slice_mut(0, out.len()), units * 3, 0, 0)
+    .Some(std.text.from_utf8_lossy(out.view_of()[0..n.to_u64()]))
+}
+
+fn good(r: i32) fails { NoWindow } { if r < 0 { fail NoWindow { code: r } } }

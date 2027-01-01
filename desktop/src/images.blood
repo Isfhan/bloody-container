@@ -98,7 +98,7 @@ fn run_form(s: State, k: Look, mut v: ui.View<Msg>) {
                 entry(mut v, k, "f", "A name, or a folder on this computer", s.run_store, .Fill) { move change => .Type { field: .Store, change } }
                 v.on_key(.Enter, ui.Mods {}, .Run)
                 // Blood has no such window on Linux yet.
-                if s.engine.os != .Linux { action(mut v, k, "choose", "Choose folder", .Quiet, .ChooseFolder) }
+                if s.engine.os == .Windows { action(mut v, k, "choose", "Choose folder", .Quiet, .ChooseFolder) }
             }
         }
         asked(mut v, k, "inside", "Where the container sees it", "/var/lib/mysql", s.run_inside, .Inside)

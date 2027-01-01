@@ -43,6 +43,7 @@
 <strong>Logs cannot fill the disk.</strong> Each container keeps its newest 100 MB, in 5 files of 20 MB, and then the oldest goes. This is what Docker recommends. Change it with <code>--log-opt max-size=</code> and <code>max-file=</code>, or <code>logging</code> in a compose file. Containers that you already have get this limit too, when they start the next time</li>
 <li>The last lines of a long log are there at once</li>
 <li>Stopping or removing a container at the very moment its program ends no longer fails with "no such process"</li>
+<li>The app no longer jumps to the page Containers when a new container is ready and you have gone to another page meanwhile</li>
 <li>
 <code>-v /folder</code> without a name makes a volume, and <code>bctl rm -v</code> deletes such volumes with their container</li>
 </ul>

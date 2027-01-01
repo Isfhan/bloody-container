@@ -53,17 +53,18 @@ fn wide(s: str) -> Vec<u16> {
     out
 }
 
+/// This thread's window, as Windows knows it; 0 if there is none.
+pub fn my_window() -> u64 needs { Win } {
+    let title = wide("Bloody Container")
+    let me = Win.thread_id()
+    let w = Win.find_window(0, 0, 0, title)
+    while w != 0 && Win.window_thread(w, 0) != me { w = Win.find_window(0, w, 0, title) }
+    w
+}
+
 /// Whether this thread's window is minimised. `ui` does not say, and only Windows is asked.
 pub fn is_minimised() -> bool needs { Win, Unix } {
-    if std.os.target() is .Windows {
-        let title = wide("Bloody Container")
-        let me = Win.thread_id()
-        let w = Win.find_window(0, 0, 0, title)
-        while w != 0 {
-            if Win.window_thread(w, 0) == me { return Win.is_iconic(w) != 0 }
-            w = Win.find_window(0, w, 0, title)
-        }
-    }
+    if std.os.target() is .Windows { let w = my_window(); return w != 0 && Win.is_iconic(w) != 0 }
     false
 }
 

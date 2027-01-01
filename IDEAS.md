@@ -43,6 +43,7 @@ From our comparison with Docker and Docker Desktop on 1 January 2027. The first 
 - [ ] MCP catalogue: a short list of MCP servers that we have looked at. One click runs one in a container and gives your assistant the settings
 - [ ] Tray icon. Blood's `ui` has none yet, so it needs code of our own for each system
 - [ ] Look inside an image: its layers, and what makes it big
+- [ ] A button to choose a folder on a Mac and on Linux, as on Windows
 - [ ] Build an image from a folder, and keep a list of past builds
 - [ ] See and change how much memory, disk and how many processors WSL uses, and give unused disk back
 - [ ] Start the engine when the computer starts, if you want that

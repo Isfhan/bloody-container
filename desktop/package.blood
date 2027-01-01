@@ -7,7 +7,6 @@ Package {
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
-        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "ui.terminal", source: .Blood, allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "vt", source: .Blood }
@@ -21,8 +20,8 @@ Package {
         Grant { via: ["ui.terminal", "http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
     ffi: Ffi {
-        symbols: ["GetCurrentThreadId", "PostThreadMessageW", "ShellExecuteW", "RegGetValueW", "FindWindowExW", "GetWindowThreadProcessId", "IsIconic", "pipe", "read", "write"]
-        windows: Link { libs: ["user32", "shell32", "advapi32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+        symbols: ["GetCurrentThreadId", "PostThreadMessageW", "ShellExecuteW", "RegGetValueW", "FindWindowExW", "GetWindowThreadProcessId", "IsIconic", "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "CoTaskMemFree", "RtlMoveMemory", "lstrlenW", "WideCharToMultiByte", "@indirect", "pipe", "read", "write"]
+        windows: Link { libs: ["user32", "shell32", "advapi32", "ole32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
     windows: Windows { icon: "bloody-container.ico", product: "Bloody Container", description: "Bloody Container" }
 }

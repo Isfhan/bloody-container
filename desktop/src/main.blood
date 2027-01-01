@@ -73,10 +73,12 @@ pub fn main() -> u8 {
             if s.want_guide { s.want_guide = false; let why = open_page(GUIDE_URL); if !why.is_empty() { s.error = why; r.invalidate(.Main) } }
             if s.want_folder {
                 s.want_folder = false
-                provide { ui.desktop.DesktopSys, ui.desktop.Host.Live } {
-                    match try ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Choose a folder for the container"), can_choose_files: false, can_choose_directories: true }) {
-                        .Ok(got) => if got is .Some(list) { if list.len() > 0 { s.run_store.set(list[0]); s.run_why = "" } }
-                        .Err(_) => { s.run_why = "The window to choose a folder did not open. Type the folder instead" }
+                if std.os.target() is .Windows {
+                    provide { std.Unsafe, Com } {
+                        match try ask_folder("Choose a folder for the container", my_window()) {
+                            .Ok(got) => if got is .Some(dir) { s.run_store.set(dir); s.run_why = "" }
+                            .Err(_) => { s.run_why = "The window to choose a folder did not open. Type the folder instead" }
+                        }
                     }
                 }
                 r.invalidate(.Main)
