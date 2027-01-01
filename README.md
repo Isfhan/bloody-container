@@ -307,6 +307,18 @@ You do not need to be an expert. **Try it, and tell us what broke:** that helps 
 - [How we treat each other](CODE_OF_CONDUCT.md)
 - Found a security hole? Please do not open a public issue. [Do this instead](SECURITY.md).
 
+## Code signing policy
+
+The Windows files are not signed yet. We are asking SignPath Foundation to sign them. If they accept the project, this holds:
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- **Who writes, reviews and approves:** [Isfhan Ahmed](https://github.com/Isfhan). Changes from others are reviewed before they go in, and each release is approved by hand.
+- **What is signed:** only files that GitHub builds from the source code in this repository.
+- **Privacy:** this program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. Setup downloads
+  Linux from Ubuntu and, if it is missing, WSL from Microsoft. The engine contacts an image registry, such as Docker Hub, when you ask for an image.
+- **Taking it off:** Windows settings, **Installed apps**, **Bloody Container**.
+
 ## Licence
 
 [GNU AGPL, version 3](LICENSE). In short, though the licence itself is what counts:
