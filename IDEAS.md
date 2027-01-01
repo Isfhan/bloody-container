@@ -6,30 +6,25 @@ Have an idea? Add a line here, or [open an issue](https://github.com/Isfhan/bloo
 
 ## Next, in this order
 
-From our comparison with Docker and Docker Desktop on 1 January 2027. The first two groups come first because they can lose data or stop a project from working.
+From our comparison with Docker and Docker Desktop on 1 January 2027. The first group comes first because it can stop a project from working.
 
-**1. Keep data safe**
-
-- [ ] Limits for logs, so that they cannot fill the disk
-
-**2. More projects work without changes**
+**1. More projects work without changes**
 
 - [ ] `host.docker.internal`, the name for your own computer. On Windows it has to mean Windows, not the Linux in between
 - [ ] `run` options: `--env-file`, `--init`, `--tmpfs`, `--ulimit`, `--shm-size`, `--device`, `--dns`, `--pull`, `-P`, port ranges, and `-v ./here:/there`
 - [ ] Compose: `run`, `rm`, `kill`, more than one of a service, `init`, `tmpfs`, `ulimits`, `secrets`, `configs`, `devices`, `dns` and `include`
 - [ ] `RUN --mount=type=secret` in a Dockerfile
 
-**3. Faster**
+**2. Faster**
 
 - [ ] A `RUN` step does not wait until the whole disk is written. A 300 MB `COPY` with a `RUN` after it took 7 to 9 seconds, and about 2 without the `RUN`. Layers still have to be safe if the power goes
 - [ ] `COPY` is skipped when the files are the same, also if only their dates changed
 - [ ] Downloads use one connection again and again. Alpine is 4 MB and took 6 seconds over 8 connections
 - [ ] Layers are not kept twice. Of 346 MB for two images, 168 MB were second copies
-- [ ] `logs --tail` reads from the end of the file
 - [ ] Measure the memory of each container again: we say 0.7 MB, and a new test found 0.9 to 1.2 MB
 - [ ] Measure Docker at the same things: downloads, builds, logs, disk use, and speed inside a container
 
-**4. Easier than Docker Desktop**
+**3. Easier than Docker Desktop**
 
 - [ ] Open a compose file and start it from the app, and delete a whole project
 - [ ] Bring images and volumes over from Docker, with one button
@@ -72,6 +67,7 @@ From our comparison with Docker and Docker Desktop on 1 January 2027. The first 
 
 ## Done
 
+- [x] Limits for logs, so that they cannot fill the disk
 - [x] The app's form for a new container can give it a volume or a folder
 - [x] A volume by itself for images that want one, such as databases
 - [x] Compose projects in the app: each project with its parts, one log, and start or stop all of it

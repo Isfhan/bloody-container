@@ -54,6 +54,9 @@ pub struct Spec {
     pub stop_signal: i32 = 15
     /// How many seconds it gets to end by itself when it is stopped.
     pub stop_secs: u64 = 10
+    /// The bytes after which its log goes on in a new file, 0 for never, and how many files are kept.
+    pub log_size: u64 = 20971520
+    pub log_files: u64 = 5
     pub labels: Map<str, str> = Map.new()
     pub created: i64 = 0
 }
@@ -158,6 +161,9 @@ pub struct Request {
     pub health: Option<HealthConfig> = .None
     pub stop_signal: str = ""
     pub stop_secs: u64 = 10
+    /// The bytes after which its log goes on in a new file, 0 for never, and how many files are kept.
+    pub log_size: u64 = 20971520
+    pub log_files: u64 = 5
     pub ports: Vec<Port> = []
     pub binds: Vec<Bind> = []
     pub read_only: bool = false
@@ -307,7 +313,7 @@ pub fn create_from(r: Request, img: Image) -> str needs { Kernel, std.sys.Host }
         read_only: r.read_only, privileged: r.privileged, no_new_privs: r.no_new_privs,
         auto_remove: r.auto_remove, interactive: r.interactive, tty: r.tty, restart: r.restart.clone(),
         caps: cap_mask(r.privileged, r.cap_add, r.cap_drop)?,
-        stop_signal: if stop.is_empty() { SIGTERM } else { parse_signal(stop)? }, stop_secs: r.stop_secs,
+        stop_signal: if stop.is_empty() { SIGTERM } else { parse_signal(stop)? }, stop_secs: r.stop_secs, log_size: r.log_size, log_files: r.log_files,
         labels, created: std.time.wall_ns(),
     }
     locked() {
@@ -503,52 +509,6 @@ pub fn stop_container(name: str, grace: Option<u64>) -> str needs { Kernel, std.
         let _ = wait_exit(c.spec.id, 10_000)?
     }
     c.spec.id.clone()
-}
-
-@derive(std.Json)
-pub struct LogLine { pub log: str, pub stream: str, pub time: str }
-
-/// Which lines `read_logs` gives: the `last` ones, or all there are. With `follow` it goes on
-/// until the container stops, or until `reader`, a connection, is closed from the other side.
-/// `from` is how far into the log to begin.
-pub struct Wanted { pub follow: bool = false, pub last: Option<u64> = .None, pub reader: i32 = -1, pub from: i64 = 0 }
-
-/// Passes each logged line to `each`.
-pub fn read_logs(id: str, want: Wanted, each: LogLine -> () from { each } fails E) needs { Kernel, std.sys.Host } fails { Oops, E } {
-    let fd = open_read("${home_of(id)}/log.json")?
-    defer shut(fd)
-    let held = std.bytes.Bytes.new()
-    let buf: Vec<u8> = Vec.filled(65536, 0)
-    let skip: u64 = 0
-    if want.from > 0 { let _ = try Kernel.lseek(fd, want.from, 0) }
-    if want.last is .Some(last) {
-        let lines: u64 = 0
-        while true {
-            let n = read_some(fd, mut buf.items.slice_mut(0, buf.len()))?
-            if n == 0 { break }
-            for i in 0..n { if buf[i] == '\n' { lines += 1 } }
-        }
-        let _ = try Kernel.lseek(fd, 0, 0)
-        if lines > last { skip = lines - last }
-    }
-    let over = false
-    while true {
-        let n = read_some(fd, mut buf.items.slice_mut(0, buf.len()))?
-        for i in 0..n {
-            if skip > 0 { if buf[i] == '\n' { skip -= 1 }; continue }
-            if buf[i] != '\n' { held.push_byte(buf[i]); continue }
-            let line = std.json.decode_bytes<LogLine>(held.view_of()) catch { e => fail Oops { msg: "log: ${e.format()}" } }
-            held.clear()
-            each(line)?
-        }
-        if n == 0 {
-            if over || !want.follow { break }
-            // Read once more after seeing it stop: the last lines may have come in between.
-            let c = try read_container(id)
-            if c is .Ok(v) { over = !v.state.is_up() && v.state.status != "created" } else { over = true }
-            if !over { if want.reader < 0 { std.time.sleep(std.time.millis(30)) } else if poll_for([want.reader], 1, 30)[0] { break } }
-        }
-    }
 }
 
 test "a new value replaces the old one" {

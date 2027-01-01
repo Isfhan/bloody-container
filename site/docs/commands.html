@@ -331,13 +331,13 @@ that only ask a DNS server do not find them.</p>
 <p><code>bctl compose</code> has <code>up</code>, <code>down</code>, <code>ps</code>, <code>logs</code>, <code>start</code>, <code>stop</code>, <code>restart</code>, <code>exec</code>, <code>pull</code>, <code>build</code> and <code>config</code>. There is no <code>run</code>, <code>cp</code> or <code>top</code>.</p>
 <p>If your file uses something we do not support, <code>bctl compose</code> stops and names it. These are not supported: <code>tmpfs</code>, <code>init: true</code>, <code>ulimits</code>, <code>sysctls</code>, <code>secrets</code>, <code>configs</code>, <code>extends</code>,
 <code>include</code>, <code>links</code>, <code>driver_opts</code>, more than one replica, and ports without a number for this machine.</p>
-<p><code>logging</code> options give a warning. <code>expose</code>, <code>develop</code>, <code>annotations</code> and resource <code>reservations</code> are accepted but do nothing.</p>
+<p><code>logging</code> takes the drivers <code>json-file</code> and <code>local</code>, and the options <code>max-size</code> and <code>max-file</code>; other options give a warning. <code>expose</code>, <code>develop</code>, <code>annotations</code> and resource <code>reservations</code> are accepted but do nothing.</p>
 <h2 id="no-plans-yet">No plans yet</h2>
 <p><code>swarm</code>, <code>service</code>, <code>stack</code>, <code>node</code>, <code>secret</code>, <code>config</code>, <code>context</code>, <code>plugin</code>, <code>buildx</code>, <code>manifest</code>, <code>trust</code>, <code>scout</code>.</p>
 <h2 id="options-for-run">Options for run</h2>
 <p>These work as in Docker:</p>
 <p><code>-d</code> <code>--rm</code> <code>-i</code> <code>-t</code> <code>--name</code> <code>-e</code> <code>-v</code> <code>--mount</code> <code>-p</code> <code>-w</code> <code>-u</code> <code>-m</code> <code>--cpus</code> <code>--pids-limit</code> <code>--network</code> <code>--hostname</code>
-<code>--network-alias</code> <code>--ip</code> <code>--add-host</code> <code>--stop-signal</code> <code>--stop-timeout</code> <code>--health-cmd</code> <code>--no-healthcheck</code>
+<code>--network-alias</code> <code>--ip</code> <code>--add-host</code> <code>--stop-signal</code> <code>--stop-timeout</code> <code>--log-opt</code> <code>--health-cmd</code> <code>--no-healthcheck</code>
 <code>--entrypoint</code> <code>--read-only</code> <code>--privileged</code> <code>--cap-add</code> <code>--cap-drop</code> <code>--security-opt no-new-privileges</code> <code>-l</code> <code>--restart</code></p>
 <p>With small differences:</p>
 <ul>
@@ -345,6 +345,7 @@ that only ask a DNS server do not find them.</p>
 <code>-p</code> wants both ports, as in <code>8080:80</code>; there are no ranges and no <code>-P</code>.</li>
 <li>
 <code>-v</code> wants a full path or a volume's name in front; not <code>./here</code>. With only a place, as in <code>-v /data</code>, the container gets a volume of its own.</li>
+<li>Logs have a limit from the start: each container keeps 5 files of 20 MB, and then the oldest goes. Docker recommends the same sizes, but by itself it has no limit. Change it with <code>--log-opt max-size=50m</code> and <code>--log-opt max-file=10</code>; <code>max-size=-1</code> is no limit.</li>
 <li>
 <code>--mount</code> takes <code>type=bind</code> and <code>type=volume</code>, not <code>tmpfs</code>.</li>
 <li>

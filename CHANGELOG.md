@@ -2,10 +2,12 @@
 
 What changed for people who use Bloody Container.
 
-## Next version
+## 0.1.4 - 1 January 2027
 
 - **Databases keep their data by themselves.** Images such as MySQL and Postgres ask for a volume, and now get one, as in Docker. Before, the data went with the container if you had not given a volume yourself
 - **Choose where data is kept, in the app.** The form that runs an image takes the name of a volume, or a folder on your computer
+- **Logs cannot fill the disk.** Each container keeps its newest 100 MB, in 5 files of 20 MB, and then the oldest goes. This is what Docker recommends. Change it with `--log-opt max-size=` and `max-file=`, or `logging` in a compose file. Containers that you already have get this limit too, when they start the next time
+- The last lines of a long log are there at once
 - `-v /folder` without a name makes a volume, and `bctl rm -v` deletes such volumes with their container
 
 ## 0.1.3 - 1 January 2027

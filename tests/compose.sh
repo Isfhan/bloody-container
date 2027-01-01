@@ -156,6 +156,8 @@ $C up -d >/dev/null 2>&1; is "an override file" "$($C exec -T web sh -c 'echo $B
 has "strays are named" "$($C up -d 2>&1)" "shop-extra-1"; $C up -d --remove-orphans >/dev/null 2>&1; is "strays go when asked" "$($C ps | grep -c extra)" 0
 $C down >/dev/null 2>&1; is "down leaves the volume" "$($V ps -aq | wc -l) $($V network ls -q | wc -l) $($V volume ls -q | grep -c shop_data)" "0 3 1"
 $C up -d >/dev/null 2>&1; $C down -v >/dev/null 2>&1; is "down -v" "$($V volume ls -q | grep -c shop)" 0
+mkdir "$W/log"; printf 'services: {a: {image: t, command: "true", logging: {driver: json-file, options: {max-size: 3m, max-file: "2"}}}}\n' > "$W/log/compose.yaml"; $V compose -f "$W/log/compose.yaml" up -d >/dev/null 2>&1
+has "limits for logs in the file" "$($V inspect log-a-1 | tr -d ' \n')" '"max-size":"3145728","max-file":"2"'; $V compose -f "$W/log/compose.yaml" down >/dev/null 2>&1
 # A database whose file names no volume keeps its data, also through down and up.
 mkdir "$W/keep"; printf 'FROM t\nVOLUME /data\n' > "$W/keep/Dockerfile"; printf 'services: {db: {build: ., command: sleep 300}}\n' > "$W/keep/compose.yaml"; K="$V compose -f $W/keep/compose.yaml"
 $K up -d >/dev/null 2>&1; $K exec -T db sh -c 'echo kept > /data/f'; $K up -d --force-recreate >/dev/null 2>&1; is "data outlives a new container" "$($K exec -T db cat /data/f)" kept

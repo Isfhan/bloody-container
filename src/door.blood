@@ -45,7 +45,7 @@ const RECENT: u64 = 1 << 16
 /// Looks after a background container's streams until its program has closed them: writes the log
 /// and serves the guests at the `door`. With a `terminal`, guests get what it shows; without one
 /// they only feed `stdin`, and read the log for the rest.
-fn host(terminal: i32, stdin: i32, out: i32, err: i32, log: i32, door: i32) needs { Kernel, std.sys.Host } {
+fn host(terminal: i32, stdin: i32, out: i32, err: i32, mut log: LogTo, door: i32) needs { Kernel, std.sys.Host } {
     let ends: Vec<i32> = if terminal >= 0 { [terminal] } else { [out, err] }
     let held: Vec<Vec<u8>> = [[], []]
     let guests: Vec<i32> = []
@@ -66,7 +66,7 @@ fn host(terminal: i32, stdin: i32, out: i32, err: i32, log: i32, door: i32) need
             let n = read_some(ends[i], mut buf.items.slice_mut(0, buf.len())) ?? 0
             if n == 0 { if terminal < 0 { shut(ends[i]) }; ends[i] = -1; continue }
             let got = buf.view_of()[0..n]
-            log_bytes(log, if i == 0 { "stdout" } else { "stderr" }, mut held[i], got)
+            log_bytes(mut log, if i == 0 { "stdout" } else { "stderr" }, mut held[i], got)
             if terminal < 0 { continue }
             for b in got { recent.push(b) }
             if recent.len() > RECENT * 2 { recent = recent.slice(recent.len() - RECENT, recent.len()) }
@@ -92,8 +92,8 @@ fn host(terminal: i32, stdin: i32, out: i32, err: i32, log: i32, door: i32) need
         for g in guests { if g >= 0 { still.push(g) } }
         guests = still
     }
-    if held[0].len() > 0 { log_piece(log, "stdout", held[0].view_of()) }
-    if held[1].len() > 0 { log_piece(log, "stderr", held[1].view_of()) }
+    if held[0].len() > 0 { log.add("stdout", held[0].view_of()) }
+    if held[1].len() > 0 { log.add("stderr", held[1].view_of()) }
     for g in guests { shut(g) }
 }
 
@@ -102,7 +102,7 @@ fn host(terminal: i32, stdin: i32, out: i32, err: i32, log: i32, door: i32) need
 /// container was over before the door was found.
 pub fn attach(id: str, seat: Seat, output: bool) needs { Kernel, std.sys.Host } fails { Oops } {
     let begun = std.time.wall_ns()
-    let mark: i64 = if lstat("${home_of(id)}/log.json") is .Some(m) { m.size.to_i64() } else { 0 }
+    let mark = log_mark(id)
     let sock: i32 = -1
     while sock < 0 {
         if enter_door(id) is .Some(fd) { sock = fd; break }

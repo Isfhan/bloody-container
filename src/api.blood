@@ -135,7 +135,7 @@ struct Trouble { message: str }
 struct Broken { error: str, errorDetail: Trouble }
 
 fn reply(c: Call, status: u32, body: str) needs { Kernel } {
-    let _ = try write_all(c.fd, std.bytes.of_str("HTTP/1.1 $status ${reason(status)}\r\nApi-Version: $API_VERSION\r\nOstype: linux\r\nServer: Bloody-Container/0.1.3 (linux)\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: ${if c.keep { "keep-alive" } else { "close" }}\r\n\r\n$body"))
+    let _ = try write_all(c.fd, std.bytes.of_str("HTTP/1.1 $status ${reason(status)}\r\nApi-Version: $API_VERSION\r\nOstype: linux\r\nServer: Bloody-Container/0.1.4 (linux)\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: ${if c.keep { "keep-alive" } else { "close" }}\r\n\r\n$body"))
 }
 
 /// Starts an answer whose length is not known; closing the connection ends it.
@@ -312,7 +312,7 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
     let last = p[n - 1].clone()
     let top: str = if n > 1 { p[1].clone() } else { "" }
     if top == "_ping" { reply(c, 200, if c.method == "HEAD" { "" } else { "OK" }); return }
-    if top == "version" { reply(c, 200, r#"{"Platform":{"Name":"Bloody Container (written in Blood)"},"Version":"0.1.3","ApiVersion":"1.44","MinAPIVersion":"1.24","Os":"linux","Arch":"@ARCH@","GitCommit":"","GoVersion":"none","KernelVersion":"","BuildTime":""}"#.replace("@ARCH@", arch_name())); return }
+    if top == "version" { reply(c, 200, r#"{"Platform":{"Name":"Bloody Container (written in Blood)"},"Version":"0.1.4","ApiVersion":"1.44","MinAPIVersion":"1.24","Os":"linux","Arch":"@ARCH@","GitCommit":"","GoVersion":"none","KernelVersion":"","BuildTime":""}"#.replace("@ARCH@", arch_name())); return }
     if top == "info" { reply(c, 200, std.json.encode(engine_info()?)); return }
     if c.path == "/events" {
         let want = filters(c, ["type", "event", "container", "image", "volume", "network", "label"])?
@@ -860,6 +860,9 @@ struct PolicyBody { name: Option<str> = .None, maximum_retry_count: Option<i64> 
 struct MountBody { r#type: str = "volume", source: str = "", target: str = "", read_only: Option<bool> = .None }
 
 @derive(std.Json) @std.Json(rename_all: "PascalCase")
+struct LogBody { config: Option<Map<str, str>> = .None }
+
+@derive(std.Json) @std.Json(rename_all: "PascalCase")
 struct HostConfig {
     binds: Option<Vec<str>> = .None
     memory: Option<i64> = .None
@@ -876,6 +879,7 @@ struct HostConfig {
     security_opt: Option<Vec<str>> = .None
     mounts: Option<Vec<MountBody>> = .None
     restart_policy: Option<PolicyBody> = .None
+    log_config: Option<LogBody> = .None
 }
 
 @derive(std.Json) @std.Json(rename_all: "PascalCase")
@@ -929,6 +933,7 @@ fn api_create(c: Call) needs { Kernel, std.sys.Host } fails { Http, Oops } {
     r.health = b.healthcheck.clone()
     r.stop_signal = b.stop_signal.clone() ?? ""
     if b.stop_timeout is .Some(n) { if n >= 0 { r.stop_secs = n.to_u64() } }
+    if h.log_config.clone() is .Some(l) { let o = l.config.clone() ?? Map.new(); for k in o.keys() { let _ = log_option("$k=${o.lookup(k) ?? ""}", mut r.log_size, mut r.log_files)? } }
     r.auto_remove = h.auto_remove ?? false
     r.read_only = h.readonly_rootfs ?? false
     r.privileged = h.privileged ?? false
@@ -983,7 +988,8 @@ fn container_list(all: bool, want: Vec<(str, str)>) -> Vec<Row> needs { Kernel, 
 
 @derive(std.Json) struct StateInfo { Status: str, Running: bool, Paused: bool, Restarting: bool, OOMKilled: bool, Dead: bool, Pid: i32, ExitCode: i32, Error: str, StartedAt: str, FinishedAt: str, @std.Json(omit_empty: true) Health: Option<HealthState> = .None }
 @derive(std.Json) struct RunInfo { Hostname: str, User: str, Env: Vec<str>, Cmd: Vec<str>, Image: str, WorkingDir: str, Labels: Map<str, str>, Tty: bool, OpenStdin: bool, StopTimeout: u64, @std.Json(omit_empty: true) Healthcheck: Option<HealthConfig> = .None }
-@derive(std.Json) struct HostInfo { NetworkMode: str, Memory: u64, NanoCpus: u64, PidsLimit: u64, ReadonlyRootfs: bool, Privileged: bool, AutoRemove: bool, Binds: Vec<str>, RestartPolicy: PolicyInfo, ExtraHosts: Vec<str> }
+@derive(std.Json) struct HostInfo { NetworkMode: str, Memory: u64, NanoCpus: u64, PidsLimit: u64, ReadonlyRootfs: bool, Privileged: bool, AutoRemove: bool, Binds: Vec<str>, RestartPolicy: PolicyInfo, ExtraHosts: Vec<str>, LogConfig: LogInfo }
+@derive(std.Json) struct LogInfo { Type: str, Config: Map<str, str> }
 @derive(std.Json) struct PolicyInfo { Name: str, MaximumRetryCount: u64 }
 @derive(std.Json) struct MountInfo { Type: str, Name: str, Source: str, Destination: str, RW: bool }
 @derive(std.Json) struct NetInfo { IPAddress: str, Gateway: str, IPPrefixLen: u64, NetworkID: str, MacAddress: str, Aliases: Vec<str> }
@@ -1017,6 +1023,9 @@ pub fn container_json(c: Container) -> str needs { Kernel, std.sys.Host } {
     }
     let ports: Map<str, Vec<Bound>> = Map.new()
     for p in s.ports { ports.insert("${p.inside}/${p.proto}", [Bound { HostIp: if p.host_ip.is_empty() { "0.0.0.0" } else { p.host_ip.clone() }, HostPort: "${p.host}" }]) }
+    let log: Map<str, str> = Map.new()
+    log.insert("max-size", if s.log_size == 0 { "-1" } else { "${s.log_size}" })
+    log.insert("max-file", "${s.log_files}")
     std.json.encode(ContainerInfo {
         Id: s.id.clone(), Created: stamp(s.created), Path: s.argv[0].clone(), Args: s.argv.slice(1, s.argv.len()),
         State: StateInfo {
@@ -1027,7 +1036,7 @@ pub fn container_json(c: Container) -> str needs { Kernel, std.sys.Host } {
         HostConfig: HostInfo {
             NetworkMode: s.net.clone(), Memory: s.limits.memory, NanoCpus: s.limits.milli_cpus * 1_000_000, PidsLimit: s.limits.pids,
             ReadonlyRootfs: s.read_only, Privileged: s.privileged, AutoRemove: s.auto_remove, Binds: binds,
-            RestartPolicy: PolicyInfo { Name: s.restart.when.clone(), MaximumRetryCount: s.restart.most }, ExtraHosts: s.extra_hosts.clone(),
+            RestartPolicy: PolicyInfo { Name: s.restart.when.clone(), MaximumRetryCount: s.restart.most }, ExtraHosts: s.extra_hosts.clone(), LogConfig: LogInfo { Type: "json-file", Config: log },
         },
         Mounts: mounts,
         Config: RunInfo { Hostname: s.hostname.clone(), User: s.user.clone(), Env: s.env.clone(), Cmd: s.argv.clone(), Image: s.image.clone(), WorkingDir: s.cwd.clone(), Labels: s.labels.clone(), Tty: s.tty, OpenStdin: s.interactive, StopTimeout: s.stop_secs, Healthcheck: if s.health.clone() is .Some(h) { .Some(health_config(h)) } else { .None } },
@@ -1072,7 +1081,7 @@ fn engine_info() -> EngineInfo needs { Kernel, std.sys.Host } fails { Oops } {
     let cpus = cpu_count()
     let mem = machine_memory()
     EngineInfo {
-        ID: "bloody", Name: read_file("/proc/sys/kernel/hostname")?.trim().clone(), ServerVersion: "0.1.3", Containers: all.len(), ContainersRunning: up - paused, ContainersPaused: paused,
+        ID: "bloody", Name: read_file("/proc/sys/kernel/hostname")?.trim().clone(), ServerVersion: "0.1.4", Containers: all.len(), ContainersRunning: up - paused, ContainersPaused: paused,
         ContainersStopped: all.len() - up, Images: image_ids()?.len(), Driver: "overlayfs", LoggingDriver: "json-file", CgroupDriver: "cgroupfs",
         CgroupVersion: if is_v2() { "2" } else { "1" }, OperatingSystem: "Linux", OSType: "linux", Architecture: machine_name(), NCPU: cpus, MemTotal: mem,
         DockerRootDir: root(), SecurityOptions: ["name=seccomp,profile=builtin"],

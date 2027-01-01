@@ -1,0 +1,163 @@
+/// What a container printed: `log.json`, and older parts of it in `log.json.1`, `log.json.2` and so on. When a file is
+/// full, the oldest goes. Docker recommends the same sizes, 5 files of 20 MB, so that logs cannot fill a disk.
+namespace bloody
+
+/// A line of the log file, as Docker writes it.
+@derive(std.Json)
+pub struct LogLine { pub log: str, pub stream: str, pub time: str }
+
+/// A place in the log, to go on from there later.
+@derive(Copy) pub struct LogMark { pub ino: u64 = 0, pub at: i64 = 0 }
+
+/// Which lines `read_logs` gives: the `last` ones, or all there are, `from` a place on. With `follow` it goes on
+/// until the container has stopped, or until `reader`, a socket, is closed at the other end.
+pub struct Wanted { pub follow: bool = false, pub last: Option<u64> = .None, pub reader: i32 = -1, pub from: LogMark = LogMark {} }
+
+fn log_path(id: str, n: u64) -> str needs { std.sys.Host } { if n == 0 { "${home_of(id)}/log.json" } else { "${home_of(id)}/log.json.$n" } }
+
+pub fn log_mark(id: str) -> LogMark needs { Kernel, std.sys.Host } { if lstat(log_path(id, 0)) is .Some(m) { LogMark { ino: m.ino, at: m.size.to_i64() } } else { LogMark {} } }
+
+/// The log as the process that looks after the container writes it.
+pub struct LogTo { pub fd: i32, id: str, held: u64, most: u64, files: u64 }
+
+pub fn open_log(s: Spec) -> LogTo needs { Kernel, std.sys.Host } fails { Oops } {
+    let fd = Kernel.open(z(log_path(s.id, 0)), O_WRONLY | O_APPEND | O_CLOEXEC, 0u32) catch { e => fail sys_oops("open the log", e) }
+    LogTo { fd, id: s.id.clone(), held: log_mark(s.id).at.to_u64(), most: s.log_size, files: s.log_files }
+}
+
+pub fn LogTo.add(mut l: LogTo, stream: str, bytes: [u8]) needs { Kernel, std.sys.Host } {
+    let line = LogLine { log: std.text.from_utf8_lossy(bytes), stream: stream.clone(), time: std.time.format_rfc3339(std.sys.Clock.wall()) }
+    let text = "${std.json.encode(line)}\n"
+    // Before, not after, so that the newest file always has something in it.
+    if l.most > 0 && l.held > 0 && l.held + text.len() > l.most { l.turn() }
+    if (try write_all(l.fd, std.bytes.of_str(text))).is_ok() { l.held += text.len() }
+}
+
+/// Goes on in a new file. If that cannot be made, as on a full disk, the old one is used further.
+fn LogTo.turn(mut l: LogTo) needs { Kernel, std.sys.Host } {
+    let now = log_path(l.id, 0)
+    let next = "$now.new"
+    let _ = try Kernel.unlink(z(next))
+    let .Ok(fd) = try Kernel.open(z(next), O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_CLOEXEC, 384u32) else { return }
+    if l.files > 1 {
+        let n = l.files - 1
+        while n > 1 { let _ = try std.sys.Fs.rename(log_path(l.id, n - 1), log_path(l.id, n)); n -= 1 }
+        // A second name first: there is a log.json at every moment, for those who read along.
+        let _ = try Kernel.unlink(z(log_path(l.id, 1)))
+        let _ = try Kernel.link(z(now), z(log_path(l.id, 1)))
+    }
+    if (try std.sys.Fs.rename(next, now)).is_err() { shut(fd); return }
+    shut(l.fd)
+    l.fd = fd
+    l.held = 0
+}
+
+struct LogPart { fd: i32, ino: u64 }
+
+/// Opens the files of a log that are newer than the one with the number `than`, oldest first. They may move up by one
+/// at any moment, so one that is met again is passed over.
+fn log_parts(id: str, files: u64, than: u64) -> Vec<LogPart> needs { Kernel, std.sys.Host } {
+    let out: Vec<LogPart> = []
+    for n in 0..files {
+        let path = log_path(id, n)
+        let got: Option<LogPart> = .None
+        for _ in 0..100u64 {
+            let .Some(m) = lstat(path) else { break }
+            let .Ok(fd) = try open_read(path) else { break }
+            if lstat(path) is .Some(again) { if again.ino == m.ino { got = .Some(LogPart { fd, ino: m.ino }); break } }
+            shut(fd)
+        }
+        let .Some(p) = got else { continue }
+        if p.ino == than { shut(p.fd); break }
+        let known = false
+        for o in out { if o.ino == p.ino { known = true } }
+        if known { shut(p.fd) } else { out.push(p) }
+    }
+    out.reverse()
+    out
+}
+
+/// Lets go of all before `n`, as far as there are so many.
+fn drop_parts(mut parts: Vec<LogPart>, n: u64) needs { Kernel } { for i in 0..std.num.min(n, parts.len()) { if parts[i].fd >= 0 { shut(parts[i].fd); parts[i].fd = -1 } } }
+
+/// Goes to where the `last` lines begin and returns in which file that is. Reads from the end, as a log can be long.
+fn find_last(parts: Vec<LogPart>, last: u64, mut buf: Vec<u8>) -> u64 needs { Kernel } fails { Oops } {
+    let ends: u64 = 0
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        let fd = parts[i].fd
+        let left = Kernel.lseek(fd, 0, 2) catch { e => fail sys_oops("read the log", e) }
+        while left > 0 {
+            let n: i64 = std.num.min(left, buf.len().to_i64())
+            left -= n
+            let _ = Kernel.lseek(fd, left, 0) catch { e => fail sys_oops("read the log", e) }
+            let got: u64 = 0
+            while got < n.to_u64() { let k = read_some(fd, mut buf.items.slice_mut(got, n.to_u64()))?; if k == 0 { break }; got += k }
+            let k = got
+            while k > 0 {
+                k -= 1
+                if buf[k] != '\n' { continue }
+                ends += 1
+                if ends > last { let _ = Kernel.lseek(fd, left + k.to_i64() + 1, 0) catch { e => fail sys_oops("read the log", e) }; return i }
+            }
+        }
+        let _ = Kernel.lseek(fd, 0, 0) catch { e => fail sys_oops("read the log", e) }
+    }
+    0
+}
+
+/// Passes each logged line to `each`.
+pub fn read_logs(id: str, want: Wanted, each: LogLine -> () from { each } fails E) needs { Kernel, std.sys.Host } fails { Oops, E } {
+    let files = read_container(id)?.spec.log_files
+    let parts = log_parts(id, files, 0)
+    defer drop_parts(mut parts, 1 << 40)
+    if parts.len() == 0 { return }
+    let held = std.bytes.Bytes.new()
+    let buf: Vec<u8> = Vec.filled(65536, 0)
+    let at: u64 = 0
+    if want.from.ino != 0 { for i in 0..parts.len() { if parts[i].ino == want.from.ino { at = i; let _ = try Kernel.lseek(parts[i].fd, want.from.at, 0) } } }
+    if want.last is .Some(last) { at = find_last(parts, last, mut buf)? }
+    drop_parts(mut parts, at)
+    let over = false
+    while true {
+        let n = read_some(parts[at].fd, mut buf.items.slice_mut(0, buf.len()))?
+        for i in 0..n {
+            if buf[i] != '\n' { held.push_byte(buf[i]); continue }
+            let line = std.json.decode_bytes<LogLine>(held.view_of()) catch { e => fail Oops { msg: "log: ${e.format()}" } }
+            held.clear()
+            each(line)?
+        }
+        if n > 0 { continue }
+        if at + 1 < parts.len() { at += 1; drop_parts(mut parts, at); continue }
+        if !want.follow { break }
+        // Once there is a newer file, nothing is added to this one. So it is read to its end once more, and then the newer.
+        if log_mark(id).ino != parts[at].ino { let more = log_parts(id, files, parts[at].ino); if more.len() > 0 { for p in more { parts.push(LogPart { fd: p.fd, ino: p.ino }) }; continue } }
+        if over { break }
+        // Read once more after seeing it stop: the last lines may have come in between.
+        let c = try read_container(id)
+        if c is .Ok(v) { over = !v.state.is_up() && v.state.status != "created" } else { over = true }
+        if !over { if want.reader < 0 { std.time.sleep(std.time.millis(30)) } else if poll_for([want.reader], 1, 30)[0] { break } }
+    }
+}
+
+/// Takes in one of Docker's options for logs, such as "max-size=10m". Returns false for one that means nothing here.
+pub fn log_option(text: str, mut size: u64, mut files: u64) -> bool fails { Oops } {
+    let cut = text.find("=") ?? fail Oops { msg: "bad log option: $text (want max-size=20m or max-file=5)" }
+    let v = text[cut + 1..text.len()].clone()
+    match text[0..cut].clone() {
+        "max-size" => { size = if v == "-1" { 0 } else { parse_size(v)? } }
+        "max-file" => { let n = std.num.parse_u64(v) ?? 0; if n == 0 || n > 1000 { fail Oops { msg: "max-file wants a number from 1 to 1000, not $v" } }; files = n }
+        _ => return false,
+    }
+    true
+}
+
+test "options for logs" {
+    let (size, files) = (7u64, 7u64)
+    assert log_option("max-size=10m", mut size, mut files)? && size == 10485760 && files == 7
+    assert log_option("max-file=3", mut size, mut files)? && files == 3
+    assert log_option("max-size=-1", mut size, mut files)? && size == 0
+    assert !log_option("compress=true", mut size, mut files)?
+    for bad in ["max-size", "max-size=x", "max-file=0", "max-file=many"] { assert (try log_option(bad, mut size, mut files)).is_err() }
+}

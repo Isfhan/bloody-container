@@ -4,8 +4,7 @@ What we want to do, in this order. These are plans, not promises. The [README](R
 
 ## Now
 
-1. Keeping data safe: volumes that an image asks for, and volumes in the app's form for a new container
-2. More projects that work without changes: `host.docker.internal`, common `run` options and more of Compose
+1. More projects that work without changes: `host.docker.internal`, common `run` options and more of Compose
 
 ## Next
 

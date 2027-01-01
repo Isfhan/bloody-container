@@ -75,7 +75,7 @@ that only ask a DNS server do not find them.
 If your file uses something we do not support, `bctl compose` stops and names it. These are not supported: `tmpfs`, `init: true`, `ulimits`, `sysctls`, `secrets`, `configs`, `extends`,
 `include`, `links`, `driver_opts`, more than one replica, and ports without a number for this machine.
 
-`logging` options give a warning. `expose`, `develop`, `annotations` and resource `reservations` are accepted but do nothing.
+`logging` takes the drivers `json-file` and `local`, and the options `max-size` and `max-file`; other options give a warning. `expose`, `develop`, `annotations` and resource `reservations` are accepted but do nothing.
 
 ## No plans yet
 
@@ -86,13 +86,14 @@ If your file uses something we do not support, `bctl compose` stops and names it
 These work as in Docker:
 
 `-d` `--rm` `-i` `-t` `--name` `-e` `-v` `--mount` `-p` `-w` `-u` `-m` `--cpus` `--pids-limit` `--network` `--hostname`
-`--network-alias` `--ip` `--add-host` `--stop-signal` `--stop-timeout` `--health-cmd` `--no-healthcheck`
+`--network-alias` `--ip` `--add-host` `--stop-signal` `--stop-timeout` `--log-opt` `--health-cmd` `--no-healthcheck`
 `--entrypoint` `--read-only` `--privileged` `--cap-add` `--cap-drop` `--security-opt no-new-privileges` `-l` `--restart`
 
 With small differences:
 
 - `-p` wants both ports, as in `8080:80`; there are no ranges and no `-P`.
 - `-v` wants a full path or a volume's name in front; not `./here`. With only a place, as in `-v /data`, the container gets a volume of its own.
+- Logs have a limit from the start: each container keeps 5 files of 20 MB, and then the oldest goes. Docker recommends the same sizes, but by itself it has no limit. Change it with `--log-opt max-size=50m` and `--log-opt max-file=10`; `max-size=-1` is no limit.
 - `--mount` takes `type=bind` and `type=volume`, not `tmpfs`.
 - `--restart` is for containers in the background. After a reboot they come back when `bctl daemon` starts.
 - An image's `VOLUME` lines make volumes, as in Docker. So a database keeps its data when its container is deleted: `bctl volume ls` shows the volume, and `-v THAT-NAME:/folder` gives it to a new container. `rm -v` and `run --rm` delete such volumes, but never one that you named. In a project, `compose up` finds the same volume again, also after `compose down`.

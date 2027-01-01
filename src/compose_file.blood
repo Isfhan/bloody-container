@@ -515,7 +515,9 @@ fn Reader.service(r: Reader, name: str, n: Node) -> Service needs { Kernel, std.
             "init" => if yes_of(v, w)? { fail not_yet(w) },
             "logging" => for g in fields_of(v, w)? {
                 if g.key == "driver" { let d = text_of(g.value, w)?; if d != "json-file" && d != "local" { fail not_yet("$w driver $d") } }
-                else { std.sys.Stdio.eprintln("bctl: $w ${g.key} has no effect: logs are not cut to size yet") }
+                else if g.key == "options" { for o in fields_of(g.value, w)? {
+                    if !log_option("${o.key}=${text_of(o.value, w)?}", mut q.log_size, mut q.log_files)? { std.sys.Stdio.eprintln("bctl: $w ${o.key} has no effect") }
+                } } else { fail not_yet("$w ${g.key}") }
             },
             // These say something to other tools, or to people.
             "expose" | "develop" | "annotations" => {}

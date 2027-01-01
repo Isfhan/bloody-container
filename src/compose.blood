@@ -216,7 +216,7 @@ fn wait_healthy(id: str) needs { Kernel, std.sys.Host } fails { Oops } {
 }
 
 /// A container whose log is shown, and from where on.
-struct Shown { id: str, title: str, from: i64 }
+struct Shown { id: str, title: str, from: LogMark }
 
 fn compose_up(mut w: Where, mut a: Args) -> i32 needs { Kernel, std.sys.Host, std.sys.ProcSys, http.HostLookup, http.Tls } fails { Oops } {
     let (detach, rebuild, wait, again, orphans, deps, pull_all) = (false, false, false, false, false, true, false)
@@ -272,9 +272,9 @@ fn compose_up(mut w: Where, mut a: Args) -> i32 needs { Kernel, std.sys.Host, st
         }
         let id: str = if old is .Some(c) { c.spec.id.clone() } else { create_from(request_of(p, s), img)? }
         let c = read_container(id)?
-        if c.state.is_up() { tell("Container ${c.spec.name}  Running"); shown.push(Shown { id: id.clone(), title: c.spec.name.clone(), from: log_size(id) }); continue }
+        if c.state.is_up() { tell("Container ${c.spec.name}  Running"); shown.push(Shown { id: id.clone(), title: c.spec.name.clone(), from: log_mark(id) }); continue }
         wait_needs(p, s)?
-        shown.push(Shown { id: id.clone(), title: c.spec.name.clone(), from: log_size(id) })
+        shown.push(Shown { id: id.clone(), title: c.spec.name.clone(), from: log_mark(id) })
         start_detached(id)?
         tell("Container ${c.spec.name}  Started")
     }
@@ -299,8 +299,6 @@ fn compose_up(mut w: Where, mut a: Args) -> i32 needs { Kernel, std.sys.Host, st
     for r in readers { let _ = try wait_for(r) }
     code
 }
-
-fn log_size(id: str) -> i64 needs { Kernel, std.sys.Host } { if lstat("${home_of(id)}/log.json") is .Some(m) { m.size.to_i64() } else { 0 } }
 
 fn request_of(p: Project, s: Service) -> Request {
     let r = s.ask.clone()
@@ -417,7 +415,7 @@ fn compose_logs(mut w: Where, mut a: Args) needs { Kernel, std.sys.Host } fails 
     let p = open_project(mut w)?
     let names = a.rest()
     let list: Vec<Shown> = []
-    for c in boxes_of(p.name)? { if names.len() == 0 || names.contains(service_of(c)) { list.push(Shown { id: c.spec.id.clone(), title: c.spec.name.clone(), from: 0 }) } }
+    for c in boxes_of(p.name)? { if names.len() == 0 || names.contains(service_of(c)) { list.push(Shown { id: c.spec.id.clone(), title: c.spec.name.clone(), from: LogMark {} }) } }
     if follow { for r in show_logs(list, true, last, titles, widest(list))? { let _ = try wait_for(r) } }
     // One after the other, so that each container's lines stay together.
     else { for x in list { for r in show_logs([x.clone()], false, last, titles, widest(list))? { let _ = try wait_for(r) } } }

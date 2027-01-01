@@ -61,6 +61,7 @@ Options for run and create:
   -p HOST:IN[/udp]  --net bridge|none|host|NAME  --network-alias A  --ip A.B.C.D  --add-host NAME:ADDRESS
   -m 512m  --cpus 1.5  --pids-limit N
   --restart no|always|unless-stopped|on-failure[:N]  --stop-signal S  --stop-timeout SECONDS
+  --log-opt max-size=20m  --log-opt max-file=5
   --health-cmd CMD  --health-interval 30s  --health-timeout 30s  --health-retries 3
   --health-start-period 0s  --no-healthcheck
   --privileged  --cap-add C  --cap-drop C  --security-opt no-new-privileges
@@ -71,7 +72,7 @@ Try this first:
 
 /// What can be meant by a mistyped word.
 const COMMANDS: str = "run create exec start stop restart kill pause unpause rm ps logs inspect stats top port attach wait events cp diff commit rename pull push images history rmi tag build load save login logout volume network compose system info version daemon dial-stdio mcp help"
-const OPTIONS: str = "--all --quiet --force --detach --rm --interactive --tty --restart --mount --name --env --volume --volumes --publish --workdir --user --memory --cpus --pids-limit --net --network --network-alias --ip --add-host --stop-signal --stop-timeout --health-cmd --health-interval --health-timeout --health-start-period --health-start-interval --health-retries --no-healthcheck --hostname --entrypoint --read-only --privileged --cap-add --cap-drop --security-opt --label --tag --file --build-arg --target --no-cache --output --input --message --time --timeout --signal --follow --tail --host --username --password-stdin"
+const OPTIONS: str = "--all --quiet --force --detach --rm --interactive --tty --restart --mount --name --env --volume --volumes --publish --workdir --user --memory --cpus --pids-limit --net --network --network-alias --ip --add-host --stop-signal --stop-timeout --log-opt --log-driver --health-cmd --health-interval --health-timeout --health-start-period --health-start-interval --health-retries --no-healthcheck --hostname --entrypoint --read-only --privileged --cap-add --cap-drop --security-opt --label --tag --file --build-arg --target --no-cache --output --input --message --time --timeout --signal --follow --tail --host --username --password-stdin"
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, Kernel, std.sys.ProcSys, http.DnsLookup, tls.Unaudited, http.tls.Live } {
@@ -254,7 +255,7 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
     let a = Args.new(argv)
     match argv[0] {
         "help" | "-h" | "--help" => { say_usage()?; return 0 }
-        "version" | "--version" => { say("bctl 0.1.3")?; return 0 }
+        "version" | "--version" => { say("bctl 0.1.4")?; return 0 }
         _ => {}
     }
     // `bctl container ls` and the like, as Docker has them too.
@@ -556,6 +557,8 @@ fn cmd_run(mut a: Args, start: bool) -> i32 needs { Kernel, std.sys.Host, std.sy
             "--ip" => { ip = a.value(o)? }
             "--add-host" => r.extra_hosts.push(a.value(o)?),
             "--stop-signal" => { r.stop_signal = a.value(o)? }
+            "--log-opt" => { let v = a.value(o)?; if !log_option(v, mut r.log_size, mut r.log_files)? { fail Oops { msg: "log option $v is not supported; there are max-size and max-file" } } }
+            "--log-driver" => { let v = a.value(o)?; if v != "json-file" && v != "local" { fail Oops { msg: "log driver $v is not supported; there is json-file" } } }
             "--stop-timeout" => { let v = a.value(o)?; r.stop_secs = std.num.parse_u64(v) ?? fail Oops { msg: "$o needs a number of seconds, not $v" } }
             "--health-cmd" => { health.probe = .Some(["CMD-SHELL", a.value(o)?]); asked_health = true }
             "--health-interval" => { health.interval = need_span(a.value(o)?)?; asked_health = true }

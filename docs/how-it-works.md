@@ -150,7 +150,8 @@ The engine is in `src/`, the desktop app in `desktop/`. If you know Docker's sou
 | `compose.blood`, `compose_file.blood` | compose files | docker/compose |
 | `health.blood` | health checks | moby `daemon/health` |
 | `volumes.blood` | named volumes, disk use, clean-up | moby `volume/` |
-| `container.blood` | container records, logs, stop, remove | moby `daemon/` |
+| `container.blood` | container records, stop, remove | moby `daemon/` |
+| `logs.blood` | what containers print, in files that take turns | moby `daemon/logger` |
 | `files.blood` | copying in and out, `diff`, `commit` | moby `daemon/` |
 | `build.blood`, `ignore.blood` | Dockerfiles, `.dockerignore` | BuildKit |
 | `events.blood` | what happened, as a journal clients can follow | moby `daemon/events` |

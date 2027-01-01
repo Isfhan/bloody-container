@@ -107,6 +107,20 @@ onscreen() { script -qec "$1" /dev/null </dev/null | grep -c $'\x1b\\['; }
 is "colours only on a terminal, and not with NO_COLOR" "$($V ps -a | grep -c $'\x1b'; $V help | grep -c $'\x1b'; NO_COLOR=1 onscreen "$V ps -a"; TERM=xterm onscreen "$V ps -a")" $'0\n0\n0\n1'
 $V rm long short >/dev/null; $V rmi $L >/dev/null
 $V tag t spare; $V create --name user t true >/dev/null; is "one of two names goes though a container uses the image" "$($V rmi spare 2>&1; $V rmi t 2>&1 | grep -c 'uses image'; $V images | grep -c '^spare')" $'Untagged: spare:latest\n1\n0'; $V rm user >/dev/null
+# Logs go on in a new file when one is full, and the oldest goes. Readers notice nothing of it.
+logs_of() { ls $BLOODY_ROOT/containers/$($V inspect $1 | grep -oE '"Id": "[0-9a-f]{64}' | cut -c8-) | grep -c '^log.json'; }
+count() { echo "i=0; while [ \$i -lt $1 ]; do i=\$((i+1)); echo line \$i; $2 done"; }
+$V run --name lg --log-opt max-size=2k --log-opt max-file=3 t sh -c "$(count 500)" >/dev/null; A=$($V logs lg)
+is "a log stays as small as it was told" "$(logs_of lg) $(echo "$A" | tail -1) $([ $(echo "$A" | wc -l) -lt 100 ] && echo short)" "3 line 500 short"
+is "what is left has no gap" "$(echo "$A" | cut -d' ' -f2 | tr '\n' ' ')" "$(seq $((501 - $(echo "$A" | wc -l))) 500 | tr '\n' ' ')"
+is "the last lines, over more files than one" "$($V logs -n 40 lg | cut -d' ' -f2 | tr '\n' ' ')/$($V logs -n 0 lg | wc -l)/$($V logs -n 9999 lg | wc -l)" "$(seq 461 500 | tr '\n' ' ')/0/$(echo "$A" | wc -l)"
+$V start lg >/dev/null; until_ok eval '[ "$($V inspect lg | grep -c "\"Status\": \"exited\"")" = 1 ]'; is "it goes on after a restart" "$(logs_of lg) $($V logs -n 1 lg)" "3 line 500"; $V rm lg >/dev/null
+$V run -d --name lf --log-opt max-size=3k --log-opt max-file=40 t sh -c "sleep 0.5; $(count 600 'case $i in *0) sleep 0.02;; esac;')" >/dev/null; timeout 20 $V logs -f lf >$W/lf & LF=$!; api -N "http://x/containers/lf/logs?follow=1&stdout=1" >$W/lf2; wait $LF
+is "reading along misses nothing and repeats nothing" "$(cut -d' ' -f2 $W/lf | tr '\n' ' ')" "$(seq 600 | tr '\n' ' ')"; is "over the API too" "$(grep -aoE 'line [0-9]+' $W/lf2 | cut -d' ' -f2 | tr '\n' ' ')" "$(seq 600 | tr '\n' ' ')"; is "and there were many files" "$([ $(logs_of lf) -gt 5 ] && echo yes)" yes; $V rm lf >/dev/null
+$V run --name l1 --log-opt max-size=2k --log-opt max-file=1 t sh -c "$(count 100)" >/dev/null; is "one file alone" "$(logs_of l1) $($V logs -n 1 l1)" "1 line 100"; $V rm l1 >/dev/null
+$V create --name ld t true >/dev/null; has "5 files of 20 MB if nobody says" "$($V inspect ld | tr -d ' \n')" '"LogConfig":{"Type":"json-file","Config":{"max-size":"20971520","max-file":"5"}}'; $V rm ld >/dev/null
+has "an option that is not there" "$($V run --log-opt tag=x t true 2>&1)" "not supported"
+I=$(api -X POST -H 'Content-Type: application/json' -d '{"Image":"t","HostConfig":{"LogConfig":{"Type":"","Config":{"max-size":"1m","max-file":"2"}}}}' http://x/containers/create | grep -oE '[0-9a-f]{64}'); has "limits over the API" "$($V inspect $I | tr -d ' \n')" '"max-size":"1048576","max-file":"2"'; $V rm $I >/dev/null
 # Stopping the engine: the containers end, and those that start by themselves are back with it.
 E=$W/e.sock; $V daemon -H $E 2>/dev/null & P=$!; until_ok curl -sf --unix-socket $E http://x/_ping
 $V run -d --stop-signal KILL --name plain t sleep 99 >/dev/null; $V run -d --stop-signal KILL --name again --restart unless-stopped t sleep 99 >/dev/null; $V run -d --stop-signal KILL --name byhand --restart unless-stopped t sleep 99 >/dev/null; $V stop -t 0 byhand >/dev/null
