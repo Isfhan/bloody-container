@@ -57,7 +57,7 @@ run -v "$W/d:/d" t sh -c 'echo out > /d/o'; is "writable volume" "$(cat "$W/d/o"
 run -v keep:/k t touch /k/a; is "named volume" "$(run -v keep:/k t ls /k)" a
 
 # Network
-python3 -m http.server 18081 --bind 127.0.0.1 >/dev/null 2>&1 & BUSY=$!; sleep 0.7
+python3 -m http.server 18081 --bind 127.0.0.1 >/dev/null 2>&1 & BUSY=$!; for _ in $(seq 100); do (: < /dev/tcp/127.0.0.1/18081) 2>/dev/null && break; sleep 0.1; done
 has "a port in use is refused" "$(run -p 18081:80 t true)" "address in use"; kill $BUSY
 $V run -d --name web -p 18080:80 t sh -c 'mkdir /w; echo page > /w/index.html; httpd -f -p 80 -h /w' >/dev/null; until_ok curl -sf --noproxy '*' http://127.0.0.1:18080/
 is "published port on loopback" "$(curl -s --noproxy '*' http://127.0.0.1:18080/)" page
