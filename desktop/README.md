@@ -84,4 +84,5 @@ and never use your mouse or keyboard. They want an engine and a store of their o
 | `hard.ps1` | works that crowd: small and huge windows, quick clicks, a port in use, an engine that dies and returns |
 | `measure.ps1` | start time, and the cost of doing nothing |
 | `projects.ps1` | stops, starts and reads a real project through the window |
+| `storage.ps1` | starts containers through the window with a volume and with a folder of this computer |
 | `tour.ps1` | a picture of every page, dark and light |
