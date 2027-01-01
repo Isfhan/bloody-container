@@ -40,7 +40,7 @@ An option that is missing gives an error; it is never quietly ignored. So read t
 - No `--env-file`, `--tmpfs`, `--init`, `--device`, `--ulimit`, `--pull`, `--platform`.
 - No `--format` and no `--filter`. `bctl inspect` prints JSON: read that.
 - `logs` has `-f` and `-n`, but no `--since` or `-t`. `stats` prints once and stops.
-- An image's `VOLUME` lines do not make volumes. Give a volume with `-v` to keep data.
+- An image's `VOLUME` lines make volumes with long names (from version 0.1.4). Give a volume a name with `-v` so that it is easy to find again.
 - `docker build` against the engine's socket has not been tried: use `bctl build`.
 
 All of it, command by command: [references/differences.md](references/differences.md).

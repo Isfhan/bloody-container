@@ -6,6 +6,8 @@ pub struct Bind {
     pub from: str, pub to: str, pub read_only: bool = false
     /// The volume's name, if `from` is the folder of one.
     pub volume: str = ""
+    /// The volume was made for this container alone, which gave it no name.
+    pub own: bool = false
 }
 
 /// What to do when a container's program ends by itself.
@@ -193,6 +195,11 @@ pub fn valid_name(s: str) -> bool {
     true
 }
 
+/// What `-v` takes: a bind, or only a place in the container, which gets a volume of its own.
+pub fn parse_volume(s: str) -> Bind fails { Oops } {
+    if s.starts_with("/") && !s.contains(":") && std.path.normalize(s) != "/" { Bind { from: "", to: std.path.normalize(s) } } else { parse_bind(s)? }
+}
+
 pub fn parse_bind(s: str) -> Bind fails { Oops } {
     let p = s.split(":")
     if p.len() < 2 || p.len() > 3 || !p[1].starts_with("/") || p[0].is_empty() { fail Oops { msg: "bad volume: $s (want /HOST:/CONTAINER[:ro])" } }
@@ -207,6 +214,34 @@ fn settle_bind(b: Bind) -> Bind needs { Kernel, std.sys.Host } fails { Oops } {
     if !exists(at) { mkdirs(at, 493)? }
     let from = std.sys.Fs.resolve(at) catch { e => fail io_oops(e) }
     Bind { from, to: b.to.clone(), read_only: b.read_only, volume: if named { b.from.clone() } else { "" } }
+}
+
+/// What to mount, outer folders first: what was asked for, and a volume for each place where the image wants one.
+pub fn with_image_volumes(asked: Vec<Bind>, c: RunConfig) -> Vec<Bind> {
+    let all = asked.clone()
+    for at in (c.volumes.clone() ?? Map.new()).keys() {
+        let to = std.path.normalize("/$at")
+        let taken = to == "/"
+        for b in all { if b.to == to { taken = true } }
+        if !taken { all.push(Bind { from: "", to }) }
+    }
+    let out: Vec<Bind> = []
+    let deep: u64 = 0
+    while out.len() < all.len() {
+        for b in all { if b.to.split("/").len() == deep { out.push(b.clone()) } }
+        deep += 1
+    }
+    out
+}
+
+test "an image's volumes are mounted, but not over what was asked for" {
+    let places: Map<str, Nothing> = Map.new()
+    for p in ["/var/lib/db/", "/logs", "/"] { places.insert(p.clone(), Nothing {}) }
+    let c = RunConfig { volumes: .Some(places) }
+    let got = with_image_volumes([Bind { from: "/host", to: "/var/lib/db/data" }, Bind { from: "mine", to: "/logs" }], c)
+    assert got == [Bind { from: "mine", to: "/logs" }, Bind { from: "", to: "/var/lib/db" }, Bind { from: "/host", to: "/var/lib/db/data" }]
+    assert parse_volume("/data/")? == Bind { from: "", to: "/data" } && parse_volume("d:/data")? == Bind { from: "d", to: "/data" }
+    assert (try parse_volume("data")).is_err() && (try parse_volume("/")).is_err()
 }
 
 /// "always", "on-failure:5" and so on.
@@ -256,7 +291,7 @@ pub fn create_from(r: Request, img: Image) -> str needs { Kernel, std.sys.Host }
     for h in r.extra_hosts { let _ = host_line(h, GATEWAY)? }
     let stop: str = if r.stop_signal.is_empty() { c.stop_signal.clone() ?? "" } else { r.stop_signal.clone() }
     let binds: Vec<Bind> = []
-    for b in r.binds { binds.push(settle_bind(b)?) }
+    for b in with_image_volumes(r.binds, c) { binds.push(if b.from.is_empty() { b.clone() } else { settle_bind(b)? }) }
     if r.restart.when != "no" && r.auto_remove { fail Oops { msg: "a container cannot both restart and be removed when it stops" } }
     if r.tty && env_value(env, "TERM").is_none() { env.push("TERM=xterm") }
     let labels = c.labels.clone() ?? Map.new()
@@ -279,6 +314,14 @@ pub fn create_from(r: Request, img: Image) -> str needs { Kernel, std.sys.Host }
         if spec.name.is_empty() { spec.name = "bloody_${id[0..8]}" }
         if !valid_name(spec.name) { fail Oops { msg: "bad container name: ${spec.name}" } }
         for other in all_containers()? { if other.spec.name == spec.name { fail Oops { msg: "the name ${spec.name} is taken by container ${other.spec.id[0..12]}" } } }
+        // Last, so that a container that is refused leaves none behind.
+        for i in 0..spec.binds.len() {
+            if !spec.binds[i].from.is_empty() { continue }
+            let name = random_hex(32)?
+            let own = settle_bind(Bind { from: name, to: spec.binds[i].to.clone(), read_only: spec.binds[i].read_only })?
+            own.own = true
+            spec.binds[i] = own
+        }
         let home = home_of(id)
         for d in ["upper", "work", "merged"] { mkdirs("$home/$d", 493)? }
         write_file("$home/hostname", "${spec.hostname}\n")?

@@ -15,7 +15,7 @@ Run containers:
   stop [-t SECONDS] NAME...                 ask containers to stop, then make them
   kill [-s SIGNAL] NAME...                  end containers at once, or send a signal
   pause | unpause NAME...                   freeze containers, or let them go on
-  rm [-f] NAME...                           delete containers; -f stops them first
+  rm [-f] [-v] NAME...                      delete containers; -f stops them first, -v also deletes volumes without a name
 
 Look at containers:
   ps [-a] [-q]                              list running containers; -a lists all
@@ -396,9 +396,9 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
             each(a.some("container")?) { n => try { kill_container(find_container(n)?, sig)?; say(n)? } }?
         }
         "rm" => {
-            let force = false
-            while a.option() is .Some(o) { match o { "-f" | "--force" => { force = true }, _ => fail unknown(o) } }
-            each(a.some("container")?) { n => try { let _ = remove_container(n, force)?; say(n)? } }?
+            let (force, volumes) = (false, false)
+            while a.option() is .Some(o) { match o { "-f" | "--force" => { force = true }, "-v" | "--volumes" => { volumes = true }, _ => fail unknown(o) } }
+            each(a.some("container")?) { n => try { let s = find_container(n)?.spec; let _ = remove_container(n, force)?; if volumes { drop_own_volumes(s) }; say(n)? } }?
         }
         "logs" => {
             let want = Wanted {}
@@ -509,7 +509,7 @@ fn parse_mount(s: str) -> Bind fails { Oops } {
         }
     }
     if kind != "bind" && kind != "volume" { fail Oops { msg: "$kind mounts are not supported yet" } }
-    if b.from.is_empty() || !b.to.starts_with("/") || (kind == "bind") != b.from.starts_with("/") { fail Oops { msg: "bad mount: $s" } }
+    if (b.from.is_empty() && kind == "bind") || !b.to.starts_with("/") || b.to == "/" || (kind == "bind") != b.from.starts_with("/") { fail Oops { msg: "bad mount: $s" } }
     b
 }
 
@@ -539,7 +539,7 @@ fn cmd_run(mut a: Args, start: bool) -> i32 needs { Kernel, std.sys.Host, std.sy
             "--mount" => r.binds.push(parse_mount(a.value(o)?)?),
             "--name" => { r.name = a.value(o)? }
             "-e" | "--env" => r.env.push(a.value(o)?),
-            "-v" | "--volume" => r.binds.push(parse_bind(a.value(o)?)?),
+            "-v" | "--volume" => r.binds.push(parse_volume(a.value(o)?)?),
             "-p" | "--publish" => r.ports.push(parse_port(a.value(o)?)?),
             "-w" | "--workdir" => { r.cwd = a.value(o)? }
             "-u" | "--user" => { r.user = a.value(o)? }
@@ -596,7 +596,7 @@ fn cmd_run(mut a: Args, start: bool) -> i32 needs { Kernel, std.sys.Host, std.sy
     if !start { say(id)?; return 0 }
     if detach {
         let went = try start_detached(id)
-        if went is .Err(e) { if r.auto_remove { remove_tree(home_of(id)) }; fail Oops { msg: e.msg.clone(), code: e.code } }
+        if went is .Err(e) { if r.auto_remove { let s = read_container(id)?.spec; remove_tree(home_of(id)); drop_own_volumes(s) }; fail Oops { msg: e.msg.clone(), code: e.code } }
         say(id)?
         return 0
     }

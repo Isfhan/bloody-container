@@ -643,7 +643,10 @@ fn mount_for(s: Stage, text: str, done: Vec<Stage>, context: str, hidden: Ignore
 /// Runs a command on top of the stage so far and turns what it changed into a layer.
 fn run_step(s: Stage, argv: Vec<str>, scope: Vec<str>, binds: Vec<Bind>, net: str, line: u64) -> str needs { Kernel, std.sys.Host, std.sys.ProcSys } fails { Oops } {
     let img = Image { id: "", config: s.config.clone() }
-    img.config.config = .Some(s.run.clone())
+    let run = s.run.clone()
+    // What a step writes there belongs in the image.
+    run.volumes = .None
+    img.config.config = .Some(run)
     let id = create_from(Request { image: "build", entrypoint: .Some(argv.clone()), env: scope.clone(), binds: binds.clone(), net: if net == "none" { "none" } else { "bridge" } }, img)?
     let home = home_of(id)
     defer remove_tree(home)

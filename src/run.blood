@@ -388,6 +388,7 @@ fn shim(id: str, echo: bool, ready: i32) -> i32 needs { Kernel, std.sys.Host, st
         // state just saved, so leave them time to.
         if !echo { std.time.sleep(std.time.millis(500)) }
         remove_tree(home_of(id))
+        drop_own_volumes(s)
         container_event("destroy", s, .None)
     }
     if !why.is_empty() { fail Oops { msg: why, code: end.to_u8() } }

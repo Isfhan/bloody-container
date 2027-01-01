@@ -333,7 +333,7 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
             return
         }
         if n < 3 { fail no(404, "no such page") }
-        if c.method == "DELETE" { let _ = remove_container(p[2], flag(c, "force"))?; reply(c, 204, ""); return }
+        if c.method == "DELETE" { let s = find_container(p[2])?.spec; let _ = remove_container(p[2], flag(c, "force"))?; if flag(c, "v") { drop_own_volumes(s) }; reply(c, 204, ""); return }
         let k = find_container(p[2])?
         let id = k.spec.id.clone()
         match last {
@@ -894,6 +894,7 @@ struct CreateBody {
     healthcheck: Option<HealthConfig> = .None
     stop_signal: Option<str> = .None
     stop_timeout: Option<i64> = .None
+    volumes: Option<Map<str, Nothing>> = .None
     networking_config: Option<NetworkingBody> = .None
 }
 
@@ -908,7 +909,7 @@ fn api_create(c: Call) needs { Kernel, std.sys.Host } fails { Http, Oops } {
     if h.restart_policy.clone() is .Some(p) { let when = p.name.clone() ?? ""; r.restart = parse_restart(if when == "on-failure" { "$when:${positive(p.maximum_retry_count)}" } else { when })? }
     for m in h.mounts.clone() ?? [] {
         if m.r#type != "bind" && m.r#type != "volume" { fail no(501, "Bloody Container does not have ${m.r#type} mounts yet") }
-        let from: str = if m.source.is_empty() { random_hex(32)? } else { m.source.clone() }
+        let from = m.source.clone()
         if (m.r#type == "bind") != from.starts_with("/") || !m.target.starts_with("/") { fail no(400, "bad mount: ${m.source} at ${m.target}") }
         if m.r#type == "bind" && !exists(from) { fail no(400, "bind source path does not exist: $from") }
         r.binds.push(Bind { from, to: std.path.normalize(m.target), read_only: m.read_only ?? false })
@@ -938,6 +939,8 @@ fn api_create(c: Call) needs { Kernel, std.sys.Host } fails { Http, Oops } {
         r.no_new_privs = true
     }
     for v in h.binds.clone() ?? [] { r.binds.push(parse_bind(v)?) }
+    // `docker run -v /data` comes as this.
+    for at in (b.volumes.clone() ?? Map.new()).keys() { let mine = parse_volume(at)?; let taken = false; for o in r.binds { if o.to == mine.to { taken = true } }; if !taken { r.binds.push(mine) } }
     let ports = h.port_bindings.clone() ?? Map.new()
     for key in ports.keys_view() {
         for at in ports.lookup(key) ?? [] {

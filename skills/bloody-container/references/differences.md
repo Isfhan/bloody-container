@@ -34,7 +34,7 @@ With these limits:
 Works: `FROM` with stages, `ARG` `RUN` `COPY` `ADD` `ENV` `LABEL` `WORKDIR` `USER` `CMD` `ENTRYPOINT` `SHELL` `STOPSIGNAL` `EXPOSE` `HEALTHCHECK`, heredocs, `.dockerignore`,
 `COPY --from --chown --chmod --link`, `RUN --mount=type=cache` and `type=bind`.
 
-Does not: `ADD` of a URL, `ONBUILD`, `RUN --mount=type=secret` or `ssh`. `VOLUME` is kept in the image but makes no volume.
+Does not: `ADD` of a URL, `ONBUILD`, `RUN --mount=type=secret` or `ssh`.
 
 ## Compose
 

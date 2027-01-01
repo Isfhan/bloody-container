@@ -16,7 +16,7 @@ If you use an option we do not have, you get an error. It is never quietly ignor
 | `start` | works | without `-a` and `-i`: use `bctl attach` |
 | `stop`, `restart` | works | `-t SECONDS` |
 | `kill` | works | `-s SIGNAL` |
-| `rm` | works | `-f` |
+| `rm` | works | `-f`, `-v` |
 | `ps`, `container ls` | works | `-a`, `-q`; no `--filter` or `--format` |
 | `logs` | works | `-f`, `-t`, `-n` or `--tail`; no `--since` |
 | `exec` | works | `-i`, `-t`, `-u`, `-w`, `-e`; no `-d`, though the API has it |
@@ -92,10 +92,10 @@ These work as in Docker:
 With small differences:
 
 - `-p` wants both ports, as in `8080:80`; there are no ranges and no `-P`.
-- `-v` wants a full path or a volume's name in front; not `./here`, and no volume without a name.
+- `-v` wants a full path or a volume's name in front; not `./here`. With only a place, as in `-v /data`, the container gets a volume of its own.
 - `--mount` takes `type=bind` and `type=volume`, not `tmpfs`.
 - `--restart` is for containers in the background. After a reboot they come back when `bctl daemon` starts.
-- An image's `VOLUME` lines do not make volumes.
+- An image's `VOLUME` lines make volumes, as in Docker. So a database keeps its data when its container is deleted: `bctl volume ls` shows the volume, and `-v THAT-NAME:/folder` gives it to a new container. `rm -v` and `run --rm` delete such volumes, but never one that you named. In a project, `compose up` finds the same volume again, also after `compose down`.
 
 Any other option is an error. Often missed: `--env-file`, `--init`, `--device`, `--tmpfs`, `--ulimit`, `--pull`, `--platform`.
 
@@ -108,7 +108,7 @@ Any other option is an error. Often missed: `--env-file`, `--init`, `--device`, 
 - `COPY` takes `--from`, `--chown`, `--chmod` and `--link`.
 - `ADD` also unpacks local archives; it does not fetch URLs.
 - `RUN --mount` takes `type=cache` and `type=bind`, not secrets or SSH keys.
-- `VOLUME` is remembered in the image, but running that image does not make a volume.
+- What a later `RUN` writes in a `VOLUME` folder stays in the image.
 - `ONBUILD` is not supported. One in the image you start `FROM` is passed over without a word.
 
 ## The docker command itself

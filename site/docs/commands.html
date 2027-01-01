@@ -80,7 +80,9 @@
 <tr>
 <td><code>rm</code></td>
 <td>works</td>
-<td><code>-f</code></td>
+<td>
+<code>-f</code>, <code>-v</code>
+</td>
 </tr>
 <tr>
 <td>
@@ -342,12 +344,12 @@ that only ask a DNS server do not find them.</p>
 <li>
 <code>-p</code> wants both ports, as in <code>8080:80</code>; there are no ranges and no <code>-P</code>.</li>
 <li>
-<code>-v</code> wants a full path or a volume's name in front; not <code>./here</code>, and no volume without a name.</li>
+<code>-v</code> wants a full path or a volume's name in front; not <code>./here</code>. With only a place, as in <code>-v /data</code>, the container gets a volume of its own.</li>
 <li>
 <code>--mount</code> takes <code>type=bind</code> and <code>type=volume</code>, not <code>tmpfs</code>.</li>
 <li>
 <code>--restart</code> is for containers in the background. After a reboot they come back when <code>bctl daemon</code> starts.</li>
-<li>An image's <code>VOLUME</code> lines do not make volumes.</li>
+<li>An image's <code>VOLUME</code> lines make volumes, as in Docker. So a database keeps its data when its container is deleted: <code>bctl volume ls</code> shows the volume, and <code>-v THAT-NAME:/folder</code> gives it to a new container. <code>rm -v</code> and <code>run --rm</code> delete such volumes, but never one that you named. In a project, <code>compose up</code> finds the same volume again, also after <code>compose down</code>.</li>
 </ul>
 <p>Any other option is an error. Often missed: <code>--env-file</code>, <code>--init</code>, <code>--device</code>, <code>--tmpfs</code>, <code>--ulimit</code>, <code>--pull</code>, <code>--platform</code>.</p>
 <h2 id="dockerfiles">Dockerfiles</h2>
@@ -361,8 +363,7 @@ that only ask a DNS server do not find them.</p>
 <code>ADD</code> also unpacks local archives; it does not fetch URLs.</li>
 <li>
 <code>RUN --mount</code> takes <code>type=cache</code> and <code>type=bind</code>, not secrets or SSH keys.</li>
-<li>
-<code>VOLUME</code> is remembered in the image, but running that image does not make a volume.</li>
+<li>What a later <code>RUN</code> writes in a <code>VOLUME</code> folder stays in the image.</li>
 <li>
 <code>ONBUILD</code> is not supported. One in the image you start <code>FROM</code> is passed over without a word.</li>
 </ul>

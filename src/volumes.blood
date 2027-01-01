@@ -53,6 +53,11 @@ pub fn remove_volume(name: str) needs { Kernel, std.sys.Host } fails { Oops } {
     volume_event("destroy", name)
 }
 
+/// Removes the volumes that were made for a container alone. Call it when the container is gone.
+pub fn drop_own_volumes(s: Spec) needs { Kernel, std.sys.Host } {
+    for b in s.binds { if b.own { let _ = try remove_volume(b.volume) } }
+}
+
 /// Bytes in the files under `dir`. A file with several names counts once.
 pub fn size_of(dir: str) -> u64 needs { Kernel, std.sys.Host } { let seen: Set<u64> = Set.new(); add_sizes(dir, mut seen) }
 

@@ -43,6 +43,20 @@ L=$(printf 'a%.0s' $(seq 64)); K=$(ls $BLOODY_ROOT/layers | sort | tr '\n' ' ');
 $V image prune -f >/dev/null; is "layers of no image are cleared, the others stay" "$(ls $BLOODY_ROOT/layers | sort | tr '\n' ' ')" "$K"
 is "signals start at their default" "$(trap '' INT PIPE; run t grep -E 'Sig(Ign|Blk)' /proc/self/status | tr -d '\t\n')" SigBlk:0000000000000000SigIgn:0000000000000000
 is "gone" "$($V volume ls -q)" ""
+# An image that wants a volume gets one, and it outlives the container unless somebody says otherwise.
+mkdir $W/db; printf 'FROM t\nRUN mkdir /data && echo first > /data/a && chown 1000 /data\nVOLUME /data\nRUN echo second > /data/b\n' > $W/db/Dockerfile; $V build -t db $W/db >/dev/null 2>&1; is "build with VOLUME leaves no volume" "$? $($V volume ls -q | wc -l)" "0 0"
+$V run -d --name d1 db sh -c 'echo mine >> /data/a; sleep 60' >/dev/null; N=$($V volume ls -q); until_ok $V exec d1 grep mine /data/a
+is "an image's volume is made and filled" "$(echo "$N" | grep -cE '^[0-9a-f]{64}$') $($V exec d1 cat /data/a /data/b | tr '\n' ' ')$($V exec d1 stat -c %u /data)" "1 first mine second 1000"
+$V stop -t 0 d1 >/dev/null; $V start d1 >/dev/null; is "it is the same after a restart" "$($V volume ls -q) $($V exec d1 grep -c mine /data/a)" "$N 2"
+$V rm -f d1 >/dev/null; is "the data outlives the container" "$(run -v $N:/data t grep -c mine /data/a) $($V volume ls -q)" "2 $N"
+run db true; is "--rm takes its own volume along" "$($V volume ls -q)" "$N"
+run -v $N:/data db true; is "but not one that was named" "$($V volume ls -q)" "$N"
+$V create --name d2 db true >/dev/null; $V rm -v d2 >/dev/null; $V create --name d2 -v $N:/data db true >/dev/null; $V rm -v d2 >/dev/null; is "rm -v takes its own, not a named one" "$($V volume ls -q)" "$N"
+$V create --name d3 t true >/dev/null; $V create --name d3 db true >/dev/null 2>&1; is "one that is refused leaves none" "$($V volume ls -q)" "$N"; $V rm d3 >/dev/null
+mkdir $W/under; echo host > $W/under/h; is "a folder inside an image's volume" "$(run -v $W/under:/data/sub db cat /data/a /data/sub/h | tr '\n' ' ')" "first host "
+is "-v with only a place" "$(run -v /seed t sh -c 'cat /seed/f; grep -c " /seed " /proc/mounts' | tr '\n' ' ')$($V volume ls -q)" "hi 1 $N"
+I=$(api -X POST -H 'Content-Type: application/json' -d '{"Image":"t","Cmd":["true"],"Volumes":{"/v":{}}}' http://x/containers/create | grep -oE '[0-9a-f]{64}'); is "the API makes one too" "$($V volume ls -q | wc -l)" 2
+api -X DELETE "http://x/containers/$I?v=1"; is "and removes it when asked" "$($V volume ls -q)" "$N"; $V volume rm $N >/dev/null; $V rmi db >/dev/null
 is "unknown filter refused" "$(api -o /dev/null -w '%{http_code}' -X POST 'http://x/containers/prune?filters=%7B%22until%22%3A%5B%221h%22%5D%7D')" 501
 has "terminals over the API" "$(python3 "$HERE/terminal.py" "$W/s" 2>&1)" "all well"
 # Starting, stopping and removing close together

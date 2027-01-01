@@ -245,6 +245,13 @@ fn compose_up(mut w: Where, mut a: Args) -> i32 needs { Kernel, std.sys.Host, st
             let _ = pull(s.ask.image, Teller {})?
         }
     }
+    // Where an image wants a volume and the file names none, it gets one that is there again after `down` and `up`.
+    for i in 0..list.len() {
+        let c = need_image(list[i].ask.image)?.config.config.clone() ?? RunConfig {}
+        let all = with_image_volumes(list[i].ask.binds, c)
+        for k in 0..all.len() { if all[k].from.is_empty() { all[k].from = own_volume(p.name, list[i].name, all[k].to) } }
+        list[i].ask.binds = all
+    }
     make_shared(p, list)?
     let strays: Vec<Container> = []
     for c in boxes_of(p.name)? { let known = false; for s in p.services { if s.name == service_of(c) { known = true } }; if !known { strays.push(c.clone()) } }

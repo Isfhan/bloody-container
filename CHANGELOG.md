@@ -2,6 +2,11 @@
 
 What changed for people who use Bloody Container.
 
+## Next version
+
+- **Databases keep their data by themselves.** Images such as MySQL and Postgres ask for a volume, and now get one, as in Docker. Before, the data went with the container if you had not given a volume yourself
+- `-v /folder` without a name makes a volume, and `bctl rm -v` deletes such volumes with their container
+
 ## 0.1.3 - 1 January 2027
 
 - **A page for compose projects in the app.** See each project with its parts, start, stop or restart all of it with one click, and read what its parts print as one log

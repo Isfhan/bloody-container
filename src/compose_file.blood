@@ -316,6 +316,9 @@ fn Reader.volume(r: Reader, key: str, what: str) -> str fails { Oops } {
     fail Oops { msg: "$what uses the volume $key, which the file does not have under volumes" }
 }
 
+/// The name of the volume at `to` in a service, for one that has none in the file.
+pub fn own_volume(project: str, service: str, to: str) -> str { "${project}_${service}_${sha256_hex(std.bytes.of_str(to))[0..12]}" }
+
 /// One entry under a service's `volumes`.
 fn Reader.mount(r: Reader, n: Node, what: str, mut loose: Vec<str>) -> Bind needs { Kernel, std.sys.Host } fails { Oops } {
     if n is .Text(s) {
@@ -441,7 +444,7 @@ fn Reader.service(r: Reader, name: str, n: Node) -> Service needs { Kernel, std.
                 for e in list {
                     let b = r.mount(e, "service $name", mut loose)?
                     // One without a name keeps its own from one `up` to the next.
-                    if b.from.is_empty() { b.from = "${r.project}_${name}_${sha256_hex(std.bytes.of_str(b.to))[0..12]}" }
+                    if b.from.is_empty() { b.from = own_volume(r.project, name, b.to) }
                     let left: Vec<Bind> = []
                     for o in q.binds { if o.to != b.to { left.push(o.clone()) } }
                     left.push(b)

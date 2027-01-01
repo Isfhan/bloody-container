@@ -156,6 +156,10 @@ $C up -d >/dev/null 2>&1; is "an override file" "$($C exec -T web sh -c 'echo $B
 has "strays are named" "$($C up -d 2>&1)" "shop-extra-1"; $C up -d --remove-orphans >/dev/null 2>&1; is "strays go when asked" "$($C ps | grep -c extra)" 0
 $C down >/dev/null 2>&1; is "down leaves the volume" "$($V ps -aq | wc -l) $($V network ls -q | wc -l) $($V volume ls -q | grep -c shop_data)" "0 3 1"
 $C up -d >/dev/null 2>&1; $C down -v >/dev/null 2>&1; is "down -v" "$($V volume ls -q | grep -c shop)" 0
+# A database whose file names no volume keeps its data, also through down and up.
+mkdir "$W/keep"; printf 'FROM t\nVOLUME /data\n' > "$W/keep/Dockerfile"; printf 'services: {db: {build: ., command: sleep 300}}\n' > "$W/keep/compose.yaml"; K="$V compose -f $W/keep/compose.yaml"
+$K up -d >/dev/null 2>&1; $K exec -T db sh -c 'echo kept > /data/f'; $K up -d --force-recreate >/dev/null 2>&1; is "data outlives a new container" "$($K exec -T db cat /data/f)" kept
+$K down >/dev/null 2>&1; $K up -d >/dev/null 2>&1; is "and down and up" "$($K exec -T db cat /data/f) $($V volume ls -q | grep -c keep_db_)" "kept 1"; $K down -v >/dev/null 2>&1; is "down -v takes it" "$($V volume ls -q | grep -c keep_)" 0
 ( $C -p fore up seed db > "$W/fore" 2>&1; echo "code $?" >> "$W/fore" ) & S=$!; until_ok grep -q ready "$W/fore"; pkill -INT -f "compose -p fore up"; wait $S
 has "in the foreground, with logs" "$(cat "$W/fore")" "fore-db-1 | ready"; has "Ctrl-C stops all" "$(tail -3 "$W/fore")" "code 130"; is "and nothing runs on" "$($V ps -q | wc -l)" 0; $C -p fore down -v >/dev/null 2>&1
 mkdir -p "$W/two/app"; printf 'FROM t\nARG X=no\nRUN echo $X > /x\n' > "$W/two/app/Dockerfile"; echo M=1 > "$W/two/a.env"; echo N=2 > "$W/two/b.env"

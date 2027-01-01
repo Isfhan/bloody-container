@@ -276,17 +276,18 @@ fn run_asked(q: RunAsked, l: Leave) -> str needs { Kernel, std.sys.Host, std.sys
     let r = Request { image: q.image.clone(), name: q.name.clone(), argv: q.command.clone(), env: q.env.clone(), cwd: q.workdir.clone(), user: q.user.clone(), net: q.network.clone(), read_only: q.read_only, restart: parse_restart(q.restart)? }
     for e in q.env { need_value(e, "env")? }
     for p in q.ports { r.ports.push(parse_port(p)?) }
-    for v in q.volumes { r.binds.push(parse_bind(windows_path(v))?) }
+    for v in q.volumes { r.binds.push(parse_volume(windows_path(v))?) }
     if !q.memory.is_empty() { r.limits.memory = parse_size(q.memory)? }
     if !q.cpus.is_empty() { r.limits.milli_cpus = parse_cpus(q.cpus)? }
     check_request(mut r, l)?
     if find_image(r.image)?.is_none() { let _ = pull(r.image, Teller {})? }
     let id = create(r)?
-    if (try start_detached(id)) is .Err(e) { let _ = try remove_container(id, true); fail e }
+    if (try start_detached(id)) is .Err(e) { let s = read_container(id)?.spec; let _ = try remove_container(id, true); drop_own_volumes(s); fail e }
     if q.wait_seconds == 0 { return how_it_is(id, false)? }
     let _ = wait_exit(id, std.num.min(q.wait_seconds, 3600) * 1000)?
     let said = how_it_is(id, true)?
-    if q.remove_after && !read_container(id)?.state.is_up() { let _ = remove_container(id, false)? }
+    let c = read_container(id)?
+    if q.remove_after && !c.state.is_up() { let _ = remove_container(id, false)?; drop_own_volumes(c.spec) }
     said
 }
 
