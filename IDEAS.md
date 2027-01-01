@@ -6,22 +6,54 @@ Have an idea? Add a line here, or [open an issue](https://github.com/Isfhan/bloo
 
 ## Next, in this order
 
-- [ ] **Sign the Windows files**, so that Windows no longer warns. [SignPath](https://signpath.org) does it for free for open source, after they accept the project
+From our comparison with Docker and Docker Desktop on 1 January 2027. The first two groups come first because they can lose data or stop a project from working.
+
+**1. Keep data safe**
+
+- [ ] An image's `VOLUME` makes a volume by itself, as in Docker. Today the data of a database without `-v` goes when its container is removed
+- [ ] The app's form for a new container can give it a volume or a folder
+- [ ] Limits for logs, so that they cannot fill the disk
+
+**2. More projects work without changes**
+
+- [ ] `host.docker.internal`, the name for your own computer. On Windows it has to mean Windows, not the Linux in between
+- [ ] `run` options: `--env-file`, `--init`, `--tmpfs`, `--ulimit`, `--shm-size`, `--device`, `--dns`, `--pull`, `-P`, port ranges, and `-v ./here:/there`
+- [ ] Compose: `run`, `rm`, `kill`, more than one of a service, `init`, `tmpfs`, `ulimits`, `secrets`, `configs`, `devices`, `dns` and `include`
+- [ ] `RUN --mount=type=secret` in a Dockerfile
+
+**3. Faster**
+
+- [ ] A `RUN` step does not wait until the whole disk is written. A 300 MB `COPY` with a `RUN` after it took 7 to 9 seconds, and about 2 without the `RUN`. Layers still have to be safe if the power goes
+- [ ] `COPY` is skipped when the files are the same, also if only their dates changed
+- [ ] Downloads use one connection again and again. Alpine is 4 MB and took 6 seconds over 8 connections
+- [ ] Layers are not kept twice. Of 346 MB for two images, 168 MB were second copies
+- [ ] `logs --tail` reads from the end of the file
+- [ ] Measure the memory of each container again: we say 0.7 MB, and a new test found 0.9 to 1.2 MB
+- [ ] Measure Docker at the same things: downloads, builds, logs, disk use, and speed inside a container
+
+**4. Easier than Docker Desktop**
+
+- [ ] Open a compose file and start it from the app, and delete a whole project
+- [ ] Bring images and volumes over from Docker, with one button
+- [ ] Browse, copy and edit the files in a container and in a volume
+- [ ] A notice when there is a new version
+- [ ] Save a volume to a file, and put it back
+- [ ] Networks page: which containers can reach each other, and make or delete a network
+
+**Beside these**
+
+- [ ] **Sign the Windows files**, so that Windows no longer says "Unknown publisher". [SignPath](https://signpath.org) does it for free for open source, after they accept the project
 - [ ] **Install with `winget`**, the command that Windows has for it
-- [ ] **MCP catalogue.** A short list of MCP servers that we have looked at. One click runs one in a container and gives your assistant the settings
-- [ ] **Tray icon.** See whether the engine runs, and stop or start it, without the window
-- [ ] **Networks page.** Which containers can reach each other, and make or delete a network
 
 ## Later: the app
 
-- [ ] Projects: open a compose file and start it from the app, and delete a whole project
+- [ ] MCP catalogue: a short list of MCP servers that we have looked at. One click runs one in a container and gives your assistant the settings
+- [ ] Tray icon. Blood's `ui` has none yet, so it needs code of our own for each system
 - [ ] Look inside an image: its layers, and what makes it big
-- [ ] Browse, copy and edit the files in a container and in a volume
 - [ ] Build an image from a folder, and keep a list of past builds
-- [ ] Settings for how much memory and how many processors WSL may use
+- [ ] See and change how much memory, disk and how many processors WSL uses, and give unused disk back
 - [ ] Start the engine when the computer starts, if you want that
-- [ ] Bring images and volumes over from Docker, with one button
-- [ ] Save a volume to a file, and put it back
+- [ ] "Copy details for a bug report", without passwords in it
 - [ ] Search for images on Docker Hub, and sign in to a registry
 - [ ] One search box for containers, images, volumes and pages
 - [ ] Updates that install themselves
@@ -29,11 +61,11 @@ Have an idea? Add a line here, or [open an issue](https://github.com/Isfhan/bloo
 ## Later: the engine
 
 - [ ] A DNS server, so that names work in every program
-- [ ] `run` options: `--env-file`, `--tmpfs`, `--init`
+- [ ] Downloads through a company's proxy
+- [ ] `docker update`, `search` and `import`; `--gpus`; images for another kind of processor
 - [ ] Running without administrator rights
 - [ ] Known security holes in an image, listed
 - [ ] Containers and published ports on a real Mac
-- [ ] More to compare with Docker: building images, disk use, and Docker on plain Linux
 
 ## Before it is ready for important work
 
