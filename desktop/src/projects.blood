@@ -1,0 +1,483 @@
+/// The Projects page: containers that a compose file made, as one thing with one log.
+/// Compose writes on each container which project it belongs to and what it needs first, so nothing here reads a compose file.
+namespace desk
+
+const PROJECT_LABEL: str = "com.docker.compose.project"
+const DIR_LABEL: str = "com.docker.compose.project.working_dir"
+const NEEDS_LABEL: str = "com.docker.compose.depends_on"
+/// The part's name in front of each line of the log.
+const WHO_W: f32 = 110.0
+const PARTS_GAP: f32 = 8.0
+/// Lines of log that are read at first, for all parts together.
+const TOGETHER: u64 = 20_000
+
+/// A part that has to be there before this one starts, and how far along it has to be.
+@derive(Eq) pub struct Need { pub part: str, pub when: str }
+
+/// A project: its name, its folder, and where its parts are in `boxes`, in the order of their names.
+pub struct Crew { pub name: str, pub folder: str, pub parts: Vec<u64> }
+
+/// What a thread is to do with a project. Those of one level do not need each other; a level needs those before it.
+@derive(std.Json) struct Plan { stop: bool, start: bool, levels: Vec<Vec<Member>> }
+@derive(std.Json) struct Member { id: str, name: str, waits: Vec<Wait> = [] }
+@derive(std.Json) struct Wait { id: str, name: str, when: str }
+
+/// The project a container belongs to and the part it is there; nothing for one that was only run once.
+fn place_in_project(labels: Map<str, str>) -> (str, str) {
+    let project = tame(labels.lookup(PROJECT_LABEL) ?? "")
+    if project.is_empty() || std.text.lower(labels.lookup("com.docker.compose.oneoff") ?? "") == "true" { return ("", "") }
+    let part = tame(labels.lookup("com.docker.compose.service") ?? "")
+    let number = labels.lookup("com.docker.compose.container-number") ?? "1"
+    (project, if number == "1" || number.is_empty() { part } else { "$part ${tame(number)}" })
+}
+
+/// "db:service_healthy:false,seed:service_completed_successfully:false"
+fn needs_of(text: str) -> Vec<Need> {
+    let out: Vec<Need> = []
+    for w in text.split(",") { let cut = w.split(":"); if !cut[0].is_empty() { out.push(Need { part: tame(cut[0]), when: if cut.len() > 1 { cut[1].clone() } else { "service_started" } }) } }
+    out
+}
+
+/// Whether `part` is `service`, or one of several copies of it.
+fn is_of(part: str, service: str) -> bool { part == service || part.starts_with("$service ") }
+
+pub fn State.crews(s: State) -> Vec<Crew> {
+    let out: Vec<Crew> = []
+    for i in 0..s.boxes.len() {
+        let b = s.boxes[i]
+        if b.project.is_empty() { continue }
+        let at: Option<u64> = .None
+        for j in 0..out.len() { if out[j].name == b.project { at = .Some(j) } }
+        if at is .Some(j) { out[j].parts.push(i); if out[j].folder.is_empty() { out[j].folder = b.folder.clone() } } else { out.push(Crew { name: b.project.clone(), folder: b.folder.clone(), parts: [i] }) }
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    for j in 0..out.len() { out[j].parts.sort_by { x, y => s.boxes[x].part.cmp(s.boxes[y].part) } }
+    out
+}
+
+pub fn State.crew(s: State, name: str) -> Option<Crew> { for c in s.crews() { if c.name == name { return .Some(c.clone()) } }; .None }
+
+/// How many of its parts are up.
+fn State.up_in(s: State, c: Crew) -> u64 { let n: u64 = 0; for i in c.parts { if alive(s.boxes[i].state) { n += 1 } }; n }
+
+/// How many did what they were for and ended well: those that another part waits for until they have finished.
+fn State.finished_in(s: State, c: Crew) -> u64 {
+    let n: u64 = 0
+    for i in c.parts {
+        let b = s.boxes[i]
+        if b.state != "exited" || !b.status.starts_with("Exited (0)") { continue }
+        let job = false
+        for j in c.parts { for w in s.boxes[j].needs { if w.when == "service_completed_successfully" && is_of(b.part, w.part) { job = true } } }
+        if job { n += 1 }
+    }
+    n
+}
+
+/// Whose log is being read: a container's ID, or "@" and the name of a project.
+fn State.reading(s: State) -> str { if !s.at.is_empty() || s.project.is_empty() { s.at.clone() } else { "@${s.project}" } }
+
+fn State.part_of(s: State, id: str) -> str { if s.box(id) is .Some(b) { b.part.clone() } else { id.clone() } }
+fn State.part_is_up(s: State, part: str) -> bool { for b in s.boxes { if b.project == s.project && b.part == part && alive(b.state) { return true } }; false }
+
+/// Asks for the logs of all its parts, as one.
+fn State.read_project(mut s: State) {
+    let .Some(c) = s.crew(s.project) else { return }
+    let ids: Vec<str> = []
+    for i in c.parts { ids.push(s.boxes[i].id.clone()) }
+    s.want_log = .Some("@${s.project}\n${std.text.join(ids, "\n")}")
+    s.log_asked = ids.clone()
+    s.log_going = ids
+}
+
+/// After a new list: the page of a project that has gone closes, and a new part's log is read too.
+fn State.recount_project(mut s: State) {
+    if s.project.is_empty() || !s.at.is_empty() { return }
+    let .Some(c) = s.crew(s.project) else { s.leave(); s.project = ""; return }
+    if s.busy.contains(s.reading()) { return }
+    for i in c.parts { if !s.log_asked.contains(s.boxes[i].id) { s.read_project(); return } }
+}
+
+/// `running` was measured just now. One of them whose log had ended has started again.
+fn State.catch_up(mut s: State, running: Vec<str>) {
+    if s.project.is_empty() || !s.at.is_empty() || s.busy.contains(s.reading()) { return }
+    for id in running { if s.log_asked.contains(id) && !s.log_going.contains(id) { s.read_project(); return } }
+}
+
+fn State.do_project(mut s: State, act: Act, name: str) {
+    let key = "@$name"
+    let .Some(c) = s.crew(name) else { return }
+    if s.away() || s.busy.contains(key) { return }
+    s.error = ""
+    s.busy.insert(key.clone(), act)
+    s.jobs.push(Job { act, id: key, name: name.clone(), body: std.json.encode(s.plan(c, act)) })
+}
+
+/// Who starts or stops, and in which order.
+fn State.plan(s: State, c: Crew, act: Act) -> Plan {
+    let level: Vec<u64> = []
+    for _ in c.parts { level.push(0) }
+    // Each round moves a part behind what it needs. Compose lets no circle through; here one would only end the rounds.
+    for _ in c.parts { for i in 0..c.parts.len() { for n in s.boxes[c.parts[i]].needs { for j in 0..c.parts.len() {
+        if j != i && is_of(s.boxes[c.parts[j]].part, n.part) && level[i] <= level[j] && level[j] + 1 < c.parts.len() { level[i] = level[j] + 1 }
+    } } } }
+    let levels: Vec<Vec<Member>> = []
+    for l in 0..c.parts.len() {
+        let now: Vec<Member> = []
+        for i in 0..c.parts.len() {
+            let b = s.boxes[c.parts[i]]
+            if level[i] != l || (act == .CrewStart && alive(b.state)) || (act == .CrewStop && !alive(b.state)) { continue }
+            let waits: Vec<Wait> = []
+            for n in b.needs { for j in c.parts { let o = s.boxes[j]; if o.id != b.id && is_of(o.part, n.part) && (n.when == "service_healthy" || n.when == "service_completed_successfully") { waits.push(Wait { id: o.id.clone(), name: o.part.clone(), when: n.when.clone() }) } } }
+            now.push(Member { id: b.id.clone(), name: b.part.clone(), waits })
+        }
+        if now.len() > 0 { levels.push(now) }
+    }
+    Plan { stop: act != .CrewStart, start: act != .CrewStop, levels }
+}
+
+/// Carries out a plan. Those of one level stop side by side, since each may take its ten seconds.
+fn run_crew(mut line: Line, at: Place, j: Job) needs { std.sys.Process, std.sys.Clock } fails { Trouble } {
+    let p: Plan = std.json.decode(j.body) catch { _ => fail Trouble { msg: "The plan makes no sense." } }
+    if p.stop {
+        let bad: Option<Trouble> = .None
+        let i = p.levels.len()
+        while i > 0 { i -= 1; if (try stop_level(mut line, at, p.levels[i])) is .Err(e) { bad = .Some(e.clone()) } }
+        if bad is .Some(e) { fail e.clone() }
+    }
+    if !p.start { return }
+    for level in p.levels { for m in level {
+        for w in m.waits { wait_for(mut line, w)? }
+        let _ = line.call("POST", "/containers/${m.id}/start") catch { e => fail Trouble { msg: "${m.name}: ${e.msg}", status: e.status } }
+    } }
+}
+
+fn stop_level(mut line: Line, at: Place, level: Vec<Member>) needs { std.sys.Process } fails { Trouble } {
+    let others = Vec.new_linear<Line>()
+    let bad: Option<Trouble> = .None
+    for i in 1..level.len() {
+        match try dial(at) {
+            .Ok(l) => { let l = move l; if (try l.send("POST", "/containers/${level[i].id}/stop", "")) is .Err(e) { bad = .Some(e.clone()) }; others.push_linear(move l) }
+            .Err(e) => { bad = .Some(e.clone()) }
+        }
+    }
+    if level.len() > 0 { if (try line.call("POST", "/containers/${level[0].id}/stop")) is .Err(e) { bad = .Some(Trouble { msg: "${level[0].name}: ${e.msg}", status: e.status }) } }
+    Vec.drain_with(move others) { move l => if (try l.answer()) is .Err(e) { bad = .Some(e.clone()) }; l.hang_up() }
+    if bad is .Some(e) { fail e.clone() }
+}
+
+/// Waits until a part is ready, or has done its work, as the compose file asks.
+fn wait_for(mut line: Line, w: Wait) needs { std.sys.Clock } fails { Trouble } {
+    while true {
+        let f: Facts = std.json.decode(line.call("GET", "/containers/${w.id}/json")?) catch { _ => fail Trouble { msg: "The engine's answer makes no sense." } }
+        if settled(w, f.State)? { return }
+        std.time.sleep(std.time.millis(200))
+    }
+}
+
+/// Whether the wait is over; fails when it would be in vain.
+fn settled(w: Wait, t: FactState) -> bool fails { Trouble } {
+    if w.when == "service_completed_successfully" {
+        if alive(t.Status) { return false }
+        if t.ExitCode != 0 { fail Trouble { msg: "${w.name} was to finish its work first, but ended with exit code ${t.ExitCode}." } }
+        return true
+    }
+    if !alive(t.Status) { fail Trouble { msg: "${w.name} ended with exit code ${t.ExitCode} before it was ready." } }
+    let .Some(h) = t.Health else { fail Trouble { msg: "${w.name} has no health check, so nobody can tell when it is ready." } }
+    if h.Status == "unhealthy" { fail Trouble { msg: "${w.name} is not healthy." } }
+    h.Status == "healthy"
+}
+
+/// Lines in the order of their times; those without one keep theirs.
+fn in_order(rows: Vec<LogRow>) -> Vec<LogRow> {
+    let order: Vec<u64> = []
+    for i in 0..rows.len() { order.push(i) }
+    order.sort_by { a, b => if rows[a].time == rows[b].time { a.cmp(b) } else { rows[a].time.cmp(rows[b].time) } }
+    let out: Vec<LogRow> = []
+    for i in order { out.push(rows[i].clone()) }
+    out
+}
+
+fn drop_line(mut lines: Vec<Line>, i: u64) needs { std.sys.Process } { match try lines.remove(i) { .Ok(l) => l.hang_up(), .Err(_) => () } }
+
+/// Reads the logs of several containers as one until something else is wanted, and says what. `wish` is "@", a name, and an ID on each further line.
+fn read_together(r: Reader, wish: str) -> Option<str> needs { Win, Unix, std.sys.Process, std.sys.Clock } {
+    let ids = wish.split("\n")
+    let key = ids[0].clone()
+    let lines = Vec.new_linear<Line>()
+    let names: Vec<str> = []
+    // All are asked before the first answer is awaited, as each takes a moment to connect.
+    for i in 1..ids.len() {
+        let gone = true
+        match try dial(r.post.at) { .Err(_) => (), .Ok(l) => {
+            let l = move l
+            let ask = "/containers/${ids[i]}/logs?stdout=1&stderr=1&follow=1&timestamps=1&tail=${std.num.max(TOGETHER / (ids.len() - 1), 200)}"
+            if (try l.send("GET", ask, "")).is_ok() { lines.push_linear(move l); names.push(ids[i].clone()); gone = false } else { l.hang_up() }
+        } }
+        if gone { r.post.tell(.LogGone { id: key.clone(), one: ids[i].clone() }) }
+    }
+    let i: u64 = 0
+    while i < lines.len() { if (try lines[i].begun()) is .Err(_) { drop_line(mut lines, i); r.post.tell(.LogGone { id: key.clone(), one: names.remove(i) ?? "" }) } else { i += 1 } }
+    let next: Option<str> = .None
+    // What was logged before is shown at once and in order, so it is gathered first.
+    let (first, held): (bool, Vec<LogRow>) = (true, [])
+    let since = std.sys.Clock.now()
+    while true {
+        let rows: Vec<LogRow> = []
+        let each = std.num.max(100 / std.num.max(lines.len(), 1), 5)
+        let i: u64 = 0
+        while i < lines.len() {
+            let over = (try lines[i].wait_more(each)).is_err()
+            for x in lines[i].rows(over, true) { rows.push(LogRow { text: x.text.clone(), err: x.err, time: x.time.clone(), who: names[i].clone() }) }
+            if over { drop_line(mut lines, i); r.post.tell(.LogGone { id: key.clone(), one: names.remove(i) ?? "" }) } else { i += 1 }
+        }
+        let quiet = rows.len() == 0
+        for x in rows { held.push(x.clone()) }
+        if first && (quiet || std.sys.Clock.now() - since > 3_000_000_000) { first = false; r.post.tell(.LogStart { id: key.clone() }) }
+        if !first && held.len() > 0 { r.post.tell(.LogRows { id: key.clone(), rows: in_order(held) }); held = [] }
+        if r.wanted.try_recv() is .Ok(other) { next = .Some(other.clone()); break }
+        if lines.len() == 0 && !first { r.post.tell(.LogEnd { id: key.clone() }); next = .Some(r.wanted.recv() catch { _ => break }); break }
+    }
+    Vec.drain_with(move lines) { move l => l.hang_up() }
+    next
+}
+
+/// "2 of 3 running, 1 finished", or what it is being asked to do.
+fn State.crew_text(s: State, c: Crew) -> str {
+    match s.busy.lookup("@${c.name}") {
+        .Some(.CrewStart) => "Starting", .Some(.CrewStop) => "Stopping", .Some(_) => "Restarting"
+        .None => {
+            let (up, done) = (s.up_in(c), s.finished_in(c))
+            if up == 0 { return "Stopped" }
+            let of = c.parts.len() - done
+            "${if up == of { if up == 1 { "Running" } else { "All $up running" } } else { "$up of $of running" }}${if done > 0 { ", $done finished" } else { "" }}"
+        }
+    }
+}
+
+fn projects(s: State, k: Look, mut v: ui.View<Msg>) {
+    let all = s.crews()
+    v.row("head", ui.Box { align: .Center, gap: 12.0, h: .Fixed { pt: 36.0 } }) { mut v =>
+        line(mut v, "title", "Projects", .Hug, 20.0, ui.FACE_SEMIBOLD, k.ink)
+        let up: u64 = 0
+        for c in all { if s.up_in(c) > 0 { up += 1 } }
+        line(mut v, "sum", if all.len() > 0 { "$up running, ${all.len() - up} stopped" } else { "" }, .Fill, 12.5, ui.FACE_REGULAR, k.faint)
+    }
+    if !s.error.is_empty() { trouble(s, k, mut v) }
+    if s.link != .Up || !s.listed { nothing(mut v, k, if s.link == .Down { s.absent() } else { "Asking the engine" }, s.why); return }
+    if all.len() == 0 { nothing(mut v, k, "No projects yet", "A project is a group of containers that work together, such as a shop and its database, written down in one compose file. To start one, type \"bctl compose up -d\" in the folder of that file."); return }
+    v.spacer("air", .Fill, .Fixed { pt: 14.0 })
+    v.scroll("rows", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets { bottom: 20.0 } }) { mut v => for c in all { card(s, k, c, mut v) } }
+}
+
+fn card(s: State, k: Look, c: Crew, mut v: ui.View<Msg>) {
+    let frame = v.style(ui.Style { border_w: 1.0, border: .Some(k.rule), radius: 8.0 })
+    v.col(c.name, ui.Box { pad: ui.Insets.xy(8.0, 8.0), style: frame }) { mut v =>
+        let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(wash(k, 0.06)), focus_for: v.scope_id().child("top") })
+        v.row("top", ui.Box { align: .Center, gap: 12.0, h: .Fixed { pt: 44.0 }, pad: ui.Insets { left: 8.0, right: 8.0 }, style: st }) { mut v =>
+            v.on_click(.EnterProject { name: c.name.clone() })
+            line(mut v, "name", c.name, .Hug, 15.0, ui.FACE_SEMIBOLD, k.ink)
+            line(mut v, "how", s.crew_text(c), .Hug, 12.5, ui.FACE_REGULAR, k.soft)
+            line(mut v, "folder", if room_w(v) >= 690.0 { c.folder } else { "" }, .Fill, 12.5, ui.FACE_REGULAR, k.faint)
+            action(mut v, k, "open", "Logs", .Quiet, .EnterProject { name: c.name.clone() })
+            powers(s, k, c, mut v)
+        }
+        for i in c.parts { part(s, k, s.boxes[i], mut v) }
+    }
+}
+
+/// The buttons that are for the whole project.
+fn powers(s: State, k: Look, c: Crew, mut v: ui.View<Msg>) {
+    if s.busy.contains("@${c.name}") { ui.kit.spinner(mut v, "wait", 14.0, k.soft); return }
+    if s.link != .Up { return }
+    let up = s.up_in(c)
+    if up > 0 { action(mut v, k, "restart", "Restart", .Quiet, .DoProject { act: .CrewRestart, name: c.name.clone() }) }
+    if up == 0 || up + s.finished_in(c) < c.parts.len() { action(mut v, k, "start", if up == 0 { "Start" } else { "Start the rest" }, .Quiet, .DoProject { act: .CrewStart, name: c.name.clone() }) }
+    if up > 0 { action(mut v, k, "stop", "Stop", .Quiet, .DoProject { act: .CrewStop, name: c.name.clone() }) }
+}
+
+/// A container as a part of its project: the same row as on the Containers page, under its name in the compose file.
+fn part(s: State, k: Look, b: Box, mut v: ui.View<Msg>) {
+    let c = b.clone()
+    if !b.part.is_empty() { c.name = b.part.clone() }
+    row(s, k, c, mut v)
+}
+
+/// What the parts take of a project's page; the log has the rest.
+fn parts_h(s: State, h: f32) -> f32 {
+    let .Some(c) = s.crew(s.project) else { return 0.0 }
+    let most: u64 = if h >= 640.0 { 5 } else { 2 }
+    // Half a row more says that there are others below.
+    PARTS_GAP + if c.parts.len() > most { (most.to_f32() + 0.5) * ROW_H } else { c.parts.len().to_f32() * ROW_H }
+}
+
+/// One project: its parts, and below them what they print, as one log.
+fn project(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(c) = s.crew(s.project) else { return }
+    let up = s.up_in(c)
+    v.row("top", ui.Box { align: .Center, gap: 10.0, h: .Fixed { pt: 36.0 } }) { mut v =>
+        tool(mut v, k, "back", "chevron.left", "Back to all projects", k.soft, .LeaveProject)
+        line(mut v, "name", c.name, .Hug, 20.0, ui.FACE_SEMIBOLD, k.ink)
+        line(mut v, "what", "${s.crew_text(c)}${if c.folder.is_empty() { "" } else { ", from ${c.folder}" }}", .Fill, 12.5, ui.FACE_REGULAR, k.faint)
+        powers(s, k, c, mut v)
+    }
+    notice(s, k, mut v)
+    v.spacer("air", .Fill, .Fixed { pt: PARTS_GAP })
+    v.scroll("parts", ui.Box { h: .Fixed { pt: parts_h(s, v.vp().h) - PARTS_GAP } }) { mut v => for i in c.parts { part(s, k, s.boxes[i], mut v) } }
+    v.row("bar", ui.Box { align: .Center, gap: 10.0, h: .Fixed { pt: 56.0 } }) { mut v =>
+        line(mut v, "title", "What they print", .Fill, 14.0, ui.FACE_SEMIBOLD, k.ink)
+        entry(mut v, k, "find", "Search, or a part's name", s.log_find, .Fixed { pt: 220.0 }) { move change => .Type { field: .LogFind, change } }
+        if !s.log_follow { action(mut v, k, "newest", "Go to newest", .Quiet, .Follow { on: true }) }
+        if s.hits.len() > 0 { action(mut v, k, "copy", if s.log_find.value.is_empty() { "Copy all" } else { "Copy matches" }, .Quiet, .CopyLog) }
+    }
+    log_view(s, k, up > 0, mut v)
+}
+
+fn member(id: str, project: str, part: str, state: str, needs: str) -> Listed {
+    let l = sample(id, "$project-$part-1", state)
+    for p in [(PROJECT_LABEL, project.clone()), ("com.docker.compose.service", part.clone()), (NEEDS_LABEL, needs.clone()), (DIR_LABEL, "/home/me/$project")] { l.Labels.insert(p.0.clone(), p.1.clone()) }
+    l
+}
+
+fn shop(state: str) -> Vec<Listed> {
+    [member("w1", "shop", "web", state, "db:service_healthy:false,seed:service_completed_successfully:false"), member("s1", "shop", "seed", "exited", "db:service_healthy:false"), sample("x1", "alone", "running"), member("d1", "shop", "db", state, ""), member("b1", "blog", "site", "exited", "")]
+}
+
+test "containers are grouped by project, and others are left out" {
+    let s = State { link: .Up }
+    s.hear(.Boxes { list: shop("running") })
+    let all = s.crews()
+    assert all.len() == 2 && all[0].name == "blog" && all[1].name == "shop" && all[1].folder == "/home/me/shop"
+    let names: Vec<str> = []
+    for i in all[1].parts { names.push(s.boxes[i].part.clone()) }
+    assert names == ["db", "seed", "web"] && s.crew_text(all[1]) == "2 of 3 running" && s.crew_text(all[0]) == "Stopped"
+    // The one that fills the database has ended because it is done, unless it failed.
+    let list = shop("running")
+    list[1].Status = "Exited (0) 2 minutes ago"
+    s.hear(.Boxes { list: list.clone() })
+    assert s.crew_text(s.crews()[1]) == "All 2 running, 1 finished"
+    list[1].Status = "Exited (1) 2 minutes ago"
+    s.hear(.Boxes { list })
+    assert s.crew_text(s.crews()[1]) == "2 of 3 running"
+    let once = member("o1", "shop", "web", "running", "")
+    once.Labels.insert("com.docker.compose.oneoff", "True")
+    assert place_in_project(once.Labels) == ("", "")
+    once.Labels.insert("com.docker.compose.oneoff", "False")
+    once.Labels.insert("com.docker.compose.container-number", "2")
+    assert place_in_project(once.Labels) == ("shop", "web 2") && is_of("web 2", "web") && !is_of("website", "web")
+}
+
+test "a project starts with what the others need, and stops the other way round" {
+    let s = State { link: .Up }
+    let c = ui.Cmds.new<Msg>()
+    s.hear(.Boxes { list: shop("exited") })
+    update(mut s, .DoProject { act: .CrewStart, name: "shop" }, mut c)
+    // A second click while it starts does nothing.
+    update(mut s, .DoProject { act: .CrewStop, name: "shop" }, mut c)
+    assert s.jobs.len() == 1 && s.jobs[0].act == .CrewStart && s.jobs[0].id == "@shop"
+    let p: Plan = std.json.decode(s.jobs[0].body)?
+    assert p.start && !p.stop && p.levels.len() == 3 && p.levels[0][0].id == "d1" && p.levels[1][0].id == "s1" && p.levels[2][0].id == "w1"
+    assert p.levels[2][0].waits.len() == 2 && p.levels[2][0].waits[0].id == "d1" && p.levels[2][0].waits[1].when == "service_completed_successfully"
+    s.hear(.Done { id: "@shop", name: "shop", act: .CrewStart, error: .Some("db: port 80 is in use") })
+    assert s.error == "Could not start shop: db: port 80 is in use" && !s.busy.contains("@shop")
+    // Only what runs is stopped, and only what does not is started.
+    s.hear(.Boxes { list: shop("running") })
+    let .Some(crew) = s.crew("shop") else { assert false; return }
+    assert s.plan(crew, .CrewStop).levels.len() == 2 && s.plan(crew, .CrewStart).levels.len() == 1 && s.plan(crew, .CrewRestart).levels.len() == 3
+}
+
+test "parts that need each other do not keep the app busy for ever" {
+    let s = State { link: .Up }
+    s.hear(.Boxes { list: [member("a1", "x", "a", "exited", "b:service_started:false"), member("b1", "x", "b", "exited", "a:service_started:false")] })
+    let .Some(crew) = s.crew("x") else { assert false; return }
+    let n: u64 = 0
+    for l in s.plan(crew, .CrewStart).levels { n += l.len() }
+    assert n == 2
+}
+
+test "the wait for a part ends when it is ready, and when it never will be" {
+    let w = Wait { id: "d1", name: "db", when: "service_healthy" }
+    assert !settled(w, FactState { Status: "running", Health: .Some(FactHealth { Status: "starting" }) })?
+    assert settled(w, FactState { Status: "running", Health: .Some(FactHealth { Status: "healthy" }) })?
+    assert (try settled(w, FactState { Status: "running", Health: .Some(FactHealth { Status: "unhealthy" }) })).is_err()
+    assert (try settled(w, FactState { Status: "exited", ExitCode: 1 })).is_err() && (try settled(w, FactState { Status: "running" })).is_err()
+    w.when = "service_completed_successfully"
+    assert !settled(w, FactState { Status: "running" })? && settled(w, FactState { Status: "exited" })? && (try settled(w, FactState { Status: "exited", ExitCode: 3 })).is_err()
+}
+
+test "the logs of a project are one log, in order, with the part's name" {
+    let s = State { link: .Up, page: .Projects }
+    let c = ui.Cmds.new<Msg>()
+    s.hear(.Boxes { list: shop("running") })
+    update(mut s, .EnterProject { name: "shop" }, mut c)
+    assert s.want_log == .Some("@shop\nd1\ns1\nw1")
+    let rows = in_order([LogRow { text: "two", time: "2027-01-01T10:00:00.52", who: "w1" }, LogRow { text: "one", time: "2027-01-01T10:00:00.5", who: "d1" }, LogRow { text: "three", time: "2027-01-01T10:00:00.52", who: "w1" }])
+    assert rows[0].text == "one" && rows[1].text == "two" && rows[2].text == "three"
+    s.hear(.LogStart { id: "@shop" })
+    s.hear(.LogRows { id: "@shop", rows })
+    s.hear(.LogRows { id: "w1", rows: [LogRow { text: "not asked for" }] })
+    assert s.log.len() == 3 && s.log[0].who == "db" && s.log[1].who == "web"
+    s.log_find.set("db")
+    s.hits = []
+    s.note_hits(0)
+    assert s.hits == [0]
+    update(mut s, .CopyLog, mut c)
+    assert s.copy == "db | one\r\n"
+}
+
+test "a part that starts again or is new is read again, one that has ended is not" {
+    let s = State { link: .Up, page: .Projects }
+    let c = ui.Cmds.new<Msg>()
+    s.hear(.Boxes { list: shop("running") })
+    update(mut s, .EnterProject { name: "shop" }, mut c)
+    s.want_log = .None
+    s.hear(.LogGone { id: "@shop", one: "w1" })
+    s.hear(.LogGone { id: "@shop", one: "s1" })
+    s.hear(.Boxes { list: shop("running") })
+    s.hear(.Loads { now: Loads { time_ns: 1, cpus: 4, containers: [Load { id: "d1", cpu_ns: 0, memory: 5, limit: 9, pids: 1 }] } })
+    assert s.want_log.is_none()
+    s.hear(.Loads { now: Loads { time_ns: 2, cpus: 4, containers: [Load { id: "w1", cpu_ns: 0, memory: 5, limit: 9, pids: 1 }] } })
+    assert s.want_log.is_some()
+    s.want_log = .None
+    let more = shop("running")
+    more.push(member("m1", "shop", "mail", "running", ""))
+    s.hear(.Boxes { list: more })
+    assert s.want_log == .Some("@shop\nd1\nm1\ns1\nw1")
+}
+
+test "a part leads back to its project, Esc to all of them, and a project that has gone closes" {
+    let s = State { link: .Up, page: .Projects }
+    let c = ui.Cmds.new<Msg>()
+    s.hear(.Boxes { list: shop("running") })
+    let w = ui.Scene.open<Msg>(2048, 1180.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let card = ui.key("root").child("all").child("main").child("rows").child("shop")
+    w.input_with(mut s, .Activate { id: card.child("top").child("stop") }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.jobs.len() == 1 && s.jobs[0].act == .CrewStop && s.project.is_empty()
+    w.input_with(mut s, .Activate { id: card.child("top") }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.project == "shop"
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("all").child("main").child("parts").child("w1") }, draw, { mut s, move m, move c => { update(mut s, move m, mut c); move c } })
+    assert s.at == "w1" && s.want_log == .Some("w1")
+    update(mut s, .Clear, mut c)
+    assert s.at.is_empty() && s.project == "shop" && (s.want_log ?? "").starts_with("@shop")
+    update(mut s, .Clear, mut c)
+    assert s.project.is_empty() && s.page == .Projects && s.want_log == .Some("")
+    update(mut s, .EnterProject { name: "shop" }, mut c)
+    s.hear(.Boxes { list: [sample("x1", "alone", "running")] })
+    assert s.project.is_empty() && s.want_log == .Some("")
+}
+
+test "a project draws in a small window and in a large one, with many parts" {
+    let s = State { link: .Up, page: .Projects }
+    let c = ui.Cmds.new<Msg>()
+    let list = shop("running")
+    for i in 0..30 { list.push(member("n$i", "shop", "a-part-with-a-long-name-$i", "running", "")) }
+    s.hear(.Boxes { list })
+    for inside in [false, true] { for size in [(300.0f32, 200.0f32), (760.0, 460.0), (1180.0, 700.0), (3800.0, 2100.0)] {
+        if inside { update(mut s, .EnterProject { name: "shop" }, mut c); s.hear(.LogStart { id: "@shop" }); s.hear(.LogRows { id: "@shop", rows: [LogRow { text: "hello", who: "w1" }] }) }
+        let w = ui.Scene.open<Msg>(8192, size.0, size.1)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    } }
+}

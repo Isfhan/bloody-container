@@ -18,7 +18,7 @@ If you use an option we do not have, you get an error. It is never quietly ignor
 | `kill` | works | `-s SIGNAL` |
 | `rm` | works | `-f` |
 | `ps`, `container ls` | works | `-a`, `-q`; no `--filter` or `--format` |
-| `logs` | works | `-f`, `-n` or `--tail`; no `--since` or `-t` |
+| `logs` | works | `-f`, `-t`, `-n` or `--tail`; no `--since` |
 | `exec` | works | `-i`, `-t`, `-u`, `-w`, `-e`; no `-d`, though the API has it |
 | `attach` | works | for containers with `-t` or `-i`; no Ctrl-P Ctrl-Q to leave |
 | `cp` | works | `-` stands for a tar on stdin or stdout; for a path in a volume the container must be running |
@@ -86,7 +86,7 @@ If your file uses something we do not support, `bctl compose` stops and names it
 These work as in Docker:
 
 `-d` `--rm` `-i` `-t` `--name` `-e` `-v` `--mount` `-p` `-w` `-u` `-m` `--cpus` `--pids-limit` `--network` `--hostname`
-`--network-alias` `--ip` `--add-host` `--stop-signal` `--health-cmd` `--no-healthcheck`
+`--network-alias` `--ip` `--add-host` `--stop-signal` `--stop-timeout` `--health-cmd` `--no-healthcheck`
 `--entrypoint` `--read-only` `--privileged` `--cap-add` `--cap-drop` `--security-opt no-new-privileges` `-l` `--restart`
 
 With small differences:

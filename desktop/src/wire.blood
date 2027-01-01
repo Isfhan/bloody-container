@@ -113,6 +113,11 @@ fn Line.send(mut l: Line, method: str, path: str, body: str) fails { Trouble } {
 /// One request and its answer; the connection stays open for the next.
 pub fn Line.call(mut l: Line, method: str, path: str, body: str = "") -> str fails { Trouble } {
     l.send(method, path, body)?
+    l.answer()?
+}
+
+/// The answer to what was sent.
+fn Line.answer(mut l: Line) -> str fails { Trouble } {
     let h = l.head()?
     // Such an answer has no length: it ends when the connection does.
     if l.over && h.size == 0 { while (try l.fill()).is_ok() {}; h.size = l.held.len() }
@@ -132,6 +137,11 @@ fn refused(text: str, status: u32) -> Trouble {
 /// Starts an answer that goes on until either side closes; read it with `next`, `rows` or `take`.
 pub fn Line.follow(mut l: Line, path: str, method: str = "GET", body: str = "") fails { Trouble } {
     l.send(method, path, body)?
+    l.begun()?
+}
+
+/// Waits until the answer to what was sent begins.
+fn Line.begun(mut l: Line) fails { Trouble } {
     let h = l.head()?
     if h.status != 200 && h.status != 101 {
         while l.held.len() < h.size { l.fill()? }
@@ -150,13 +160,21 @@ pub fn Line.take(mut l: Line) -> Vec<u8> {
 
 pub fn Line.give(mut l: Line, bytes: [u8]) fails { Trouble } { l.child.write_all(bytes) catch { e => fail Trouble { msg: "Cannot reach the engine: $e" } } }
 
-/// The whole log lines that have arrived; with `all`, the start of the last one too.
-pub fn Line.rows(mut l: Line, all: bool = false) -> Vec<LogRow> {
-    if !l.raw { return l.frames() }
+/// The time in front of a line that was asked for with its time, and where the line itself begins.
+fn stamp_of(b: [u8]) -> (str, u64) {
+    // 2027-01-01T10:00:00.123456789Z
+    if b.len < 21 || b[4] != '-' || b[10] != 'T' { return ("", 0) }
+    for i in 19..std.num.min(b.len, 36) { if b[i] == ' ' && b[i - 1] == 'Z' { return (std.text.from_utf8_lossy(b[0..i - 1]), i + 1) } }
+    ("", 0)
+}
+
+/// The whole log lines that have arrived; with `all`, the start of the last one too. `timed` if they were asked for with their times.
+pub fn Line.rows(mut l: Line, all: bool = false, timed: bool = false) -> Vec<LogRow> {
+    if !l.raw { return l.frames(timed) }
     let out: Vec<LogRow> = []
     let from: u64 = 0
     let held = l.held.view_of()
-    for i in 0..held.len() { if held[i] == '\n' { out.push(LogRow { text: plain(shown_of(std.text.from_utf8_lossy(held[from..i]))) }); from = i + 1 } }
+    for i in 0..held.len() { if held[i] == '\n' { let (time, skip) = if timed { stamp_of(held[from..i]) } else { ("", 0u64) }; out.push(LogRow { text: plain(shown_of(std.text.from_utf8_lossy(held[from + skip..i]))), time }); from = i + 1 } }
     if all && from < held.len() { out.push(LogRow { text: plain(shown_of(std.text.from_utf8_lossy(held[from..held.len()]))) }); from = held.len() }
     l.held.consume(from)
     out
@@ -179,13 +197,14 @@ fn shown_of(s: str) -> str {
 
 /// The whole log lines that have arrived. Docker frames each with its stream, 1 or 2, three
 /// zeros and a length.
-fn Line.frames(mut l: Line) -> Vec<LogRow> {
+fn Line.frames(mut l: Line, timed: bool) -> Vec<LogRow> {
     let out: Vec<LogRow> = []
     while l.held.len() >= 8 {
         let h = l.held.view_of()
         let n = h[4].to_u64() * 16777216 + h[5].to_u64() * 65536 + h[6].to_u64() * 256 + h[7].to_u64()
         if h.len() < 8 + n { break }
-        out.push(LogRow { err: h[0] == 2, text: framed(h[8..8 + n]) })
+        let (time, skip) = if timed { stamp_of(h[8..8 + n]) } else { ("", 0u64) }
+        out.push(LogRow { err: h[0] == 2, text: framed(h[8 + skip..8 + n]), time })
         l.held.consume(8 + n)
     }
     out
@@ -194,6 +213,12 @@ fn Line.frames(mut l: Line) -> Vec<LogRow> {
 test "a line drawn over itself shows its last form, in a frame too" {
     assert framed(b"10%\r50%\r100%\n") == "100%" && framed(b"windows\r\n") == "windows" && framed(b"\n").is_empty()
     assert shown_of("10%\r50%\r100%\r") == "100%" && shown_of("plain") == "plain" && shown_of("\r").is_empty()
+}
+
+test "a line's time is taken off, and only where there is one" {
+    assert stamp_of(b"2027-01-01T10:00:00.5Z hello") == ("2027-01-01T10:00:00.5", 23)
+    assert stamp_of(b"2027-01-01T10:00:00Z ") == ("2027-01-01T10:00:00", 21)
+    assert stamp_of(b"hello") == ("", 0) && stamp_of(b"a line that is longer than a time is") == ("", 0)
 }
 
 test "what wsl.exe says is UTF-16" {

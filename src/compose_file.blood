@@ -482,7 +482,7 @@ fn Reader.service(r: Reader, name: str, n: Node) -> Service needs { Kernel, std.
             "tty" => { q.tty = yes_of(v, w)? }
             "stdin_open" => { q.interactive = yes_of(v, w)? }
             "stop_signal" => { q.stop_signal = text_of(v, w)? }
-            "stop_grace_period" => { s.grace_secs = (parse_span(text_of(v, w)?)? + 999) / 1000 }
+            "stop_grace_period" => { s.grace_secs = (parse_span(text_of(v, w)?)? + 999) / 1000; q.stop_secs = s.grace_secs }
             "profiles" => { s.profiles = texts_of(v, w)? }
             "pull_policy" => {
                 s.pull = text_of(v, w)?

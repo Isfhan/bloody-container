@@ -57,7 +57,7 @@ fn stop_engine(badge: str, boss: i32) needs { Kernel, std.sys.Host } fails { Oop
         if !c.state.is_up() { continue }
         let pid = do_fork()?
         if pid == 0 {
-            if (try stop_container(c.spec.id, 10)) is .Ok(_) { if exists(home_of(c.spec.id)) { let _ = try write_file(stop_note(c.spec.id), "engine") } }
+            if (try stop_container(c.spec.id, .Some(10))) is .Ok(_) { if exists(home_of(c.spec.id)) { let _ = try write_file(stop_note(c.spec.id), "engine") } }
             Kernel.exit_now(0)
         }
         hands.push(pid)
@@ -340,7 +340,7 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
             "json" => reply(c, 200, container_json(k)),
             "start" => { if k.state.is_up() { reply(c, 304, "") } else { start_detached(id)?; reply(c, 204, "") } }
             "stop" | "restart" => {
-                let _ = stop_container(id, std.num.parse_u64(c.query.lookup("t") ?? "10") ?? 10)?
+                let _ = stop_container(id, if c.query.lookup("t") is .Some(t) { .Some(std.num.parse_u64(t) ?? 10) } else { .None })?
                 if last == "restart" { start_detached(id)? }
                 reply(c, 204, "")
             }
@@ -356,7 +356,7 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
                 let last: Option<u64> = if tail == "all" || tail.is_empty() { .None } else { .Some(std.num.parse_u64(tail) ?? fail no(400, "tail must be a number or \"all\"")) }
                 open_reply(mut c, if k.spec.tty { "application/vnd.docker.raw-stream" } else { "application/vnd.docker.multiplexed-stream" })
                 read_logs(id, Wanted { follow: flag(c, "follow"), last, reader: c.fd }, { l =>
-                    let bytes = std.bytes.of_str(l.log)
+                    let bytes = std.bytes.of_str(if flag(c, "timestamps") { "${l.time} ${l.log}" } else { l.log.clone() })
                     if flag(c, l.stream) { let _ = if k.spec.tty { try write_all(c.fd, bytes) } else { try write_all(c.fd, frame(l.stream, bytes)) } }
                 })?
             }
@@ -893,6 +893,7 @@ struct CreateBody {
     host_config: Option<HostConfig> = .None
     healthcheck: Option<HealthConfig> = .None
     stop_signal: Option<str> = .None
+    stop_timeout: Option<i64> = .None
     networking_config: Option<NetworkingBody> = .None
 }
 
@@ -926,6 +927,7 @@ fn api_create(c: Call) needs { Kernel, std.sys.Host } fails { Http, Oops } {
     r.extra_hosts = h.extra_hosts.clone() ?? []
     r.health = b.healthcheck.clone()
     r.stop_signal = b.stop_signal.clone() ?? ""
+    if b.stop_timeout is .Some(n) { if n >= 0 { r.stop_secs = n.to_u64() } }
     r.auto_remove = h.auto_remove ?? false
     r.read_only = h.readonly_rootfs ?? false
     r.privileged = h.privileged ?? false
@@ -977,7 +979,7 @@ fn container_list(all: bool, want: Vec<(str, str)>) -> Vec<Row> needs { Kernel, 
 }
 
 @derive(std.Json) struct StateInfo { Status: str, Running: bool, Paused: bool, Restarting: bool, OOMKilled: bool, Dead: bool, Pid: i32, ExitCode: i32, Error: str, StartedAt: str, FinishedAt: str, @std.Json(omit_empty: true) Health: Option<HealthState> = .None }
-@derive(std.Json) struct RunInfo { Hostname: str, User: str, Env: Vec<str>, Cmd: Vec<str>, Image: str, WorkingDir: str, Labels: Map<str, str>, Tty: bool, OpenStdin: bool, @std.Json(omit_empty: true) Healthcheck: Option<HealthConfig> = .None }
+@derive(std.Json) struct RunInfo { Hostname: str, User: str, Env: Vec<str>, Cmd: Vec<str>, Image: str, WorkingDir: str, Labels: Map<str, str>, Tty: bool, OpenStdin: bool, StopTimeout: u64, @std.Json(omit_empty: true) Healthcheck: Option<HealthConfig> = .None }
 @derive(std.Json) struct HostInfo { NetworkMode: str, Memory: u64, NanoCpus: u64, PidsLimit: u64, ReadonlyRootfs: bool, Privileged: bool, AutoRemove: bool, Binds: Vec<str>, RestartPolicy: PolicyInfo, ExtraHosts: Vec<str> }
 @derive(std.Json) struct PolicyInfo { Name: str, MaximumRetryCount: u64 }
 @derive(std.Json) struct MountInfo { Type: str, Name: str, Source: str, Destination: str, RW: bool }
@@ -1025,7 +1027,7 @@ pub fn container_json(c: Container) -> str needs { Kernel, std.sys.Host } {
             RestartPolicy: PolicyInfo { Name: s.restart.when.clone(), MaximumRetryCount: s.restart.most }, ExtraHosts: s.extra_hosts.clone(),
         },
         Mounts: mounts,
-        Config: RunInfo { Hostname: s.hostname.clone(), User: s.user.clone(), Env: s.env.clone(), Cmd: s.argv.clone(), Image: s.image.clone(), WorkingDir: s.cwd.clone(), Labels: s.labels.clone(), Tty: s.tty, OpenStdin: s.interactive, Healthcheck: if s.health.clone() is .Some(h) { .Some(health_config(h)) } else { .None } },
+        Config: RunInfo { Hostname: s.hostname.clone(), User: s.user.clone(), Env: s.env.clone(), Cmd: s.argv.clone(), Image: s.image.clone(), WorkingDir: s.cwd.clone(), Labels: s.labels.clone(), Tty: s.tty, OpenStdin: s.interactive, StopTimeout: s.stop_secs, Healthcheck: if s.health.clone() is .Some(h) { .Some(health_config(h)) } else { .None } },
         NetworkSettings: NetSettings { Networks: nets, Ports: ports },
     })
 }

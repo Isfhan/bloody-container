@@ -1,4 +1,4 @@
-<p align="center"><a href="https://isfhan.github.io/bloody-container/"><img src="docs/images/hero.png" alt="Bloody Container: run your apps in containers, with the commands you know from Docker. The desktop app shows six containers."></a></p>
+<p align="center"><a href="https://isfhan.github.io/bloody-container/"><img src="docs/images/hero.png" alt="Bloody Container: run your apps in containers, with the commands you know from Docker. The desktop app shows what runs."></a></p>
 
 <h1 align="center">Bloody Container</h1>
 
@@ -39,6 +39,7 @@ If you know Docker, you know this already: type `bctl` where you would type `doc
 |:---|:---|
 | ![A terminal inside a container](docs/images/terminal.png)<br>**A terminal in every container.** Click one and start typing. | ![The log of a container](docs/images/logs.png)<br>**Logs that keep up.** Follow, search and copy them. |
 | ![The form that runs an image](docs/images/run.png)<br>**Run an image from a form.** It shows you the command that does the same. | ![The Clean up screen](docs/images/cleanup.png)<br>**See what takes up space.** It asks before it deletes anything. |
+| ![The Projects screen](docs/images/projects.png)<br>**Whole projects at once.** Start or stop everything in a compose file with one click. | ![One project and its log](docs/images/project.png)<br>**One log for all its parts.** See who said what, in order. |
 
 ## How the parts fit
 
@@ -282,14 +283,14 @@ The Linux that each needs on Windows is not counted. The scripts are in [`tools/
 | **Compose** | `up`, `down`, `ps`, `logs`, `exec`, `build` and more, for [most compose files](docs/docker-commands.md#compose-files) |
 | **Storage and limits** | Volumes, shared folders, and limits on memory, processor and number of processes |
 | **Protection** | Containers get the same limited rights and system calls as in Docker by default |
-| **The app** | Containers, terminals, logs, live numbers, images, volumes and cleaning up |
+| **The app** | Containers, compose projects, terminals, logs, live numbers, images, volumes and cleaning up |
 
 ### Missing
 
 - **Running without administrator rights.** It always needs `sudo`.
 - **Extra protection** from user namespaces, AppArmor and SELinux.
 - **Containers on a Mac** have not been tried on a real one yet.
-- **A tray icon**, and networks and compose projects in the app.
+- **A tray icon**, and a page for networks in the app.
 - **IPv6, Swarm**, and a DNS server for container names. Names are in each container's `/etc/hosts` file instead.
 - **Registry proxies**, and some rare file details in images: device files, file capabilities and other extended attributes.
 

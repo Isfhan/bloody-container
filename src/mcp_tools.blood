@@ -165,7 +165,7 @@ fn do_tool(name: str, raw: str, l: Leave) -> str needs { Kernel, std.sys.Host, s
         "stop_container" | "restart_container" => {
             let q = asked<StopAsked>(raw)?
             let c = find_container(q.name)?
-            let _ = stop_container(c.spec.id, std.num.min(q.seconds, 300))?
+            let _ = stop_container(c.spec.id, .Some(std.num.min(q.seconds, 300)))?
             if name == "restart_container" { start_detached(c.spec.id)? }
             // One made with --rm is gone by now.
             if !exists(home_of(c.spec.id)) { std.json.encode(RunGiven { id: c.spec.id.clone(), name: c.spec.name.clone(), state: "removed" }) } else { how_it_is(c.spec.id, false)? }

@@ -16,6 +16,17 @@ until you scroll up. You can search the log and copy it.
 
 ![The log of one container](images/logs.png)
 
+**Projects.** A project is a group of containers that work together, such as a website and its database, written down in one
+[compose file](docker-commands.md#compose-files). See every project with its parts, and start, stop or restart all of it with one click. Parts that others need start
+first and stop last, and the app waits until they are ready, if the compose file asks for that.
+
+![The Projects screen](images/projects.png)
+
+Click a project to read what all its parts print, as one log in the order of time. Type the name of a part in the search field to see only its lines, or click the part for its own page.
+To put a new project here, type `bctl compose up -d` in the folder of its compose file. After you change that file, type it again: the app starts the containers that are there and does not read the file.
+
+![One project and its log](images/project.png)
+
 **Images.** An image is what a container is started from. See the ones you have, get new ones, and run one by filling in a form. The form shows
 the `bctl` command that does the same, so you learn the commands as you go.
 
@@ -42,7 +53,7 @@ Stopping the engine stops your containers first. Those that you set to start by 
 
 The app asks before it deletes anything. If the engine refuses something, you see its reason.
 
-Not there yet: networks and compose projects, and a tray icon.
+Not there yet: a page for networks, and a tray icon.
 
 ## Start it
 

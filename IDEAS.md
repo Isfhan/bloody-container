@@ -8,13 +8,13 @@ Have an idea? Add a line here, or [open an issue](https://github.com/Isfhan/bloo
 
 - [ ] **Sign the Windows files**, so that Windows no longer warns. [SignPath](https://signpath.org) does it for free for open source, after they accept the project
 - [ ] **Install with `winget`**, the command that Windows has for it
-- [ ] **Compose projects.** A page that shows each project, its parts and their logs, and starts or stops all of it at once
 - [ ] **MCP catalogue.** A short list of MCP servers that we have looked at. One click runs one in a container and gives your assistant the settings
 - [ ] **Tray icon.** See whether the engine runs, and stop or start it, without the window
 - [ ] **Networks page.** Which containers can reach each other, and make or delete a network
 
 ## Later: the app
 
+- [ ] Projects: open a compose file and start it from the app, and delete a whole project
 - [ ] Look inside an image: its layers, and what makes it big
 - [ ] Browse, copy and edit the files in a container and in a volume
 - [ ] Build an image from a folder, and keep a list of past builds
@@ -42,6 +42,7 @@ Have an idea? Add a line here, or [open an issue](https://github.com/Isfhan/bloo
 
 ## Done
 
+- [x] Compose projects in the app: each project with its parts, one log, and start or stop all of it
 - [x] An installer for Windows that you double-click, which also sets up WSL
 - [x] Stop, start and restart the engine from the app
 - [x] A page for AI assistants, with an MCP server and skills

@@ -11,7 +11,7 @@ fn one(s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(b) = s.box(s.at) else { return }
     let on = b.state == "running"
     v.row("top", ui.Box { align: .Center, gap: 10.0, h: .Fixed { pt: 36.0 } }) { mut v =>
-        tool(mut v, k, "back", "chevron.left", "Back to all containers", k.soft, .Leave)
+        tool(mut v, k, "back", "chevron.left", if !s.project.is_empty() { "Back to ${tame(s.project)}" } else if s.page == .Projects { "Back to all projects" } else { "Back to all containers" }, k.soft, .Leave)
         sign(mut v, k, b)
         line(mut v, "name", b.name, .Hug, 20.0, ui.FACE_SEMIBOLD, k.ink)
         line(mut v, "what", "${b.image}, ${std.text.lower(status_of(s, b))}", .Fill, 12.5, ui.FACE_REGULAR, k.faint)
@@ -27,12 +27,7 @@ fn one(s: State, k: Look, mut v: ui.View<Msg>) {
             action(mut v, k, "delete", "Delete", .Quiet, .Ask { id: b.id.clone() })
         }
     }
-    if !s.error.is_empty() { trouble(s, k, mut v) } else if s.link != .Up {
-        v.row("away", ui.Box { h: .Fixed { pt: TROUBLE_H }, align: .Center, gap: 10.0 }) { mut v =>
-            v.icon("i", "exclamationmark.triangle", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 14.0, tint: .Color { color: k.wait } })
-            line(mut v, "t", "The engine is not reachable, so this may be out of date.", .Fill, 13.0, ui.FACE_REGULAR, k.ink)
-        }
-    }
+    notice(s, k, mut v)
     v.row("bar", ui.Box { align: .Center, gap: 10.0, h: .Fixed { pt: 56.0 } }) { mut v =>
         choose(mut v, k, "tabs", ["Logs", "Terminal", "Stats", "Details"], match s.tab { .Logs => 0, .Terminal => 1, .Stats => 2, .Details => 3 }, 330.0) { i => .Turn { tab: if i == 0 { .Logs } else if i == 1 { .Terminal } else if i == 2 { .Stats } else { .Details } } }
         v.spacer("s", .Fill, .Fixed { pt: 1.0 })
@@ -47,9 +42,19 @@ fn one(s: State, k: Look, mut v: ui.View<Msg>) {
     match s.tab { .Logs => log_view(s, k, alive(b.state), mut v), .Terminal => term_view(s, k, b, mut v), .Stats => stats_view(s, k, b, alive(b.state), mut v), .Details => details(s, k, mut v) }
 }
 
+/// What went wrong, or that the engine is away.
+fn notice(s: State, k: Look, mut v: ui.View<Msg>) {
+    if !s.error.is_empty() { trouble(s, k, mut v) } else if s.link != .Up {
+        v.row("away", ui.Box { h: .Fixed { pt: TROUBLE_H }, align: .Center, gap: 10.0 }) { mut v =>
+            v.icon("i", "exclamationmark.triangle", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 14.0, tint: .Color { color: k.wait } })
+            line(mut v, "t", "The engine is not reachable, so this may be out of date.", .Fill, 13.0, ui.FACE_REGULAR, k.ink)
+        }
+    }
+}
+
 /// How many lines fit in a window this high.
 fn log_fit(s: State, h: f32) -> u64 {
-    let room = h - 18.0 - 36.0 - 56.0 - 34.0 - 16.0 - if s.error.is_empty() && s.link == .Up { 0.0 } else { TROUBLE_H }
+    let room = h - 18.0 - 36.0 - 56.0 - 34.0 - 16.0 - (if s.error.is_empty() && s.link == .Up { 0.0 } else { TROUBLE_H }) - (if s.at.is_empty() { parts_h(s, h) } else { 0.0 })
     std.num.max(room / LINE_H, 1.0).to_u64()
 }
 
@@ -66,7 +71,7 @@ fn log_keys(s: State, mut v: ui.View<Msg>) {
 /// Only the lines in sight are drawn, so a long log costs no more than a short one.
 fn log_view(s: State, k: Look, on: bool, mut v: ui.View<Msg>) {
     if s.hits.len() == 0 {
-        if s.log.len() > 0 { nothing(mut v, k, "No line matches", "Press Esc to clear the search.") } else if !s.log_seen { nothing(mut v, k, "Reading the log", "") } else { nothing(mut v, k, "Nothing logged yet", if on { "What the container prints appears here at once." } else { "This container has printed nothing." }) }
+        if s.log.len() > 0 { nothing(mut v, k, "No line matches", "Press Esc to clear the search.") } else if !s.log_seen { nothing(mut v, k, "Reading the log", "") } else { nothing(mut v, k, "Nothing logged yet", if on && s.at.is_empty() { "What the parts print appears here at once." } else if on { "What the container prints appears here at once." } else { if s.at.is_empty() { "No part of this project has printed anything." } else { "This container has printed nothing." } }) }
         return
     }
     let fit = log_fit(s, v.vp().h)
@@ -82,6 +87,7 @@ fn log_view(s: State, k: Look, on: bool, mut v: ui.View<Msg>) {
             let r = s.log[s.hits[i]]
             v.row("l${i - first}", ui.Box { h: .Fixed { pt: LINE_H }, gap: 9.0 }) { mut v =>
                 v.rect("m", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: if r.err { amber } else { bare } })
+                if !r.who.is_empty() { line(mut v, "who", r.who, .Fixed { pt: WHO_W }, 12.5, ui.FACE_MEDIUM, if s.part_is_up(r.who) { k.steel } else { k.faint }) }
                 v.text_box("t", r.text, .Fill, .Fixed { pt: LINE_H }, ink)
             }
         }

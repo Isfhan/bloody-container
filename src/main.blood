@@ -19,7 +19,7 @@ Run containers:
 
 Look at containers:
   ps [-a] [-q]                              list running containers; -a lists all
-  logs [-f] [-n LINES] NAME                 show the output; -f goes on showing it
+  logs [-f] [-t] [-n LINES] NAME            show the output; -f goes on showing it
   inspect NAME...                           show all there is to know, as JSON
   stats | top NAME | port NAME              memory in use, processes, published ports
   attach NAME                               join a container's terminal
@@ -60,7 +60,7 @@ Options for run and create:
   -v /HOST:/IN[:ro]  --mount type=...,source=...,target=...  --read-only
   -p HOST:IN[/udp]  --net bridge|none|host|NAME  --network-alias A  --ip A.B.C.D  --add-host NAME:ADDRESS
   -m 512m  --cpus 1.5  --pids-limit N
-  --restart no|always|unless-stopped|on-failure[:N]  --stop-signal S
+  --restart no|always|unless-stopped|on-failure[:N]  --stop-signal S  --stop-timeout SECONDS
   --health-cmd CMD  --health-interval 30s  --health-timeout 30s  --health-retries 3
   --health-start-period 0s  --no-healthcheck
   --privileged  --cap-add C  --cap-drop C  --security-opt no-new-privileges
@@ -71,7 +71,7 @@ Try this first:
 
 /// What can be meant by a mistyped word.
 const COMMANDS: str = "run create exec start stop restart kill pause unpause rm ps logs inspect stats top port attach wait events cp diff commit rename pull push images history rmi tag build load save login logout volume network compose system info version daemon dial-stdio mcp help"
-const OPTIONS: str = "--all --quiet --force --detach --rm --interactive --tty --restart --mount --name --env --volume --volumes --publish --workdir --user --memory --cpus --pids-limit --net --network --network-alias --ip --add-host --stop-signal --health-cmd --health-interval --health-timeout --health-start-period --health-start-interval --health-retries --no-healthcheck --hostname --entrypoint --read-only --privileged --cap-add --cap-drop --security-opt --label --tag --file --build-arg --target --no-cache --output --input --message --time --timeout --signal --follow --tail --host --username --password-stdin"
+const OPTIONS: str = "--all --quiet --force --detach --rm --interactive --tty --restart --mount --name --env --volume --volumes --publish --workdir --user --memory --cpus --pids-limit --net --network --network-alias --ip --add-host --stop-signal --stop-timeout --health-cmd --health-interval --health-timeout --health-start-period --health-start-interval --health-retries --no-healthcheck --hostname --entrypoint --read-only --privileged --cap-add --cap-drop --security-opt --label --tag --file --build-arg --target --no-cache --output --input --message --time --timeout --signal --follow --tail --host --username --password-stdin"
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, Kernel, std.sys.ProcSys, http.DnsLookup, tls.Unaudited, http.tls.Live } {
@@ -382,8 +382,8 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
         }
         "start" => each(a.some("container")?) { n => try { let c = find_container(n)?; if !c.state.is_up() { start_detached(c.spec.id)? }; say(n)? } }?,
         "stop" | "restart" => {
-            let secs: u64 = 10
-            while a.option() is .Some(o) { match o { "-t" | "--time" | "--timeout" => { let v = a.value(o)?; secs = std.num.parse_u64(v) ?? fail Oops { msg: "$o needs a number of seconds, not $v" } }, _ => fail unknown(o) } }
+            let secs: Option<u64> = .None
+            while a.option() is .Some(o) { match o { "-t" | "--time" | "--timeout" => { let v = a.value(o)?; secs = .Some(std.num.parse_u64(v) ?? fail Oops { msg: "$o needs a number of seconds, not $v" }) }, _ => fail unknown(o) } }
             each(a.some("container")?) { n => try {
                 let id = stop_container(n, secs)?
                 if argv[0] == "restart" { start_detached(id)? }
@@ -402,15 +402,17 @@ fn command(argv: Vec<str>) -> i32 needs { Kernel, std.sys.Host, std.os.Libc, std
         }
         "logs" => {
             let want = Wanted {}
+            let times = false
             while a.option() is .Some(o) {
                 match o {
                     "-f" | "--follow" => { want.follow = true }
+                    "-t" | "--timestamps" => { times = true }
                     "-n" | "--tail" => { let v = a.value(o)?; if v != "all" { want.last = .Some(std.num.parse_u64(v) ?? fail Oops { msg: "$o needs a number or \"all\"" }) } }
                     _ => fail unknown(o)
                 }
             }
             read_logs(find_container(a.some("container")?[0])?.spec.id, want, { l =>
-                let _ = try write_all(if l.stream == "stderr" { 2 } else { 1 }, std.bytes.of_str(l.log))
+                let _ = try write_all(if l.stream == "stderr" { 2 } else { 1 }, std.bytes.of_str(if times { "${l.time} ${l.log}" } else { l.log.clone() }))
             })?
         }
         "wait" => for n in a.some("container")? { say("${wait_exit(find_container(n)?.spec.id, 0)? ?? 0}")? },
@@ -554,6 +556,7 @@ fn cmd_run(mut a: Args, start: bool) -> i32 needs { Kernel, std.sys.Host, std.sy
             "--ip" => { ip = a.value(o)? }
             "--add-host" => r.extra_hosts.push(a.value(o)?),
             "--stop-signal" => { r.stop_signal = a.value(o)? }
+            "--stop-timeout" => { let v = a.value(o)?; r.stop_secs = std.num.parse_u64(v) ?? fail Oops { msg: "$o needs a number of seconds, not $v" } }
             "--health-cmd" => { health.probe = .Some(["CMD-SHELL", a.value(o)?]); asked_health = true }
             "--health-interval" => { health.interval = need_span(a.value(o)?)?; asked_health = true }
             "--health-timeout" => { health.timeout = need_span(a.value(o)?)?; asked_health = true }

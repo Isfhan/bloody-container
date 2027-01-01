@@ -22,7 +22,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let k = look(s.light)
     v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }, .Seek)
     v.key(.Escape, ui.Mods {}, if s.asking() { .Keep } else { .Clear })
-    if !s.at.is_empty() && s.tab == .Logs { log_keys(s, mut v) }
+    if (!s.at.is_empty() && s.tab == .Logs) || (s.at.is_empty() && !s.project.is_empty()) { log_keys(s, mut v) }
     let all = v.style(ui.Style { bg: .Some(k.ground) })
     v.stack("root", ui.Box.fill()) { mut v =>
         v.row("all", ui.Box { h: .Fill, style: all }) { mut v =>
@@ -30,6 +30,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             v.col("main", ui.Box { h: .Fill, w: .Fill, pad: ui.Insets { left: 24.0, right: 24.0, top: 18.0, bottom: 0.0 } }) { mut v =>
                 if !s.at.is_empty() {
                     one(s, k, mut v)
+                } else if !s.project.is_empty() {
+                    project(s, k, mut v)
+                } else if s.page == .Projects {
+                    projects(s, k, mut v)
                 } else if s.page == .Images {
                     images(s, k, mut v)
                 } else if s.page == .Volumes {
@@ -68,6 +72,7 @@ fn side_bar(s: State, k: Look, mut v: ui.View<Msg>) {
         }
         v.spacer("gap", .Fill, .Fixed { pt: 14.0 })
         place(s, k, mut v, "containers", "Containers", .Some(.Crate), .Containers, if s.listed { "${s.boxes.len()}" } else { "" })
+        place(s, k, mut v, "projects", "Projects", .Some(.Crew), .Projects, if s.listed { "${s.crews().len()}" } else { "" })
         place(s, k, mut v, "images", "Images", .Some(.Layers), .Images, if s.pictured { "${s.pictures.len()}" } else { "" })
         place(s, k, mut v, "volumes", "Volumes", .Some(.Drum), .Volumes, if s.volumed { "${s.volumes.len()}" } else { "" })
         place(s, k, mut v, "cleanup", "Clean up", .Some(.Broom), .Cleanup, "")
@@ -320,7 +325,7 @@ test "every page draws in a small window and in a large one, with and without an
     s.hear(.Volumes { list: [Volume { Name: long }] })
     for size in [(300.0f32, 200.0f32), (760.0, 460.0), (1180.0, 700.0), (3800.0, 2100.0)] {
         for link in [Link.Up, Link.Down] {
-            for page in [Page.Containers, Page.Images, Page.Volumes, Page.Cleanup, Page.Assistants, Page.Health] {
+            for page in [Page.Containers, Page.Projects, Page.Images, Page.Volumes, Page.Cleanup, Page.Assistants, Page.Health] {
                 s.link = link
                 update(mut s, .Go { page }, mut c)
                 let w = ui.Scene.open<Msg>(2048, size.0, size.1)

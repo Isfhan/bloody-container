@@ -104,6 +104,8 @@ A healthcheck is a small test that shows whether your program still works. A pro
 `bctl compose` reads the file (`compose_file.blood`) and starts what it asks for with the engine's own functions (`compose.blood`). Containers carry Docker's
 labels, with a hash of their part of the file, so that `up` only makes those anew that changed. A key it does not know is an error.
 
+The Projects page of the app needs only those labels. It groups the containers by them, reads from them who needs whom, and starts and stops them through the API in that order.
+
 ## Volumes
 
 A named volume is a folder under `/var/lib/bloody/volumes`. A new, empty one is first filled with what the image has in that place, with the same owner,

@@ -4,12 +4,12 @@ namespace desk
 
 // The engine's answers. Field names are Docker's.
 @derive(std.Json, Eq) pub struct Port { IP: str = "", PrivatePort: u32 = 0, PublicPort: u32 = 0, Type: str = "tcp" }
-@derive(std.Json, Eq) pub struct Listed { Id: str, Names: Vec<str> = [], Image: str = "", Ports: Vec<Port> = [], State: str = "", Status: str = "", Mounts: Vec<Mounted> = [] }
+@derive(std.Json, Eq) pub struct Listed { Id: str, Names: Vec<str> = [], Image: str = "", Ports: Vec<Port> = [], State: str = "", Status: str = "", Mounts: Vec<Mounted> = [], Labels: Map<str, str> = Map.new() }
 @derive(std.Json, Eq) pub struct Mounted { Type: str = "", Name: str = "", Destination: str = "" }
 @derive(std.Json) pub struct Load { id: str, started_ns: i64 = 0, cpu_ns: u64, memory: u64, limit: u64, pids: u64 }
 @derive(std.Json) pub struct Loads { time_ns: i64, cpus: u64, containers: Vec<Load> }
 
-pub struct Box { pub id: str, pub name: str, pub image: str, pub state: str, pub status: str, pub ports: Vec<Port>, pub volumes: Vec<str> = [] }
+pub struct Box { pub id: str, pub name: str, pub image: str, pub state: str, pub status: str, pub ports: Vec<Port>, pub volumes: Vec<str> = [], pub project: str = "", pub part: str = "", pub folder: str = "", pub needs: Vec<Need> = [] }
 
 /// The last readings of one running container.
 pub struct Trend { pub up_s: u64, pub cpu_ns: u64, pub time_ns: i64, pub memory: u64, pub limit: u64, pub pids: u64, pub cpu: Vec<f32>, pub mem: Vec<f32> }
@@ -40,7 +40,8 @@ pub struct Fetch { pub parts: Map<str, Part> = Map.new(), pub ending: bool = fal
 
 // What `inspect` says, as far as the app shows it.
 @derive(std.Json) pub struct Facts { Id: str, Created: str = "", State: FactState = FactState {}, HostConfig: FactHost = FactHost {}, Mounts: Vec<FactMount> = [], Config: FactConfig = FactConfig {}, NetworkSettings: FactNets = FactNets {} }
-@derive(std.Json) pub struct FactState { Status: str = "", Pid: i64 = 0, ExitCode: i64 = 0, OOMKilled: bool = false, StartedAt: str = "" }
+@derive(std.Json) pub struct FactState { Status: str = "", Pid: i64 = 0, ExitCode: i64 = 0, OOMKilled: bool = false, StartedAt: str = "", Health: Option<FactHealth> = .None }
+@derive(std.Json) pub struct FactHealth { Status: str = "" }
 @derive(std.Json) pub struct FactHost { NetworkMode: str = "", Memory: u64 = 0, NanoCpus: u64 = 0, PidsLimit: u64 = 0, ReadonlyRootfs: bool = false, Privileged: bool = false, RestartPolicy: Policy = Policy {} }
 @derive(std.Json) pub struct Policy { Name: str = "no", MaximumRetryCount: u64 = 0 }
 @derive(std.Json) pub struct FactMount { Source: str = "", Destination: str = "", RW: bool = true }
@@ -57,15 +58,16 @@ pub struct Fetch { pub parts: Map<str, Part> = Map.new(), pub ending: bool = fal
 const AGAIN: [str; 4] = ["no", "on-failure", "unless-stopped", "always"]
 
 /// `Look` asks for the facts of a container, `Pictures` for the images, `Unload` deletes one,
-/// `Create` makes a container and starts it, `Room` measures the disk, the `Prune`s clean up.
-@derive(Copy, Eq) pub enum Act { Start, Stop, Restart, Pause, Resume, Rename, Remove, Look, Pictures, Pull, Unload, Create, Volumes, MakeVolume, DropVolume, Room, Info, Halt, PruneBoxes, PruneUnnamed, PruneImages, PruneVolumes }
+/// `Create` makes a container and starts it, the `Crew`s start and stop a whole project, `Room` measures the disk, the `Prune`s clean up.
+@derive(Copy, Eq) pub enum Act { Start, Stop, Restart, Pause, Resume, Rename, Remove, Look, Pictures, Pull, Unload, Create, Volumes, MakeVolume, DropVolume, Room, Info, Halt, CrewStart, CrewStop, CrewRestart, PruneBoxes, PruneUnnamed, PruneImages, PruneVolumes }
 pub struct Job { pub act: Act, pub id: str, pub name: str, pub body: str = "" }
 
-pub struct LogRow { pub text: str, pub err: bool = false }
+/// `time` and `who`, the part of a project, are known where the logs of several containers are shown as one.
+pub struct LogRow { pub text: str, pub err: bool = false, pub time: str = "", pub who: str = "" }
 /// Older lines than this many are let go.
 const LOG_KEPT: u64 = 100_000
 
-@derive(Copy, Eq) pub enum Page { Containers, Images, Volumes, Cleanup, Assistants, Health }
+@derive(Copy, Eq) pub enum Page { Containers, Projects, Images, Volumes, Cleanup, Assistants, Health }
 @derive(Copy, Eq) pub enum Tab { Logs, Terminal, Stats, Details }
 @derive(Copy, Eq) pub enum Field { Find, LogFind, Pull, Name, Ports, Env, Volume, NewName, Folder }
 
@@ -90,6 +92,8 @@ pub enum News {
     LogStart { id: str }
     LogRows { id: str, rows: Vec<LogRow> }
     LogEnd { id: str }
+    /// One of the containers whose logs are shown as one has no more to say.
+    LogGone { id: str, one: str }
     Done { id: str, name: str, act: Act, error: Option<str> }
 }
 
@@ -101,6 +105,9 @@ pub enum Msg {
     Type { field: Field, change: ui.FieldChange }
     Go { page: Page }
     Enter { id: str }
+    EnterProject { name: str }
+    LeaveProject
+    DoProject { act: Act, name: str }
     Leave
     Turn { tab: Tab }
     Scroll { by: f32, fit: u64 }
@@ -170,6 +177,11 @@ pub struct State {
     pub cpus: u64 = 0
     pub all_cpu: Vec<f32> = []
     pub all_mem: Vec<f32> = []
+
+    /// The project being looked at, the containers whose logs were asked for, and those that still go on.
+    pub project: str = ""
+    pub log_asked: Vec<str> = []
+    pub log_going: Vec<str> = []
 
     /// The container being looked at, and what is known of it.
     pub at: str = ""
@@ -307,7 +319,7 @@ pub fn plain(s: str) -> str {
 
 fn State.note_hits(mut s: State, from: u64) {
     let want = std.text.lower(s.log_find.value.trim())
-    for i in from..s.log.len() { if want.is_empty() || std.text.lower(s.log[i].text).contains(want) { s.hits.push(i) } }
+    for i in from..s.log.len() { if want.is_empty() || std.text.lower(s.log[i].text).contains(want) || std.text.lower(s.log[i].who) == want { s.hits.push(i) } }
 }
 
 /// The first line to show when `fit` of them fit.
@@ -458,10 +470,12 @@ pub fn State.hear(mut s: State, move n: News) {
             let boxes: Vec<Box> = []
             for c in list {
                 let name: str = if c.Names.len() > 0 { c.Names[0].clone() } else { c.Id.clone() }
+                let (project, part) = place_in_project(c.Labels)
                 boxes.push(Box {
                     id: c.Id.clone(), name: tame(if name.starts_with("/") { name[1..name.len()].clone() } else { name }), image: tame(c.Image),
                     state: c.State.clone(), status: tame(c.Status), ports: c.Ports.clone(),
                     volumes: { let vs: Vec<str> = []; for m in c.Mounts { if m.Type == "volume" { vs.push(m.Name.clone()) } }; vs },
+                    project, part, folder: tame(c.Labels.lookup(DIR_LABEL) ?? ""), needs: needs_of(c.Labels.lookup(NEEDS_LABEL) ?? ""),
                 })
             }
             s.boxes = boxes
@@ -477,10 +491,14 @@ pub fn State.hear(mut s: State, move n: News) {
                     s.ask(.Look, id, "")
                     // Started again: its log goes on.
                     if up && !s.log_live && s.want_log.is_none() { s.want_log = .Some(id) }
-                } else { s.leave() }
+                } else { s.back() }
             }
+            s.recount_project()
         }
         .Loads { now } => {
+            let running: Vec<str> = []
+            for l in now.containers { running.push(l.id.clone()) }
+            s.catch_up(running)
             let next: Map<str, Trend> = Map.new()
             let (cpu, mem, seen) = (0.0f32, 0.0f32, false)
             s.cpus = now.cpus
@@ -524,10 +542,10 @@ pub fn State.hear(mut s: State, move n: News) {
         .TermBytes { n, bytes } => if n == s.term_n && s.term_on { s.term_feed(bytes.view_of()) }
         .TermEnd { n, why } => if n == s.term_n { s.term_live = false; s.term_end = tame(why) }
         .Facts { id, text } => if id == s.at { if (try std.json.decode<Facts>(text)) is .Ok(f) { s.facts = .Some(f.clone()) }; s.facts_text = text }
-        .LogStart { id } => if id == s.at { s.log = []; s.hits = []; s.log_live = true; s.log_seen = true }
-        .LogRows { id, rows } => if id == s.at {
+        .LogStart { id } => if id == s.reading() { s.log = []; s.hits = []; s.log_live = true; s.log_seen = true }
+        .LogRows { id, rows } => if id == s.reading() {
             let from = s.log.len()
-            for r in rows { s.log.push(LogRow { text: r.text.clone(), err: r.err }) }
+            for r in rows { s.log.push(LogRow { text: r.text.clone(), err: r.err, who: if r.who.is_empty() { "" } else { s.part_of(r.who) } }) }
             if s.log.len() > LOG_KEPT {
                 let gone = s.log.len() - LOG_KEPT * 9 / 10
                 // Whoever is reading further up keeps the lines they are reading.
@@ -540,7 +558,8 @@ pub fn State.hear(mut s: State, move n: News) {
             }
             s.note_hits(from)
         }
-        .LogEnd { id } => if id == s.at { s.log_live = false; s.log_seen = true }
+        .LogGone { id, one } => if id == s.reading() { let left: Vec<str> = []; for x in s.log_going { if x != one { left.push(x.clone()) } }; s.log_going = left }
+        .LogEnd { id } => if id == s.reading() { s.log_live = false; s.log_seen = true }
         .Done { id, name, act, error } => {
             // These the app asks by itself. One may cross with the container going away or the engine stopping,
             // which the page shows already; and none of them ends what the user has asked for.
@@ -549,6 +568,8 @@ pub fn State.hear(mut s: State, move n: News) {
             if act == .Halt { s.halted(error.clone()); return }
             let _ = s.busy.remove(id)
             let _ = s.fetches.remove(id)
+            // Parts that came and went meanwhile have said something too.
+            if (act == .CrewStart || act == .CrewRestart) && id == s.reading() { s.read_project() }
             if act == .Create && error.is_none() { s.page = .Containers }
             // What was deleted or made takes a different amount of room now.
             if act == .MakeVolume || act == .DropVolume || act == .PruneBoxes || act == .PruneUnnamed || act == .PruneImages || act == .PruneVolumes { s.ask(.Room, "", "") }
@@ -557,7 +578,7 @@ pub fn State.hear(mut s: State, move n: News) {
                 // The form comes back as it was, so that a port in use costs one change and not all the typing.
                 if act == .Create && !s.asking() { s.run = id; s.run_why = tame(e); return }
                 let what: str = match act {
-                    .Start => "start", .Stop => "stop", .Restart => "restart", .Pause => "pause", .Resume => "resume", .Rename => "rename", .Remove | .Unload | .DropVolume => "delete"
+                    .Start | .CrewStart => "start", .Stop | .CrewStop => "stop", .Restart | .CrewRestart => "restart", .Pause => "pause", .Resume => "resume", .Rename => "rename", .Remove | .Unload | .DropVolume => "delete"
                     .Pull => "get", .Create => "run", .Look => "inspect", .MakeVolume => "create", .Pictures => "list the images", .Volumes => "list the volumes", .Room => "measure the disk"
                     .Info => "ask the engine about itself", .Halt => "stop the engine", .PruneBoxes | .PruneUnnamed | .PruneImages | .PruneVolumes => "delete"
                 }
@@ -605,6 +626,9 @@ fn State.leave(mut s: State) {
     s.close_term()
 }
 
+/// Leaves a container for where it was opened from.
+fn State.back(mut s: State) { s.leave(); if !s.project.is_empty() { s.read_project() } }
+
 /// Changes the state as the user asked.
 pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     match move m {
@@ -620,7 +644,8 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             .NewName => { let _ = s.new_name.apply_change(change); s.rename_why = "" }
         }
         .Go { page } => {
-            if !s.at.is_empty() { s.leave() }
+            if !s.at.is_empty() || !s.project.is_empty() { s.leave() }
+            s.project = ""
             s.page = page
             s.note = ""
             s.error = ""
@@ -639,7 +664,10 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.want_log = .Some(id.clone())
             s.ask(.Look, id, "")
         }
-        .Leave => s.leave()
+        .EnterProject { name } => if s.crew(name) is .Some(_) { s.leave(); s.error = ""; s.project = name; s.log_follow = true; s.log_find.set(""); s.read_project() }
+        .LeaveProject => { s.leave(); s.project = "" }
+        .DoProject { act, name } => s.do_project(act, name)
+        .Leave => s.back()
         .Turn { tab } => {
             s.tab = tab
             if tab == .Terminal {
@@ -674,7 +702,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .CopySettings => { s.copy = mcp_settings(s.engine, s.reach, s.folder.value); s.note = "Copied" }
         .Reach { reach } => { s.reach = reach; s.note = "" }
         .Guide => { s.want_guide = true }
-        .CopyLog => { for i in s.hits { s.copy.push(s.log[i].text); s.copy.push("\r\n") } }
+        .CopyLog => { for i in s.hits { if !s.log[i].who.is_empty() { s.copy.push("${s.log[i].who} | ") }; s.copy.push(s.log[i].text); s.copy.push("\r\n") } }
         .Pull => {
             let name = s.pull.value.trim().clone()
             if name.is_empty() || s.busy.contains(name) || s.link != .Up { return }
@@ -734,10 +762,12 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 }
             }
         }
-        .Seek => if s.at.is_empty() { if s.page == .Containers { cmds.focus(FIND_FIELD()) } } else if s.tab == .Logs { cmds.focus(LOG_FIND()) }
+        .Seek => if s.at.is_empty() { if s.page == .Containers { cmds.focus(FIND_FIELD()) } else if !s.project.is_empty() { cmds.focus(LOG_FIND()) } } else if s.tab == .Logs { cmds.focus(LOG_FIND()) }
         .Clear => {
             if s.asking() { s.keep() } else if !s.error.is_empty() { s.error = "" } else if !s.at.is_empty() {
-                if s.log_find.value.is_empty() || s.tab != .Logs { s.leave() } else { s.log_find.set(""); s.hits = []; s.note_hits(0) }
+                if s.log_find.value.is_empty() || s.tab != .Logs { s.back() } else { s.log_find.set(""); s.hits = []; s.note_hits(0) }
+            } else if !s.project.is_empty() {
+                if s.log_find.value.is_empty() { s.leave(); s.project = "" } else { s.log_find.set(""); s.hits = []; s.note_hits(0) }
             } else { s.find.set("") }
         }
         .Show { which } => { s.only_running = which == 1 }
@@ -759,7 +789,7 @@ pub fn update(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.jobs.push(Job { act, id, name: b.name.clone() })
             }
         }
-        .Ask { id } => { if !s.at.is_empty() || s.page == .Containers { s.doomed = id } else if s.page == .Images { s.doomed_image = id } else { s.doomed_volume = id } }
+        .Ask { id } => { if !s.at.is_empty() || s.page == .Containers || s.page == .Projects { s.doomed = id } else if s.page == .Images { s.doomed_image = id } else { s.doomed_volume = id } }
         .Keep => s.keep()
         .Open { port } => s.open.push(port)
         .Light => { s.light = !s.light; s.dress_term() }

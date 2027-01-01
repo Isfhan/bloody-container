@@ -2,6 +2,12 @@
 
 What changed for people who use Bloody Container.
 
+## Next version
+
+- **A page for compose projects in the app.** See each project with its parts, start, stop or restart all of it with one click, and read what its parts print as one log
+- A container keeps its own time to stop: `stop_grace_period` in a compose file counts for every way to stop it, and `bctl run` has `--stop-timeout`
+- `bctl logs -t` shows when each line was printed
+
 ## 0.1.2 - 31 December 2026
 
 - **An installer for Windows that you double-click.** It sets up everything, also WSL if the PC has none, and goes on by itself if Windows must restart. It is in the list of installed apps, where you can take it off again and keep your containers

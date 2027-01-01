@@ -89,6 +89,7 @@ api -X POST http://x/containers/k/start; is "aliases over the API" "$($V exec k 
 is "a container on the network's page" "$(api http://x/networks/viaapi | field "['Containers']['$C']['Name']")" k
 until_ok eval "api http://x/containers/k/json | grep -q '\"Status\":\"healthy\"'"; is "health over the API" "$(api http://x/containers/k/json | field "['State']['Health']['Status']")" healthy
 is "a used network stays, over the API" "$(api -o /dev/null -w '%{http_code}' -X DELETE http://x/networks/viaapi)" 409
+is "logs with their times, over the API" "$($V run --name say t echo hi >/dev/null; api --output - 'http://x/containers/say/logs?stdout=1&timestamps=1' | tr -d '\0' | grep -acE '20[0-9-]{8}T[0-9:.]+Z hi$'; $V rm say >/dev/null)" 1
 $V rm -f k >/dev/null; is "removed over the API" "$(api -o /dev/null -w '%{http_code}' -X DELETE http://x/networks/viaapi)" 204
 
 # Compose
@@ -141,6 +142,7 @@ P
 is "limits, capabilities and hosts" "$($V inspect shop-db-1 | field "['HostConfig']['Memory']") $($C exec -T db awk '/CapBnd/{print $2}' /proc/self/status) $($C exec -T db grep -c far /etc/hosts)" "67108864 0000000000000000 1"
 is "Docker's labels" "$($V inspect shop-web-1 | field "['Config']['Labels']['com.docker.compose.service']") $($V inspect shop-web-1 | field "['Config']['Labels']['team']")" "web shop"
 is "a service in a profile stays out" "$($C ps -aq | wc -l)" 3
+is "the time to stop is kept with the container" "$($V inspect shop-web-1 | field "['Config']['StopTimeout']")" 1
 has "logs carry names" "$($C logs)" "shop-db-1  | ready"; has "logs of one" "$($C logs --no-log-prefix seed)" seeded
 WEB=$($V inspect shop-web-1 | field "['Id']"); DB=$($V inspect shop-db-1 | field "['Id']")
 $C up -d >/dev/null 2>&1; is "nothing changed, nothing recreated" "$($V inspect shop-web-1 | field "['Id']") $($V inspect shop-db-1 | field "['Id']")" "$WEB $DB"

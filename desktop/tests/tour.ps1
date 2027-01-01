@@ -1,6 +1,7 @@
 # Takes a picture of every page in both sets of colours, from a real engine. Nothing is made up and nothing is deleted.
 # The engine needs a running container that is called what -Name says, with a shell in it.
-param([string]$Exe, [string]$Socket, [string]$Bctl, [string]$Out, [string]$Name = 'shop-web', [string]$Image = 'alpine')
+# With -Project, the Projects page and the page of that project too.
+param([string]$Exe, [string]$Socket, [string]$Bctl, [string]$Out, [string]$Name = 'shop-web', [string]$Image = 'alpine', [string]$Project = '')
 . "$PSScriptRoot\window.ps1" -Exe $Exe -Socket $Socket -Bctl $Bctl
 New-Item -ItemType Directory -Force $Out | Out-Null
 Start-App; if (-not (Wait-Text "$Name*")) { "the list did not come"; Stop-App; return }
@@ -13,6 +14,7 @@ foreach ($c in 'dark', 'light') {
     Invoke-Press 'Stats'; Start-Sleep 1; Save-Shot "$Out\stats-$c.png"
     Invoke-Press 'Details'; Start-Sleep 1; Save-Shot "$Out\details-$c.png"
     Invoke-Press "Rename $Name"; Start-Sleep 1; Save-Shot "$Out\rename-$c.png"; Invoke-Press 'Cancel'
+    if ($Project) { Invoke-Press 'Projects*'; Start-Sleep 1; Save-Shot "$Out\projects-$c.png"; Invoke-Press "$Project*"; Start-Sleep 2; Save-Shot "$Out\project-$c.png" }
     Invoke-Press 'Images*'; Start-Sleep 1; Save-Shot "$Out\images-$c.png"
     Invoke-Last 'Run'; Start-Sleep 1; Save-Shot "$Out\run-$c.png"; Invoke-Press 'Cancel'
     Invoke-Press 'Volumes*'; Start-Sleep 1; Save-Shot "$Out\volumes-$c.png"

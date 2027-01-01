@@ -25,7 +25,7 @@
       <li><a href="how-it-works.html">How it works</a></li>
       <li><a href="what-works.html">What works, and what is missing</a></li>
       <li><a href="roadmap.html">Roadmap</a></li>
-      <li><a href="changelog.html" aria-current="page">Changelog</a><ul><li><a href="#012---31-december-2026">0.1.2 - 31 December 2026</a></li><li><a href="#011---31-december-2026">0.1.1 - 31 December 2026</a></li><li><a href="#010---31-december-2026">0.1.0 - 31 December 2026</a></li></ul></li>
+      <li><a href="changelog.html" aria-current="page">Changelog</a><ul><li><a href="#next-version">Next version</a></li><li><a href="#012---31-december-2026">0.1.2 - 31 December 2026</a></li><li><a href="#011---31-december-2026">0.1.1 - 31 December 2026</a></li><li><a href="#010---31-december-2026">0.1.0 - 31 December 2026</a></li></ul></li>
       <li><a href="contributing.html">Help out</a></li>
       <li><a href="security.html">Security</a></li>
     </ul></nav>
@@ -33,6 +33,15 @@
   <main id="main">
 <h1 id="changelog">Changelog</h1>
 <p>What changed for people who use Bloody Container.</p>
+<h2 id="next-version">Next version</h2>
+<ul>
+<li>
+<strong>A page for compose projects in the app.</strong> See each project with its parts, start, stop or restart all of it with one click, and read what its parts print as one log</li>
+<li>A container keeps its own time to stop: <code>stop_grace_period</code> in a compose file counts for every way to stop it, and <code>bctl run</code> has <code>--stop-timeout</code>
+</li>
+<li>
+<code>bctl logs -t</code> shows when each line was printed</li>
+</ul>
 <h2 id="012---31-december-2026">0.1.2 - 31 December 2026</h2>
 <ul>
 <li>

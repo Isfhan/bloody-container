@@ -258,7 +258,7 @@ fn compose_up(mut w: Where, mut a: Args) -> i32 needs { Kernel, std.sys.Host, st
         if old is .Some(c) {
             if again || c.spec.labels.lookup(MARK) != .Some(s.mark.clone()) || c.spec.image_id != img.id {
                 tell("Container ${c.spec.name}  Recreating")
-                let _ = stop_container(c.spec.id, grace ?? s.grace_secs)?
+                let _ = stop_container(c.spec.id, .Some(grace ?? s.grace_secs))?
                 let _ = remove_container(c.spec.id, true)?
                 old = .None
             }
@@ -315,7 +315,7 @@ fn stop_and_remove(list: Vec<Container>, grace: Option<u64>) needs { Kernel, std
 
 fn stop_all(list: Vec<Container>, grace: Option<u64>, usual: u64) needs { Kernel, std.sys.Host } fails { Oops } {
     let busy: Vec<(Child, str)> = []
-    for c in list { if c.state.is_up() { let id = c.spec.id.clone(); let secs = grace ?? usual; busy.push((begin_child() { try { stop_container(id, secs)? } }?, c.spec.name.clone())) } }
+    for c in list { if c.state.is_up() { let id = c.spec.id.clone(); let secs = grace ?? usual; busy.push((begin_child() { try { stop_container(id, .Some(secs))? } }?, c.spec.name.clone())) } }
     let bad: Option<str> = .None
     for b in busy { if (try b.0.end()) is .Err(e) { bad = .Some(e.msg.clone()) } else { tell("Container ${b.1}  Stopped") } }
     if bad is .Some(why) { fail Oops { msg: why } }

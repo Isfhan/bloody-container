@@ -88,6 +88,9 @@ $V rm -f web >/dev/null; is "port rules are gone" "$(iptables-save | grep -c 180
 C=$($V run -d t sh -c 'echo one; echo two >&2; sleep 0.3; echo three'); is "logs follow to the end" "$($V logs -f $C 2>&1)" $'one\ntwo\nthree'
 is "only the last logs" "$($V logs -n 2 $C 2>&1; $V logs --tail 0 $C 2>&1; $V logs --tail=all $C 2>&1 | wc -l)" $'two\nthree\n3'
 is "wait" "$($V wait $C)" 0
+is "logs with their times" "$($V logs -t -n 1 $C | grep -cE '^20[0-9-]{8}T[0-9:.]+Z three$')" 1
+C=$($V run -d --stop-timeout 1 t sh -c 'trap "" TERM; echo up; while :; do sleep 0.1; done'); until $V logs $C | grep -q up; do sleep 0.1; done
+T=$(date +%s); $V stop $C >/dev/null; is "a container's own time to stop" "$([ $(($(date +%s) - T)) -lt 6 ] && echo soon)" soon
 C=$($V run -d t sleep 60); S=$(sed 's/.*"shim":\([0-9]*\).*/\1/' "$BLOODY_ROOT/containers/$C/state.json"); P=$(sed 's/.*"pid":\([0-9]*\).*/\1/' "$BLOODY_ROOT/containers/$C/state.json")
 kill -9 $S; sleep 0.3; has "a killed shim takes its container along" "$($V ps -a)" "Exited (137)"; is "nothing left behind" "$(ps -o stat= -p $P | grep -vc Z)" 0
 for i in $(seq 12); do $V run -d --name p$i t sleep 5 >/dev/null & done; wait

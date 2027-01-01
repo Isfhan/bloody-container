@@ -103,7 +103,7 @@ for (const f of fs.readdirSync(root, { recursive: true }).filter(f => f.endsWith
 }
 await b.size(1536, 730); await b.go()
 const seen = await b.run(`(() => { const out = []; for (const p of document.querySelectorAll('.picks button')) { p.click(); const on = [...document.querySelectorAll('.stage figure')].filter(f => f.classList.contains('on')); out.push(on.length === 1 && on[0].dataset.shot === p.dataset.shot && document.querySelectorAll('.picks [aria-pressed=true]').length === 1 && on[0].getBoundingClientRect().height <= innerHeight) } return out })()`)
-check('each button shows its screen of the app, and it fits the window', seen.length === 5 && seen.every(Boolean), seen)
+check('each button shows its screen of the app, and it fits the window', seen.length === 6 && seen.every(Boolean), seen)
 await b.size(1440, 900)
 
 // Rough treatment.

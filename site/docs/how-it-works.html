@@ -155,6 +155,7 @@ server directly, without looking at <code>/etc/hosts</code>, does not find them,
 <h2 id="compose">Compose</h2>
 <p><code>bctl compose</code> reads the file (<code>compose_file.blood</code>) and starts what it asks for with the engine's own functions (<code>compose.blood</code>). Containers carry Docker's
 labels, with a hash of their part of the file, so that <code>up</code> only makes those anew that changed. A key it does not know is an error.</p>
+<p>The Projects page of the app needs only those labels. It groups the containers by them, reads from them who needs whom, and starts and stops them through the API in that order.</p>
 <h2 id="volumes">Volumes</h2>
 <p>A named volume is a folder under <code>/var/lib/bloody/volumes</code>. A new, empty one is first filled with what the image has in that place, with the same owner,
 so that programs that do not run as root can write there (<code>volumes.blood</code>).</p>

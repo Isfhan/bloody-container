@@ -128,7 +128,7 @@ pub fn work(d: Desk) needs { Win, Unix, std.sys.Process, std.sys.Clock } {
             let j = if first.take() is .Some(j) { move j } else { d.jobs.recv() catch { _ => return } }
             // The connection may have ended while there was nothing to do, or have been made before there was an engine.
             if !new && (try line.wait(1)) is .Err(_) { first = .Some(move j); break }
-            let r = try carry_out(mut line, j)
+            let r = try carry_out(mut line, d.post.at, j)
             let error: Option<str> = if r is .Err(e) { .Some(e.msg.clone()) } else { .None }
             if r is .Ok(text) {
                 match j.act {
@@ -160,8 +160,9 @@ fn ask_again(mut line: Line, at: Place, path: str) -> str needs { std.sys.Proces
     other.call("GET", path)?
 }
 
-fn carry_out(mut line: Line, j: Job) -> str fails { Trouble } {
+fn carry_out(mut line: Line, at: Place, j: Job) -> str needs { std.sys.Process, std.sys.Clock } fails { Trouble } {
     match j.act {
+        .CrewStart | .CrewStop | .CrewRestart => { run_crew(mut line, at, j)?; "" }
         .Start => line.call("POST", "/containers/${j.id}/start")?,
         .Stop => line.call("POST", "/containers/${j.id}/stop")?,
         .Restart => line.call("POST", "/containers/${j.id}/restart")?,
@@ -249,6 +250,7 @@ pub fn watch_log(r: Reader) needs { Win, Unix, std.sys.Process, std.sys.Clock } 
     let id: str = ""
     while true {
         if id.is_empty() { id = r.wanted.recv() catch { _ => return }; continue }
+        if id.starts_with("@") { id = read_together(r, id) ?? return; continue }
         let next: str = ""
         let got: Result<(), Trouble> = try {
             let l = dial(r.post.at)?

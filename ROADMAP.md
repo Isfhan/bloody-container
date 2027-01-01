@@ -9,11 +9,10 @@ What we want to do, in this order. These are plans, not promises. The [README](R
 ## Next
 
 1. Signing the Windows files, so that Windows no longer warns, and installing with `winget`
-2. A page for Compose projects
-3. A catalogue of MCP servers that run in containers
-4. A tray icon, and a page for networks
-5. More to compare with Docker: building images, disk use, and Docker on plain Linux
-6. A look inside an image's layers, and a DNS server for container names
+2. A catalogue of MCP servers that run in containers
+3. A tray icon, and a page for networks
+4. More to compare with Docker: building images, disk use, and Docker on plain Linux
+5. A look inside an image's layers, and a DNS server for container names
 
 ## Later
 

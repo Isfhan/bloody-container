@@ -50,6 +50,8 @@ pub struct Spec {
     pub restart: Restart = Restart {}
     pub caps: u64 = 0xa804_25fb
     pub stop_signal: i32 = 15
+    /// How many seconds it gets to end by itself when it is stopped.
+    pub stop_secs: u64 = 10
     pub labels: Map<str, str> = Map.new()
     pub created: i64 = 0
 }
@@ -153,6 +155,7 @@ pub struct Request {
     pub extra_hosts: Vec<str> = []
     pub health: Option<HealthConfig> = .None
     pub stop_signal: str = ""
+    pub stop_secs: u64 = 10
     pub ports: Vec<Port> = []
     pub binds: Vec<Bind> = []
     pub read_only: bool = false
@@ -269,7 +272,7 @@ pub fn create_from(r: Request, img: Image) -> str needs { Kernel, std.sys.Host }
         read_only: r.read_only, privileged: r.privileged, no_new_privs: r.no_new_privs,
         auto_remove: r.auto_remove, interactive: r.interactive, tty: r.tty, restart: r.restart.clone(),
         caps: cap_mask(r.privileged, r.cap_add, r.cap_drop)?,
-        stop_signal: if stop.is_empty() { SIGTERM } else { parse_signal(stop)? },
+        stop_signal: if stop.is_empty() { SIGTERM } else { parse_signal(stop)? }, stop_secs: r.stop_secs,
         labels, created: std.time.wall_ns(),
     }
     locked() {
@@ -360,7 +363,7 @@ pub fn remove_container(name: str, force: bool) -> str needs { Kernel, std.sys.H
     for _ in 0..1000u64 {
         if c.state.is_up() {
             if !force { fail Oops { msg: "container ${c.spec.name} is running; stop it first or use -f" } }
-            let _ = stop_container(id, 0)?
+            let _ = stop_container(id, .Some(0))?
         }
         // Gone by itself in the meantime is as good.
         let .Ok(got) = try claim(id) else { return id }
@@ -431,9 +434,10 @@ pub fn wait_exit(id: str, ms: u64) -> Option<i32> needs { Kernel, std.sys.Host }
     .None
 }
 
-/// Asks nicely, then after `secs` seconds does not ask.
-pub fn stop_container(name: str, secs: u64) -> str needs { Kernel, std.sys.Host } fails { Oops } {
+/// Asks nicely, then after `grace` seconds, or as long as the container is set to get, does not ask.
+pub fn stop_container(name: str, grace: Option<u64>) -> str needs { Kernel, std.sys.Host } fails { Oops } {
     let c = find_container(name)?
+    let secs = grace ?? c.spec.stop_secs
     // One that is just starting is about to run; one that is just ending is over in a moment.
     for _ in 0..1000u64 {
         if c.state.is_up() { break }

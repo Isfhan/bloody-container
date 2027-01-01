@@ -44,6 +44,7 @@ Closing the window leaves the engine and your containers running.
 | `watch.blood` | the threads that wait on the engine |
 | `model.blood` | what the app knows and how it changes; no drawing, no input or output |
 | `look.blood`, `view.blood`, `one.blood`, `images.blood`, `room.blood` | colours, and the screens |
+| `projects.blood` | the Projects pages, the order in which a project starts and stops, and its one log |
 | `term.blood` | the terminal tab, and the thread that holds its connection |
 | `mark.blood` | the logo as pixels, made from `logo.svg` |
 
@@ -82,4 +83,5 @@ and never use your mouse or keyboard. They want an engine and a store of their o
 | `crowd.sh` | fills a store with 300 containers, long and odd names, and a log of 100,000 lines |
 | `hard.ps1` | works that crowd: small and huge windows, quick clicks, a port in use, an engine that dies and returns |
 | `measure.ps1` | start time, and the cost of doing nothing |
+| `projects.ps1` | stops, starts and reads a real project through the window |
 | `tour.ps1` | a picture of every page, dark and light |
