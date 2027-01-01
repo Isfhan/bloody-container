@@ -100,10 +100,12 @@ jobs:
           7z x -oblood $a > /dev/null
           cygpath -w "$(dirname "$(find "$PWD/blood" -name blood.exe | head -1)")" >> "$GITHUB_PATH"
           clang --version
+      # Not the newest files of Microsoft's compiler: with those, Blood refuses its own package ui.desktop for
+      # assembly that is in the system's headers (https://github.com/anomalyco/blood/issues/214).
       - name: Build
         shell: cmd
         run: |
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44 || exit /b 1
           cd launcher && blood test && blood build --release -o bctl.exe || exit /b 1
           cd ..\desktop && blood test && blood build --release -o "Bloody Container.exe" || exit /b 1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
