@@ -2,7 +2,7 @@
 
 What changed for people who use Bloody Container.
 
-## Next version
+## 0.1.3 - 1 January 2027
 
 - **A page for compose projects in the app.** See each project with its parts, start, stop or restart all of it with one click, and read what its parts print as one log
 - A container keeps its own time to stop: `stop_grace_period` in a compose file counts for every way to stop it, and `bctl run` has `--stop-timeout`

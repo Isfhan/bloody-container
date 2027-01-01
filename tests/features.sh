@@ -103,7 +103,8 @@ until_ok eval '! kill -0 $P'; until_ok eval '! kill -0 $C'; is "nothing of it is
 has "and then there is none to stop" "$($V daemon stop -H $E 2>&1)" "no engine answers"
 $V daemon -H $E 2>/dev/null & P=$!; until_ok curl -sf --unix-socket $E http://x/_ping; until_ok eval '$V ps | grep -q again'; sleep 0.5
 is "what starts by itself is back, the rest is not" "$($V ps | awk 'NR>1{print $NF}')" again
-$V daemon stop -H $E
+$V run -d --name slow --stop-timeout 1 t sh -c "trap : TERM; echo up; while :; do sleep 0.1; done" >/dev/null; until_ok eval "$V logs slow | grep -q up"; T=$(date +%s); $V daemon stop -H $E
+is "the engine gives each container its own time to stop" "$([ $(($(date +%s) - T)) -lt 6 ] && echo soon)" soon; $V rm slow >/dev/null
 script -qec "$V daemon -H $E" /dev/null </dev/null >/dev/null 2>&1 & until_ok curl -sf --unix-socket $E http://x/_ping; until_ok eval '$V ps | grep -q again'
 is "an engine on a terminal answers before it ends" "$($V daemon stop -H $E 2>&1; echo $?)" 0
 $V rm plain again byhand >/dev/null

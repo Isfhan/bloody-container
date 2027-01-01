@@ -57,7 +57,7 @@ fn stop_engine(badge: str, boss: i32) needs { Kernel, std.sys.Host } fails { Oop
         if !c.state.is_up() { continue }
         let pid = do_fork()?
         if pid == 0 {
-            if (try stop_container(c.spec.id, .Some(10))) is .Ok(_) { if exists(home_of(c.spec.id)) { let _ = try write_file(stop_note(c.spec.id), "engine") } }
+            if (try stop_container(c.spec.id, .None)) is .Ok(_) { if exists(home_of(c.spec.id)) { let _ = try write_file(stop_note(c.spec.id), "engine") } }
             Kernel.exit_now(0)
         }
         hands.push(pid)
@@ -135,7 +135,7 @@ struct Trouble { message: str }
 struct Broken { error: str, errorDetail: Trouble }
 
 fn reply(c: Call, status: u32, body: str) needs { Kernel } {
-    let _ = try write_all(c.fd, std.bytes.of_str("HTTP/1.1 $status ${reason(status)}\r\nApi-Version: $API_VERSION\r\nOstype: linux\r\nServer: Bloody-Container/0.1.2 (linux)\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: ${if c.keep { "keep-alive" } else { "close" }}\r\n\r\n$body"))
+    let _ = try write_all(c.fd, std.bytes.of_str("HTTP/1.1 $status ${reason(status)}\r\nApi-Version: $API_VERSION\r\nOstype: linux\r\nServer: Bloody-Container/0.1.3 (linux)\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: ${if c.keep { "keep-alive" } else { "close" }}\r\n\r\n$body"))
 }
 
 /// Starts an answer whose length is not known; closing the connection ends it.
@@ -312,7 +312,7 @@ fn route_inner(mut c: Call) needs { Kernel, std.sys.Host, std.sys.ProcSys, http.
     let last = p[n - 1].clone()
     let top: str = if n > 1 { p[1].clone() } else { "" }
     if top == "_ping" { reply(c, 200, if c.method == "HEAD" { "" } else { "OK" }); return }
-    if top == "version" { reply(c, 200, r#"{"Platform":{"Name":"Bloody Container (written in Blood)"},"Version":"0.1.2","ApiVersion":"1.44","MinAPIVersion":"1.24","Os":"linux","Arch":"@ARCH@","GitCommit":"","GoVersion":"none","KernelVersion":"","BuildTime":""}"#.replace("@ARCH@", arch_name())); return }
+    if top == "version" { reply(c, 200, r#"{"Platform":{"Name":"Bloody Container (written in Blood)"},"Version":"0.1.3","ApiVersion":"1.44","MinAPIVersion":"1.24","Os":"linux","Arch":"@ARCH@","GitCommit":"","GoVersion":"none","KernelVersion":"","BuildTime":""}"#.replace("@ARCH@", arch_name())); return }
     if top == "info" { reply(c, 200, std.json.encode(engine_info()?)); return }
     if c.path == "/events" {
         let want = filters(c, ["type", "event", "container", "image", "volume", "network", "label"])?
@@ -1069,7 +1069,7 @@ fn engine_info() -> EngineInfo needs { Kernel, std.sys.Host } fails { Oops } {
     let cpus = cpu_count()
     let mem = machine_memory()
     EngineInfo {
-        ID: "bloody", Name: read_file("/proc/sys/kernel/hostname")?.trim().clone(), ServerVersion: "0.1.2", Containers: all.len(), ContainersRunning: up - paused, ContainersPaused: paused,
+        ID: "bloody", Name: read_file("/proc/sys/kernel/hostname")?.trim().clone(), ServerVersion: "0.1.3", Containers: all.len(), ContainersRunning: up - paused, ContainersPaused: paused,
         ContainersStopped: all.len() - up, Images: image_ids()?.len(), Driver: "overlayfs", LoggingDriver: "json-file", CgroupDriver: "cgroupfs",
         CgroupVersion: if is_v2() { "2" } else { "1" }, OperatingSystem: "Linux", OSType: "linux", Architecture: machine_name(), NCPU: cpus, MemTotal: mem,
         DockerRootDir: root(), SecurityOptions: ["name=seccomp,profile=builtin"],
