@@ -311,9 +311,7 @@ You do not need to be an expert. **Try it, and tell us what broke:** that helps 
 
 ## Code signing policy
 
-The Windows files are not signed yet. We are asking SignPath Foundation to sign them. If they accept the project, this holds:
-
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+The Windows files are not signed yet, so Windows shows "Unknown publisher". You can check a download against `SHA256SUMS` on its release page. Once they are signed, this holds:
 
 - **Who writes, reviews and approves:** [Isfhan Ahmed](https://github.com/Isfhan). Changes from others are reviewed before they go in, and each release is approved by hand.
 - **What is signed:** only files that GitHub builds from the source code in this repository.

@@ -35,7 +35,7 @@ From our comparison with Docker and Docker Desktop on 1 January 2027. The first 
 
 **Beside these**
 
-- [ ] **Sign the Windows files**, so that Windows no longer says "Unknown publisher". [SignPath](https://signpath.org) does it for free for open source, after they accept the project
+- [ ] **Sign the Windows files**, so that Windows no longer says "Unknown publisher". [SignPath](https://signpath.org) does it for free for open source, but wants a project to be better known first (asked in January 2027). Ask again when it is; until then, look at the Microsoft Store and at a paid certificate
 - [ ] **Install with `winget`**, the command that Windows has for it
 
 ## Later: the app
